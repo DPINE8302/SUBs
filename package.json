@@ -1,0 +1,12 @@
+{
+  "name": "subway-builder",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["app"],
+  "scripts": {
+    "dev": "npm --prefix app run dev",
+    "build": "npm --prefix app run build",
+    "preview": "npm --prefix app run preview",
+    "check": "npm --prefix app run check"
+  }
+}
