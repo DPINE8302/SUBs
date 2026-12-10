@@ -625,3 +625,53 @@ button,input,select { font-family: var(--font-text); }
 .rush-card[data-outcome="pass"] .rush-setup,.rush-card[data-outcome="fail"] .rush-setup { display:none }
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="pass"]) #play-btn,
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="fail"]) #play-btn { visibility:hidden }
+
+/* Map-first controls: the inspector is a temporary sheet, never a permanent sidebar. */
+#map-inspector[hidden] { display:none!important; }
+#map-inspector { border-radius:18px;border-color:#496468;background:#10262cf7;box-shadow:0 15px 50px #071b22a5; }
+#map-inspector .panel-content { top:15px;padding-right:2px }
+#map-inspector .panel-content > h3:first-child { padding-right:40px }
+#map-inspector .panel-content > .rush-card:first-of-type .mission-kicker { padding-right:36px }
+#map-inspector .map-dismiss { position:absolute;right:9px;top:8px;width:44px;min-height:44px;z-index:2;border-radius:50%;font:400 24px system-ui;background:#213a40;color:#e4faf2;padding:0 }
+.map-actions { position:absolute;bottom:74px;left:13px;pointer-events:none;z-index:5;max-width:calc(100vw - 24px);display:grid;gap:6px }
+.map-actions button { pointer-events:auto; min-height:44px; border:1px solid #597a78;background:#162c33;color:#eaf9f3;border-radius:11px;padding:7px 13px;font:700 .8rem system-ui;white-space:nowrap }
+.map-hint { width:max-content;max-width:100%;padding:6px 9px;border-radius:7px;background:#142d35e8;color:#d4e8e3;font:600 .71rem system-ui;line-height:1.35 }
+.map-action-row { display:none;gap:5px;align-items:center; }
+#ui-container[data-panel="open"] .map-actions { display:none }
+#ui-container[data-tool="none"] [data-quick-tools],
+#ui-container[data-tool="place-station"] [data-quick-tools],
+#ui-container[data-tool="draw-track"] [data-track-tools],
+#ui-container[data-tool="delete"] [data-exit-tools],
+#ui-container[data-tool="set-origin"] [data-exit-tools],
+#ui-container[data-tool="set-destination"] [data-exit-tools] { display:flex }
+.map-actions button[aria-pressed="true"], .map-actions button[data-map-finish]:not(:disabled){ background:#a9ecd1;color:#102e27;border-color:#a9ecd1 }
+.map-actions button:disabled{opacity:.48}
+.map-actions [data-map-price] { background:#143333;color:#acf0d8;padding:7px 8px;border-radius:7px;font:650 .74rem system-ui }
+.inspector-kicker{ font-size:.67rem;letter-spacing:.13em;font-weight:750;color:#8fd4c2}
+.station-figures{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.station-figures div{padding:8px 9px;background:#153b3b;border:1px solid #39635d;border-radius:9px}
+.station-figures small{display:block;color:#b8d6cf;font-size:.7rem}
+.station-figures strong{font-size:1.05rem;color:#edfff9}
+.station-services{display:flex;flex-wrap:wrap;gap:5px}
+.station-services button{min-height:44px;width:auto}
+@media(max-width:1023px){
+ .map-actions {bottom:calc(137px + var(--hud-edge));}
+}
+@media(max-width:700px){
+ #map-inspector .panel-content{ inset:12px; }
+ #map-inspector:has(#station-details-panel.active){ height:clamp(163px,28dvh,220px);}
+ .map-actions{bottom:calc(112px + var(--hud-edge));}
+ .map-actions button{padding:7px 9px;}
+}
+.map-actions [data-map-scenario] { pointer-events:auto;min-height:44px;display:inline-flex;align-items:center;padding:7px 11px;border-radius:10px;background:#a9ecd1;color:#12322b;text-decoration:none;font:750 .78rem system-ui;white-space:nowrap }
+.map-actions [data-map-scenario][hidden] { display:none }
+#ui-container[data-panel="map"] .hud { background:#10262bf7;border-color:#46615d }
+.schematic-labels {position:absolute;inset:0;pointer-events:none;overflow:hidden;font:700 .65rem system-ui,sans-serif}
+.schematic-labels span {position:absolute;transform:translate(-50%,-50%);white-space:nowrap;text-shadow:0 1px 3px #071e28}
+.schematic-labels .district-label {color:#89b8b8;letter-spacing:.1em}
+.schematic-labels .river-label {color:#79b6c8;font-weight:550;font-style:italic;text-shadow:0 1px 2px #153642}
+.schematic-labels .station-label {color:#eafff6;background:#122d34eb;border-radius:5px;padding:2px 4px;font-size:.62rem;letter-spacing:.015em}
+@media(max-width:700px){
+ .bottom-left-toolbar {bottom:calc(51px + var(--hud-edge));background:#10262cf8;border-color:#476760;box-shadow:none;border-radius:14px 14px 0 0;border-bottom:0;padding:4px;}
+ .hud {border-radius:0 0 14px 14px;border-top:1px solid #3e5e58;}
+}

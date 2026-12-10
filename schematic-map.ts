@@ -19,6 +19,8 @@ export class SchematicMap {
     canvas:HTMLCanvasElement;
     private ctx:CanvasRenderingContext2D;
     private zoom:HTMLDivElement;
+    private labelLayer:HTMLDivElement;
+    private labels=new Map<string,HTMLSpanElement>();
     private frame=0;
     private observer:ResizeObserver;
     private layers:Layer[]=[];
@@ -39,6 +41,10 @@ export class SchematicMap {
         if(!ctx) throw new Error('Canvas unavailable');
         this.ctx=ctx;
         host.append(this.canvas);
+        this.labelLayer=document.createElement('div');
+        this.labelLayer.className='schematic-labels';
+        this.labelLayer.setAttribute('aria-hidden','true');
+        host.append(this.labelLayer);
         this.zoom=document.createElement('div');
         this.zoom.className='schematic-zoom';
         for (const [symbol,label,action] of [
@@ -158,9 +164,27 @@ export class SchematicMap {
             ctx.setLineDash(dashes);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([]);
         };
         line(RIVER,'#255868',clamp(this.scale*.0031,9,50));
-        const river=this.project([100.484,13.806]);ctx.fillStyle='#83aeb3';ctx.font='italic 11px system-ui,sans-serif';ctx.fillText('Chao Phraya',river.x,river.y);
-        ctx.font='700 10px system-ui,sans-serif';ctx.fillStyle='#80a1a3';
-        for(const [label,geo] of LABELS){const p=this.project(geo);ctx.fillText(label,p.x,p.y);}
+        // Abstract corridors give orientation without pretending to be a street map.
+        const spines:Geo[][]=[
+          [[100.431,13.783],[100.461,13.775],[100.486,13.764],[100.512,13.759],[100.547,13.755],[100.59,13.752]],
+          [[100.441,13.735],[100.477,13.736],[100.50,13.7365],[100.531,13.733],[100.578,13.733]],
+          [[100.531,13.85],[100.527,13.813],[100.527,13.772],[100.536,13.738],[100.55,13.694]],
+          [[100.469,13.827],[100.47,13.784],[100.476,13.749],[100.479,13.715],[100.47,13.686]],
+        ];
+        for(const spine of spines){line(spine,'#254850',2.1);line(spine,'#395e61',.75);}
+        const present=new Set<string>();
+        const showLabel=(key:string,name:string,geo:number[],kind:string,offset=0)=>{
+            const p=this.project(geo);
+            if(p.x<9||p.x>w-9||p.y+offset<62||p.y+offset>h-120)return;
+            let el=this.labels.get(key);
+            if(!el){el=document.createElement('span');this.labels.set(key,el);this.labelLayer.append(el);}
+            el.className=kind;
+            if(el.textContent!==name)el.textContent=name;
+            el.style.left=p.x+'px';el.style.top=(p.y+offset)+'px';
+            present.add(key);
+        };
+        for(const [name,c] of LABELS)showLabel('district:'+name,name,c,'district-label');
+        showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
             for(const f of this.features(l)){
@@ -187,28 +211,22 @@ export class SchematicMap {
             }
         }
         const stationLayer=this.getLayer('stations-points');
-        if(stationLayer?.layout?.visibility!=='none'&&stationLayer){
-            const labels=this.features(stationLayer);
-            const positions:Array<{x:number;y:number;w:number}>=[];
-            ctx.font='600 10px system-ui,sans-serif';
-            for(const f of labels){
-                if(this.markers.size||labels.length>38)break;
-                const c=this.project(f.geometry.coordinates);
-                if(c.x<10||c.x>w-10||c.y<76||c.y>h-80)continue;
+        if(stationLayer&&stationLayer.layout?.visibility!=='none'){
+            const features=this.features(stationLayer);
+            const placed:XY[]=[];
+            if(features.length<=40&&!this.markers.size)for(const f of features){
                 const name=String(f.properties?.name??'').slice(0,25);
-                if(!name)continue;
-                const width=ctx.measureText(name).width+10,x=clamp(c.x,width/2+4,w-width/2-4);
-                const y=c.y-16;
-                if(positions.some(p=>Math.abs(p.y-y)<15&&Math.abs(x-p.x)<(p.w+width)/2))continue;
-                positions.push({x,y,w:width});
-                ctx.strokeStyle='#102830';ctx.lineWidth=3;ctx.strokeText(name,x,y);
-                ctx.fillStyle='#f0fff9';ctx.fillText(name,x,y);
+                const p=this.project(f.geometry.coordinates);
+                if(!name||placed.some(q=>Math.abs(q.x-p.x)<64&&Math.abs(q.y-p.y)<16))continue;
+                const bounds=this.unproject({x:clamp(p.x,45,w-45),y:p.y});
+                showLabel('station:'+f.id,name,bounds,'station-label',-18);placed.push(p);
             }
         }
+        for(const [key,el] of this.labels)if(!present.has(key)){el.remove();this.labels.delete(key);}
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){
         this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);
-        this.canvas.remove();this.zoom.remove();for(const el of this.markers.keys())el.remove();
+        this.canvas.remove();this.zoom.remove();this.labelLayer.remove();for(const el of this.markers.keys())el.remove();
     }
 }
