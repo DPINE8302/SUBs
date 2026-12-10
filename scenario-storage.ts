@@ -1,4 +1,4 @@
-import { fleetSize } from './service-fleet.ts';
+import { departureInterval, fleetSize } from './service-fleet.ts';
 export const DRAFT_KEY = 'subway-builder.layout.v1';
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
@@ -7,7 +7,7 @@ const COLOURS = ['#007AFF', '#FF3B30', '#34C759', '#FFD60A', '#AF52DE', '#FF9500
 
 type Coordinate = [number, number];
 type Station = { type:'Feature'; id:number; geometry:{type:'Point'; coordinates:Coordinate}; properties:{id:number;name:string;cost:number} };
-type Track = { type:'Feature'; id:number; geometry:{type:'LineString'; coordinates:Coordinate[]}; properties:{id:number;color:string;cost:number;elevation:number;trackCount:string;buildMethod:string;fleet:number} };
+type Track = { type:'Feature'; id:number; geometry:{type:'LineString'; coordinates:Coordinate[]}; properties:{id:number;color:string;cost:number;elevation:number;trackCount:string;buildMethod:string;fleet:number;interval:number} };
 export type Layout = { lines: Track[]; stations: Station[] };
 export type Progress = { simTime: number; budget: number };
 export const INITIAL_PROGRESS: Readonly<Progress> = { simTime: 0, budget: 5_000_000_000 };
@@ -66,7 +66,7 @@ export function normalizeLayout(value: unknown): Layout {
         return { type:'Feature',id,geometry:{type:'LineString',coordinates:points.map(coord)}, properties:{
             id,color:typeof p.color === 'string' && /^#[a-f\d]{6}$/i.test(p.color) ? p.color : COLOURS[i % COLOURS.length],
             cost:numberIn(p.cost,0,1e12,0), elevation:numberIn(p.elevation,-40,40,0),
-            fleet:fleetSize(p.fleet), trackCount:['single','parallel','quad'].includes(p.trackCount) ? p.trackCount : 'single',
+            fleet:fleetSize(p.fleet), interval:departureInterval(p.interval), trackCount:['single','parallel','quad'].includes(p.trackCount) ? p.trackCount : 'single',
             buildMethod:p.buildMethod === 'tbm' || p.buildMethod === 'viaduct' ? p.buildMethod : 'cut-and-cover'
         } };
     });

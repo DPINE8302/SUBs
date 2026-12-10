@@ -1,7 +1,7 @@
 import { estimatedHeadway, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet.ts';
 
 export type StopId = number | string;
-export type ServiceLine = {id:StopId; length:number; targetFleet:number; stationDistances:{id:StopId;distance:number;index?:number}[]};
+export type ServiceLine = {id:StopId; length:number; targetFleet:number; interval?:number; stationDistances:{id:StopId;distance:number;index?:number}[]};
 export type Ride = {lineId:StopId; fromStationId:StopId; toStationId:StopId; fromIndex:number; toIndex:number;
     rideTime:number; waitTime:number; transferTime:number};
 export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number};
@@ -35,7 +35,7 @@ export function findFastestJourney(origin:StopId, destination:StopId, linesBySto
             const stops=line.stationDistances;
             const i=stops.findIndex(s=>s.id===current);
             if(i<0||stops.length<2||line.length<=0)continue;
-            const waitTime=estimatedHeadway(line.length,stops.length,line.targetFleet)/2;
+            const waitTime=Math.max(estimatedHeadway(line.length,stops.length,line.targetFleet),line.interval??0)/2;
             const transferTime=current===origin?0:TRANSFER_SECONDS;
             for(let j=0;j<stops.length;j++){
                 if(j===i||stops[j].id===current)continue;

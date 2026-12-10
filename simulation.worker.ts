@@ -1,5 +1,5 @@
 import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
-import { fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
+import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
 
@@ -21,8 +21,16 @@ interface SimLine {
     coords: number[][];
     length: number;
     targetFleet: number;
+    interval:number;
+    service:LineService;
     stationDistances: { id: number | string; distance: number; index: number }[];
 }
+
+type Departure = {at:number;stationId:number|string;direction:1|-1;boarded:number};
+type LineService = {slot:[number,number];last:[number,number];spacingSum:number;spacingSamples:number;
+    waitSum:number;waitSamples:number;missed:number;recent:Departure[]};
+const newService=():LineService=>({slot:[-1,-1],last:[-1,-1],spacingSum:0,spacingSamples:0,
+    waitSum:0,waitSamples:0,missed:0,recent:[]});
 
 interface Passenger {
     id: number;
@@ -195,6 +203,18 @@ self.onmessage = (e) => {
             publishServiceState();
             break;
         }
+        case 'SET_INTERVAL': {
+            const line=simLines[payload.id];
+            if(!line)break;
+            const interval=departureInterval(payload.interval);
+            if(interval!==line.interval){
+                line.interval=interval;
+                line.service=newService();
+                journeyCache.clear();
+            }
+            publishServiceState();
+            break;
+        }
         case 'BUILD_INFRASTRUCTURE':
             budget -= payload.cost;
             break;
@@ -252,7 +272,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
             }
         }
 
-        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances, targetFleet: fleetSize(f.properties.fleet) };
+        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
     trains.length = 0;
@@ -267,18 +287,26 @@ function arrangeFleet(line: SimLine) {
     for (let i = current.length; i < line.targetFleet; i++) {
         const distance = current.length === 0 ? (line.length / line.targetFleet) * i
             : line.stationDistances[0].distance;
-        trains.push({ id: nextTrainId++, lineId: line.id, distanceAlongLine: distance,
-            speed:0, direction:1, state:'moving', dwellTimeRemaining:0,
-            currentStationIndex:-1, passengers:[], capacity:TRAIN_CAPACITY, retiring:false });
+        const at=i%2===0?0:line.stationDistances.length-1;
+        const timed=line.interval>0;
+        trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:timed?line.stationDistances[at].distance:distance,
+            speed:0,direction:timed&&at!==0?-1:1,state:timed?'dwelling':'moving',dwellTimeRemaining:0,
+            currentStationIndex:timed?at:-1,passengers:[],capacity:TRAIN_CAPACITY,retiring:false });
+
     }
 }
 
 function serviceSnapshot() {
-    const counts: Record<string, {active: number; retiring: number}> = {};
-    for (const t of trains) {
-        const count = counts[t.lineId] ??= {active:0,retiring:0};
-        count.active++;
-        if (t.retiring) count.retiring++;
+    const counts:Record<string,{active:number;retiring:number;headway:number|null;platformWait:number|null;
+        missed:number;recent:Departure[]}>={};
+    for(const line of Object.values(simLines)){
+        const s=line.service;
+        counts[line.id]={active:0,retiring:0,headway:s.spacingSamples?s.spacingSum/s.spacingSamples:null,
+            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent};
+    }
+    for(const t of trains){
+        const count=counts[t.lineId];
+        if(count){count.active++;if(t.retiring)count.retiring++;}
     }
     return counts;
 }
@@ -371,6 +399,19 @@ function simulationTick() {
     });
 }
 
+function terminalIndex(train:Train,line:SimLine){
+    return train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
+}
+function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number){
+    const stats=line.service;
+    if(stats.last[terminal]>=0){
+        stats.spacingSamples++;stats.spacingSum+=simTime-stats.last[terminal];
+    }
+    stats.last[terminal]=simTime;
+    stats.recent=[...stats.recent.slice(-5),{at:simTime,stationId:line.stationDistances[train.currentStationIndex].id,
+        direction:train.direction,boarded}];
+}
+
 function updateTrains() {
     let distanceTraveledThisTick = 0;
     trains.forEach(t => {
@@ -380,9 +421,20 @@ function updateTrains() {
         // Handle dwell time
         if (t.state === 'dwelling') {
             t.dwellTimeRemaining -= TICK_SECONDS;
-            if (t.dwellTimeRemaining <= 0) {
-                t.state = 'moving';
-                t.currentStationIndex = -1; // No longer at a station
+            if(t.dwellTimeRemaining<=0){
+                const terminal=terminalIndex(t,line);
+                if(terminal!==-1){
+                    if(t.retiring&&!t.passengers.length){t.retired=true;return;}
+                    let boarded=0;
+                    if(line.interval>0){
+                        const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
+                        if(slot===null||line.service.slot[terminal]===slot)return;
+                        line.service.slot[terminal]=slot;
+                        boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                    }
+                    recordDeparture(t,line,terminal,boarded);
+                }
+                t.state='moving';t.currentStationIndex=-1;
             }
             return;
         }
@@ -423,6 +475,11 @@ function updateTrains() {
             t.direction = 1;
         }
     });
+    for(const line of Object.values(simLines)){
+        if(line.stationDistances.length<2)continue;
+        const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
+        if(slot!==null)for(const seen of line.service.slot)if(seen!==slot)line.service.missed++;
+    }
     totalTrainKm += distanceTraveledThisTick / 1000;
 }
 
@@ -496,21 +553,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
         return;
     }
 
-    // 2. Boarding
-    let boardingPassengers = 0;
-    const queue = stationQueues[station.id];
-    if (queue && !train.retiring) {
-        stationQueues[station.id] = queue.filter(p => {
-            if (train.passengers.length >= train.capacity || p.readyAt>simTime) return true;
-            const leg = p.route?.legs[p.currentLegIndex];
-            if (leg && leg.lineId === train.lineId && isTrainGoingTowards(train, leg.toStationId)) {
-                train.passengers.push(p);
-                boardingPassengers++;
-                return false; // Remove from queue
-            }
-            return true;
-        });
-    }
+    const boardingPassengers=line.interval>0&&terminalIndex(train,line)!==-1?0:boardPassengers(train,line,station.id);
 
     // Calculate dwell time
     let dwellTime = BASE_DWELL_TIME + (alightingPassengers.length + boardingPassengers) * 0.2;
@@ -522,6 +565,27 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
     train.dwellTimeRemaining = dwellTime;
 }
 
+
+function boardPassengers(train:Train,line:SimLine,stationId:number|string) {
+    let boardingPassengers = 0;
+    const queue = stationQueues[stationId];
+    if (queue && !train.retiring) {
+        stationQueues[stationId] = queue.filter(p => {
+            if (train.passengers.length >= train.capacity || p.readyAt>simTime) return true;
+            const leg = p.route?.legs[p.currentLegIndex];
+            if (leg && leg.lineId === train.lineId && isTrainGoingTowards(train, leg.toStationId)) {
+                train.passengers.push(p);
+                boardingPassengers++;
+                line.service.waitSum+=simTime-p.readyAt;
+                line.service.waitSamples++;
+                return false; // Remove from queue
+            }
+            return true;
+        });
+    }
+
+    return boardingPassengers;
+}
 
 // --- PASSENGER & ROUTING ---
 function sampleDemandPoint() {

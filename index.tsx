@@ -6,7 +6,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective, connectedTrackCount } from './first-service';
-import { estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
+import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
 const PRACTICE_SITES = [
@@ -63,7 +63,9 @@ let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: 
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 let stationRidership: { [key: string]: number } = {};
 let lineRidership: { [key: string]: number } = {};
-let serviceCounts: Record<string, {active: number; retiring: number}> = {};
+type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;
+    recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number}>};
+let serviceCounts:Record<string,ServiceStats>={};
 let routePanelSignature = '';
 let mapQueueSignature = '';
 let fleetChangeMessage = '';
@@ -957,14 +959,28 @@ function renderRouteDetailsPanel() {
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
                 <p class="mode-hint" data-fleet-live></p>
                 <p class="mode-hint" role="status" data-fleet-message></p>
-                <dl class="fleet-metrics"><div><dt>Est. spacing</dt><dd data-headway></dd></div>
-                <div><dt>Crew / hr</dt><dd data-fleet-cost></dd></div></dl>
+                <label class="fleet-picker schedule-picker">Departures <select aria-label="Departure interval">
+                ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
+                </select></label>
+                <dl class="fleet-metrics"><div><dt>Target headway</dt><dd data-headway></dd></div>
+                <div><dt>Crew / hr</dt><dd data-fleet-cost></dd></div>
+                <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
+                <div><dt>Avg. platform wait</dt><dd data-platform-wait></dd></div></dl>
+                <p class="mode-hint schedule-summary" data-slot-summary></p>
+                <details class="departure-log"><summary>Recent terminal departures</summary><div data-departures></div></details>
             </div>
             <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
             <h4>Station queues</h4><div class="list-container" data-queues></div>` : ''}
         `;
-        const picker = container.querySelector('select');
+        const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
         if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
+        const intervalPicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
+        if(intervalPicker&&line)intervalPicker.onchange=()=>{
+            const interval=departureInterval(Number(intervalPicker.value));
+            line.properties.interval=interval;
+            simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
+            storeLayout();renderRouteDetailsPanel();
+        };
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
             btn.onclick = () => {
                 if (!line || btn.disabled) return;
@@ -993,7 +1009,22 @@ function renderRouteDetailsPanel() {
     setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
         `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
     setText('[data-fleet-message]', running.retiring ? fleetChangeMessage : '');
-    setText('[data-headway]', activeLine ? formatTime(estimatedHeadway(len,stationsOnLine.length,count)) : '—');
+    const interval=departureInterval(line.properties.interval);
+    const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
+    servicePicker.disabled=!activeLine;
+    setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
+    setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
+    setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
+    setText('[data-slot-summary]',interval?formatNumber(running.missed??0)+' slots missed · trains wait at terminals for departures.':'Auto release at terminals; no reserved slots.');
+    const log=container.querySelector<HTMLElement>('[data-departures]')!;
+    const departs=(running.recent??[]).slice().reverse();
+    const rowsLog=departs.map(d=>{
+        const time=[Math.floor(d.at/3600)%24,Math.floor(d.at/60)%60,Math.floor(d.at%60)].map(n=>String(n).padStart(2,'0')).join(':');
+        const name=stations.features.find(s=>s.id===d.stationId)?.properties.name??'Terminal';
+        return `<p class="departure-row"><time>${time}</time><span>${escapeHtml(name)}</span></p>`;
+    }).join('')||'<p class="mode-hint">No terminal departures measured yet.</p>';
+    if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
+
     setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * TRAIN_CREW_PER_HOUR) : '—');
     setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
     const mapQueues = stationsOnLine.map(s => [s.id,lastStationQueues[String(s.id)] ?? 0]);
@@ -1085,7 +1116,7 @@ function renderJourneyPlannerPanel() {
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
                 <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
-            <p class="mode-hint">Estimated using the assigned fleet, not a live timetable.</p>
+            <p class="mode-hint">Estimated using fleet and departure intervals, not individual future departures.</p>
           </div>`;
     }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));

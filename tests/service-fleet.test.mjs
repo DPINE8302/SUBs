@@ -48,3 +48,30 @@ test('six dispatched trains charge more than four in the same sim tick',()=>{
     for(const w of [x,y]){w.send('START');w.tick();}
     assert.ok(x.last('TICK').budget-y.last('TICK').budget>=2*service.TRAIN_CREW_PER_HOUR*12/3600);
 });
+
+test('terminal departures leave on slots, not immediately; inadequate fleet misses slots',()=>{
+    const w=harness();
+    w.send('UPDATE_NETWORK',{lines:lines.map(l=>({...l,properties:{...l.properties,interval:120,fleet:1}})),stations,revision:2});
+    w.send('START');
+    for(let i=0;i<9;i++)w.tick();
+    assert.deepEqual(Array.from(w.last('TICK').services[1].recent),[]);
+    w.tick();
+    const first=w.last('TICK').services[1];
+    assert.equal(first.recent.length,1);
+    assert.equal(first.recent[0].at,120);
+    assert.equal(first.missed,1);
+    for(let i=0;i<90;i++)w.tick();
+    const actual=w.last('TICK').services[1];
+    assert.ok(actual.recent.length>=3);
+    assert.ok(actual.recent.every(d=>d.at%120===0));
+    assert.ok(actual.missed>first.missed);
+    const byTerminal=new Set(actual.recent.map(d=>d.at+':'+d.stationId));
+    assert.equal(byTerminal.size,actual.recent.length);
+});
+test('interval choices preserve old auto saves and align even with a clock restored off tick',()=>{
+    assert.equal(normalizeLayout({lines,stations}).lines[0].properties.interval,0);
+    const timed={...lines[0],properties:{...lines[0].properties,interval:240}};
+    assert.equal(normalizeLayout({lines:[timed],stations}).lines[0].properties.interval,240);
+    assert.equal(service.scheduledSlot(236,248,240),1);
+    assert.equal(service.scheduledSlot(248,260,240),null);
+});

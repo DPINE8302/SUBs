@@ -563,3 +563,11 @@ button,input,select { font-family: var(--font-text); }
 .itinerary-steps li {display:flex;align-items:flex-start;gap:8px;border-top:1px solid #334d55;padding:7px 0;font-size:.77rem}
 .itinerary-steps small {display:block;color:#b3c6c8;margin-top:3px}
 .itinerary-line {background:var(--line-color);color:#132027;padding:3px 6px;border-radius:5px;white-space:nowrap;font-weight:750}
+
+.schedule-picker { margin-top:8px; }
+.schedule-picker select { min-width:7rem; }
+.schedule-summary { margin-top:7px; }
+.departure-log { margin-top:7px; border-top:1px solid #35575d; padding-top:6px; font-size:.75rem; color:#c4ddd9; }
+.departure-log summary { cursor:pointer; min-height:30px; align-content:center; }
+.departure-row { display:flex; gap:8px; margin:4px 0; white-space:normal; }
+.departure-row time { color:#9ee5cb; font-variant-numeric:tabular-nums; }

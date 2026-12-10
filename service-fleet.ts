@@ -14,3 +14,13 @@ export function estimatedHeadway(lengthMeters: number, stops: number, count: num
     if (lengthMeters <= 0 || stops < 2) return 0;
     return (2 * lengthMeters / SERVICE_SPEED + 2 * (stops - 1) * SERVICE_DWELL) / fleetSize(count);
 }
+
+export const INTERVAL_OPTIONS = [0,120,180,240,300,360,480,600] as const;
+export function departureInterval(value:unknown):number {
+    return typeof value==='number' && INTERVAL_OPTIONS.some(option=>option===value) ? value : 0;
+}
+export function scheduledSlot(previous:number,current:number,interval:number):number|null {
+    if(interval<=0)return null;
+    const slot=Math.floor(current/interval);
+    return Math.floor(previous/interval)<slot?slot:null;
+}
