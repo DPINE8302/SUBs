@@ -61,6 +61,8 @@ let journeyDestination: Point | null = null;
 let journeyResult: { walkToStationTime: number; walkFromStationTime: number, route: JourneyRoute } | null = null;
 
 // --- DOM ELEMENTS ---
+let modeHint: HTMLParagraphElement;
+let finishLineBtn: HTMLButtonElement;
 const uiContainer = document.getElementById('ui-container');
 let leftPanelContainer: HTMLDivElement;
 let buildTrackBtn: HTMLButtonElement, buildStationBtn: HTMLButtonElement, deleteBtn: HTMLButtonElement;
@@ -151,9 +153,21 @@ function updateSimulationNetwork() {
 }
 
 function updateDrawingUIState() {
-    if (undoPointBtn) {
-        undoPointBtn.disabled = drawingLinePoints.length < 1;
-    }
+    if (undoPointBtn) undoPointBtn.disabled = drawingLinePoints.length < 1;
+    if (finishLineBtn) finishLineBtn.disabled = drawingLinePoints.length < 2;
+    if (!modeHint) return;
+    const hints: Record<Mode, string> = {
+        none: 'Start with two stations, then draw a track to link them.',
+        'draw-track': drawingLinePoints.length < 2
+            ? 'Tap two or more points. Tap near a station to snap to it.'
+            : `${drawingLinePoints.length} points placed. Finish to build or add another point.`,
+        'place-station': 'Tap a location on the map to place a station.',
+        delete: 'Tap an existing track or station to remove it.',
+        'set-origin': 'Tap the map to set your starting point.',
+        'set-destination': 'Tap the map to set your destination.'
+    };
+    modeHint.textContent = hints[mode];
+    uiContainer.dataset.tool = mode;
 }
 
 // --- UI EVENT HANDLERS ---
@@ -168,6 +182,9 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     demandDetailsPanel.classList.toggle('active', leftPanelMode === 'demand-details');
 
     constructionBtn.classList.toggle('active', leftPanelMode === 'construction');
+    constructionBtn.setAttribute('aria-pressed', String(leftPanelMode === 'construction'));
+    plannerBtn.setAttribute('aria-pressed', String(leftPanelMode === 'journey-planner'));
+    analyticsBtn.setAttribute('aria-pressed', String(leftPanelMode === 'route-details' || leftPanelMode === 'demand-details'));
     plannerBtn.classList.toggle('active', leftPanelMode === 'journey-planner');
     analyticsBtn.classList.toggle('active', leftPanelMode === 'route-details' || leftPanelMode === 'demand-details');
 
@@ -205,11 +222,14 @@ function setMode(newMode: Mode) {
     buildTrackBtn.classList.toggle('active', mode === 'draw-track');
     buildStationBtn.classList.toggle('active', mode === 'place-station');
     deleteBtn.classList.toggle('active', mode === 'delete');
+    buildTrackBtn.setAttribute('aria-pressed', String(mode === 'draw-track'));
+    buildStationBtn.setAttribute('aria-pressed', String(mode === 'place-station'));
+    deleteBtn.setAttribute('aria-pressed', String(mode === 'delete'));
     document.getElementById('construction-options').style.display = mode === 'draw-track' ? 'flex' : 'none';
     
     if(mode !== 'draw-track') {
         drawingLinePoints = [];
-        updateDataSource('drawing-line', { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } });
+        updateDataSource('drawing-line', { type: 'FeatureCollection', features: [] });
     }
     updateDrawingUIState();
 }
@@ -246,10 +266,9 @@ function handleFinishLineClick() {
 function handleUndoPointClick() {
     if (drawingLinePoints.length > 0) {
         drawingLinePoints.pop();
-        updateDataSource('drawing-line', {
-            type: 'Feature',
-            geometry: { type: 'LineString', coordinates: drawingLinePoints }
-        });
+        updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
+            type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
+        } : { type: 'FeatureCollection', features: [] });
         updateCostDisplay();
         updateDrawingUIState();
     }
@@ -260,7 +279,7 @@ function handleCancelDrawClick() {
 }
 
 function handleLayerToggle() {
-    if (!map) return;
+    if (!map?.getLayer('lines-main')) return;
     const showDepth = depthToggle.checked;
 
     map.setLayoutProperty('lines-main', 'visibility', tracksToggle.checked && !showDepth ? 'visible' : 'none');
@@ -270,7 +289,7 @@ function handleLayerToggle() {
     map.setLayoutProperty('stations-points', 'visibility', stationsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('stations-halo', 'visibility', stationsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('station-queues', 'visibility', stationsToggle.checked ? 'visible' : 'none');
-    map.setLayoutProperty('station-ridership-labels', 'visibility', (leftPanelMode === 'route-details' && selectedLineId) ? 'visible' : 'none');
+    if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', (leftPanelMode === 'route-details' && selectedLineId) ? 'visible' : 'none');
 
     map.setLayoutProperty('trains-layer', 'visibility', trainsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked ? 'visible' : 'none');
@@ -291,7 +310,7 @@ function setPlaying(play: boolean) {
 // --- ANALYTICS & JOURNEY PLANNER ---
 
 function setSelectedLine(lineId: number | string | null) {
-    if (!map) return;
+    if (!map?.getLayer('lines-main')) return;
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
@@ -299,9 +318,9 @@ function setSelectedLine(lineId: number | string | null) {
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
         renderRouteDetailsPanel();
-        map.setLayoutProperty('station-ridership-labels', 'visibility', 'visible');
+        if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'visible');
     } else {
-        map.setLayoutProperty('station-ridership-labels', 'visibility', 'none');
+        if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'none');
     }
 }
 
@@ -361,6 +380,7 @@ function animateRouteDrawing(fullCoordinates: number[][]) {
 
 // --- MAP EVENT HANDLERS ---
 function onMapMouseMove(e: any) {
+    if (!map?.getLayer('lines-main')) return;
     if (mode === 'delete' || (leftPanelMode === 'route-details' && mode === 'none')) {
         const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
         map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : '';
@@ -384,7 +404,7 @@ function onMapMouseMove(e: any) {
 
     if (nearbyStations.length > 0) {
         const closestStation = nearbyStations[0];
-        snappedPoint = closestStation.geometry.coordinates.slice();
+        snappedPoint = stations.features.find(station => station.id === closestStation.id)?.geometry.coordinates.slice() ?? snappedPoint;
         hoveredStationId = closestStation.id;
         map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: true });
         canvas.style.cursor = 'pointer';
@@ -404,18 +424,19 @@ function onMapMouseMove(e: any) {
 
 
 function onMapClick(e: any) {
+    if (!map?.getLayer('lines-main')) return;
     const clickedPoint = [e.lngLat.lng, e.lngLat.lat];
 
     if (mode === 'set-origin') {
         journeyOrigin = { type: 'Point', coordinates: clickedPoint };
-        mode = 'none';
+        setMode('none');
         planJourney();
         renderJourneyPlannerPanel();
         return;
     }
     if (mode === 'set-destination') {
         journeyDestination = { type: 'Point', coordinates: clickedPoint };
-        mode = 'none';
+        setMode('none');
         planJourney();
         renderJourneyPlannerPanel();
         return;
@@ -447,13 +468,15 @@ function onMapClick(e: any) {
             [e.point.x + SNAP_THRESHOLD, e.point.y + SNAP_THRESHOLD]
         ];
         const nearbyStations = map.queryRenderedFeatures(queryBox, { layers: ['stations-points'] });
-        const finalPoint = nearbyStations.length > 0 ? nearbyStations[0].geometry.coordinates.slice() : clickedPoint;
+        const snappedStation = nearbyStations.length > 0 ? stations.features.find(station => station.id === nearbyStations[0].id) : undefined;
+        const finalPoint = snappedStation?.geometry.coordinates.slice() ?? clickedPoint;
 
+        const previous = drawingLinePoints.at(-1);
+        if (previous && turfDistance(previous, finalPoint) < 1) return;
         drawingLinePoints.push(finalPoint);
-        updateDataSource('drawing-line', {
-            type: 'Feature',
-            geometry: { type: 'LineString', coordinates: drawingLinePoints }
-        });
+        updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
+            type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
+        } : { type: 'FeatureCollection', features: [] });
         updateCostDisplay();
         updateDrawingUIState();
     } else if (mode === 'place-station') {
@@ -595,7 +618,13 @@ function showBanner(message: string, id: string, className: string, timeout: num
     const banner = document.createElement('div');
     banner.id = id;
     banner.className = className;
-    banner.innerHTML = `<span>${message}</span><button>&times;</button>`;
+    const text = document.createElement('span');
+    text.textContent = message;
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss notice');
+    dismiss.textContent = '×';
+    banner.append(text, dismiss);
     
     rightPanel.insertBefore(banner, rightPanel.children[1]);
     
@@ -639,7 +668,7 @@ function updateApiBanner() {
         const banner = document.createElement('div');
         banner.id = 'api-banner';
         banner.className = 'api-banner';
-        banner.innerHTML = `Using fallback map. Add your <a href="#" id="banner-link">API key</a> for high-detail tiles.`;
+        banner.innerHTML = `Using OpenStreetMap basemap. <a href="#" id="banner-link">Optional custom style</a>.`;
         rightPanel.appendChild(banner);
         document.getElementById('banner-link').onclick = (e) => {
             e.preventDefault();
@@ -850,6 +879,10 @@ function renderJourneyPlannerPanel() {
 
 
 function renderUI() {
+    const masthead = document.createElement('header');
+    masthead.className = 'subway-masthead';
+    masthead.innerHTML = '<div class="subway-title">SUBWAY BUILDER <small>NETWORK SIMULATOR</small></div><button id="layers-trigger" type="button" aria-expanded="false" aria-controls="network-layers">Layers</button>';
+    uiContainer.appendChild(masthead);
     // Left Panel Container
     leftPanelContainer = document.createElement('div');
     leftPanelContainer.className = 'panel left-panel';
@@ -861,23 +894,27 @@ function renderUI() {
     constructionPanel.className = 'panel-content';
     leftPanelContainer.appendChild(constructionPanel);
     
-    constructionPanel.innerHTML = `<h3>🏗️ Construction</h3>`;
+    constructionPanel.innerHTML = `<h3>Construction</h3>`;
+    modeHint = document.createElement('p');
+    modeHint.className = 'mode-hint';
+    modeHint.setAttribute('role','status');
+    constructionPanel.appendChild(modeHint);
     const constructionTools = document.createElement('div');
     constructionTools.className = 'tool-grid';
     constructionPanel.appendChild(constructionTools);
 
     buildTrackBtn = document.createElement('button');
-    buildTrackBtn.innerHTML = 'Build Tracks';
+    buildTrackBtn.textContent = 'Build tracks';
     buildTrackBtn.onclick = () => setMode(mode === 'draw-track' ? 'none' : 'draw-track');
     constructionTools.appendChild(buildTrackBtn);
 
     buildStationBtn = document.createElement('button');
-    buildStationBtn.innerHTML = '🚉 Build Station';
+    buildStationBtn.textContent = 'Place station';
     buildStationBtn.onclick = () => setMode(mode === 'place-station' ? 'none' : 'place-station');
     constructionTools.appendChild(buildStationBtn);
     
     deleteBtn = document.createElement('button');
-    deleteBtn.innerHTML = '🗑️ Delete';
+    deleteBtn.textContent = 'Remove';
     deleteBtn.onclick = () => setMode(mode === 'delete' ? 'none' : 'delete');
     constructionTools.appendChild(deleteBtn);
 
@@ -890,15 +927,16 @@ function renderUI() {
     drawingControls.className = 'drawing-controls';
     
     const finishBtn = document.createElement('button');
-    finishBtn.innerHTML = '✅ Finish';
+    finishBtn.textContent = 'Finish';
+    finishLineBtn = finishBtn;
     finishBtn.onclick = handleFinishLineClick;
 
     undoPointBtn = document.createElement('button');
-    undoPointBtn.innerHTML = '↩️ Undo';
+    undoPointBtn.textContent = 'Undo';
     undoPointBtn.onclick = handleUndoPointClick;
     
     const cancelBtn = document.createElement('button');
-    cancelBtn.innerHTML = '❌ Cancel';
+    cancelBtn.textContent = 'Cancel';
     cancelBtn.onclick = handleCancelDrawClick;
     
     drawingControls.appendChild(undoPointBtn);
@@ -985,21 +1023,34 @@ function renderUI() {
     // Right Panel
     const rightPanel = document.createElement('div');
     rightPanel.className = 'panel right-panel';
+    rightPanel.id = 'network-layers';
+    const layersTrigger = document.getElementById('layers-trigger');
+    layersTrigger.onclick = () => {
+        const open = rightPanel.classList.toggle('open');
+        layersTrigger.setAttribute('aria-expanded', String(open));
+    };
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && rightPanel.classList.contains('open')) {
+            rightPanel.classList.remove('open');
+            layersTrigger.setAttribute('aria-expanded','false');
+            layersTrigger.focus();
+        }
+    });
     const rightPanelHeader = document.createElement('div');
     rightPanelHeader.className = 'panel-header';
-    rightPanelHeader.innerHTML = `<h3>🗺️ Layers</h3>`;
+    rightPanelHeader.innerHTML = `<h3>Map layers</h3>`;
     const headerButtons = document.createElement('div');
     headerButtons.className = 'header-buttons';
 
     const aboutBtn = document.createElement('button');
     aboutBtn.className = 'icon-btn';
-    aboutBtn.innerHTML = 'ℹ️';
+    aboutBtn.textContent = 'About';
     aboutBtn.onclick = showAboutPanel;
     headerButtons.appendChild(aboutBtn);
 
     const settingsBtn = document.createElement('button');
     settingsBtn.className = 'icon-btn';
-    settingsBtn.innerHTML = '⚙️';
+    settingsBtn.textContent = 'Settings';
     settingsBtn.onclick = showApiConfigPanel;
     headerButtons.appendChild(settingsBtn);
 
@@ -1018,7 +1069,10 @@ function renderUI() {
         input.checked = checked;
         input.onchange = handler;
         switchLabel.appendChild(input);
-        switchLabel.innerHTML += `<span class="slider"></span>`;
+        input.setAttribute('aria-label', label);
+        const slider = document.createElement('span');
+        slider.className = 'slider';
+        switchLabel.appendChild(slider);
         container.appendChild(switchLabel);
         rightPanel.appendChild(container);
         return input;
@@ -1035,17 +1089,17 @@ function renderUI() {
     uiContainer.appendChild(bottomLeftToolbar);
     
     constructionBtn = document.createElement('button');
-    constructionBtn.innerHTML = '🏗️';
+    constructionBtn.textContent = 'Build';
     constructionBtn.onclick = () => setLeftPanelMode('construction');
     bottomLeftToolbar.appendChild(constructionBtn);
     
     plannerBtn = document.createElement('button');
-    plannerBtn.innerHTML = '🧭';
+    plannerBtn.textContent = 'Plan';
     plannerBtn.onclick = () => setLeftPanelMode('journey-planner');
     bottomLeftToolbar.appendChild(plannerBtn);
 
     analyticsBtn = document.createElement('button');
-    analyticsBtn.innerHTML = '📊';
+    analyticsBtn.textContent = 'Analyze';
     analyticsBtn.onclick = () => setLeftPanelMode('route-details'); // Default to route details
     bottomLeftToolbar.appendChild(analyticsBtn);
     
@@ -1061,8 +1115,8 @@ function renderUI() {
         <span>🚄<span class="value" id="trains-count">0</span></span>
         <span id="time-display">⏱️ Day 1, 00:00</span>
         <div class="play-controls">
-            <button id="play-btn">▶️</button>
-            <button id="pause-btn" style="display: none;">⏸️</button>
+            <button id="play-btn" type="button">Run</button>
+            <button id="pause-btn" type="button" style="display: none;">Pause</button>
         </div>
     `;
     uiContainer.appendChild(hud);
@@ -1091,8 +1145,8 @@ function setupMapLayers() {
     const emptyFc: FeatureCollection<any> = { type: 'FeatureCollection', features: [] };
     
     // --- SOURCES ---
-    map.addSource('lines', { type: 'geojson', data: lines, generateId: true });
-    map.addSource('stations', { type: 'geojson', data: stations, generateId: true });
+    map.addSource('lines', { type: 'geojson', data: lines });
+    map.addSource('stations', { type: 'geojson', data: stations });
     map.addSource('drawing-line', { type: 'geojson', data: emptyFc });
     map.addSource('trains', { type: 'geojson', data: trains });
     map.addSource('demand-grid', { type: 'geojson', data: emptyFc });
@@ -1160,11 +1214,12 @@ function setupMapLayers() {
         id: 'stations-points', type: 'circle', source: 'stations',
         paint: { 'circle-radius': 5, 'circle-color': '#0A0A0A', 'circle-stroke-width': 2, 'circle-stroke-color': '#FFFFFF' }
     });
-     map.addLayer({
+    if (map.getStyle().glyphs) map.addLayer({
         id: 'station-ridership-labels', type: 'symbol', source: 'station-ridership-labels',
         layout: {
-            'visibility': 'none', 'text-field': ['get', 'ridership'], 'text-font': ['Open Sans Bold'],
-            'text-size': 12, 'text-offset': [0, 1.5], 'text-allow-overlap': true,
+            'visibility': 'none', 'text-field': ['to-string', ['get', 'ridership']],
+            'text-font': ['Noto Sans Regular'], 'text-size': 12,
+            'text-offset': [0, 1.5], 'text-allow-overlap': true,
         },
         paint: { 'text-color': '#000', 'text-halo-color': '#fff', 'text-halo-width': 1.5 }
     });
@@ -1187,17 +1242,9 @@ function setupMapLayers() {
         paint: { 'line-color': '#FFFFFF', 'line-width': 6, 'line-dasharray': [0.5, 1.5] }
     });
     map.addLayer({
-        id: 'journey-points', type: 'symbol', source: 'journey-points',
-        layout: {
-            'icon-image': ['match', ['get', 'type'], 'origin', 'marker-15', 'destination', 'marker-15', ''], // Placeholder, needs icons
-            'text-field': ['match', ['get', 'type'], 'origin', 'Origin', 'destination', 'Destination', ''],
-            'text-font': ['Open Sans Bold'], 'text-size': 14, 'text-offset': [0, -1.8],
-            'icon-allow-overlap': true, 'text-allow-overlap': true,
-        },
-        paint: {
-            'text-color': '#fff', 'text-halo-color': '#000', 'text-halo-width': 1,
-            'icon-color': ['match', ['get', 'type'], 'origin', '#34C759', 'destination', '#FF3B30', '#000'],
-        }
+        id: 'journey-points', type: 'circle', source: 'journey-points',
+        paint: { 'circle-radius': 8, 'circle-stroke-width': 2, 'circle-stroke-color': '#fff',
+            'circle-color': ['match', ['get', 'type'], 'origin', '#34C759', 'destination', '#FF3B30', '#777'] }
     });
 }
 
@@ -1219,7 +1266,7 @@ async function initMap() {
     const accessToken = localStorage.getItem('mapAccessToken');
 
     const fallbackStyle = {
-      "version": 8, "sources": { "osm": { "type": "raster", "tiles": [ "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ], "tileSize": 256, "attribution": "&copy; OpenStreetMap" } },
+      "version": 8, "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf", "sources": { "osm": { "type": "raster", "tiles": [ "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ], "tileSize": 256, "attribution": "&copy; OpenStreetMap" } },
       "layers": [ { "id": "background", "type": "background", "paint": { "background-color": "#1C3B45" } }, { "id": "osm", "type": "raster", "source": "osm", "paint": { "raster-opacity": 0.3 } } ]
     };
     
@@ -1241,20 +1288,26 @@ async function initMap() {
         pitch: styleUrl ? 45 : 0, antialias: true, transformRequest: transformRequestFunc,
     };
     
+    uiContainer.dataset.mapReady = 'false';
     map = new maplibregl.Map(mapOptions);
 
     map.on('load', () => {
         setupMapLayers();
+        handleLayerToggle();
+        updateDrawingUIState();
+        uiContainer.dataset.mapReady = 'true';
     });
     
     map.on('error', async (e: any) => {
-      console.error('Map error:', e.error?.message || e);
       if (localStorage.getItem('mapStyleUrl') && e.error && e.error.message.toLowerCase().includes('failed')) {
           localStorage.removeItem('mapStyleUrl');
           localStorage.removeItem('mapAccessToken');
           await reloadMap('Failed to load custom style. Reverting to fallback map. Please check your URL and token.');
       } else if (e.error?.message) {
-          showErrorBanner(`Map error: ${e.error.message}`);
+          if (!document.getElementById('map-tiles-notice') && e.sourceId === 'osm') {
+              showBanner('Map tiles could not be loaded. Track building and planning still work.', 'map-tiles-notice', 'api-banner', 0);
+          }
+          console.warn('A map resource could not be loaded.');
       }
     });
 
@@ -1291,7 +1344,7 @@ function initSimulationWorker() {
             allStationIds.forEach(id => {
                 const newSize = stationQueues[id] || 0;
                 if ((lastStationQueues[id] || 0) !== newSize) {
-                    map.setFeatureState({ source: 'stations', id }, { queueSize: newSize });
+                    if (map?.getSource('stations')) map.setFeatureState({ source: 'stations', id }, { queueSize: newSize });
                 }
             });
             lastStationQueues = stationQueues;
