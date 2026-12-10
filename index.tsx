@@ -1,3 +1,4 @@
+import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
 import {CORRIDOR,emptyRush,finishedRun,rushDifference,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore,type RushRun} from './rush-hour';
@@ -133,6 +134,7 @@ let playBtn: HTMLButtonElement, pauseBtn: HTMLButtonElement;
 let apiConfigModal: HTMLDivElement, aboutModal: HTMLDivElement;
 let trainsCountDisplay: HTMLSpanElement;
 let timeDisplay: HTMLSpanElement;
+let playbackPace:PlaybackSpeed=1;
 let ridershipDisplay: HTMLSpanElement, budgetDisplay: HTMLSpanElement, cashflowDisplay: HTMLSpanElement, waitTimeDisplay: HTMLSpanElement;
 let constructionPanel: HTMLDivElement, journeyPlannerPanel: HTMLDivElement, routeDetailsPanel: HTMLDivElement, demandDetailsPanel: HTMLDivElement;
 let constructionBtn: HTMLButtonElement, plannerBtn: HTMLButtonElement, analyticsBtn: HTMLButtonElement;
@@ -236,7 +238,7 @@ function updateProgressDisplay() {
     const hour = Math.floor((simTime % 86400) / 3600);
     const minute = Math.floor((simTime % 3600) / 60);
     timeDisplay.textContent = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-    timeDisplay.title='Day '+day+' · 1 real second = 2 game minutes';
+    timeDisplay.title='Day '+day+' · 1 real second ≈ '+gameMinutesPerRealSecond(playbackPace)+' game minutes';
     budgetDisplay.textContent=formatCurrency(budget);
     updateFundingDisplay();
     for(const item of document.querySelectorAll('[data-ledger-budget]'))
@@ -606,6 +608,50 @@ function handleLayerToggle() {
 
     map.setLayoutProperty('trains-layer', 'visibility', trainsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked ? 'visible' : 'none');
+}
+
+function addPlaybackControls(hud:HTMLElement){
+    if(RUSH_MODE)return;
+    const control=document.createElement('div');
+    control.className='playback-control';
+    control.innerHTML=`<button type="button" class="playback-trigger" aria-label="Simulation speed: 1×" aria-expanded="false" aria-controls="playback-options" id="playback-trigger">1×</button>
+      <div class="playback-options" id="playback-options" role="group" aria-label="Simulation playback speed" hidden>
+        <div class="playback-caption"><strong>Game speed</strong><small>Game time per real second</small></div>
+        ${PLAYBACK_SPEEDS.map(pace=>`<button type="button" class="playback-option" data-pace="${pace}" aria-pressed="${pace===1}">
+            <strong>${pace}× <span>${pace===1?'Normal':pace===2?'Fast':'Very fast'}</span></strong><small>~${gameMinutesPerRealSecond(pace)} min</small>
+        </button>`).join('')}
+      </div>`;
+    hud.appendChild(control);
+    const trigger=control.querySelector<HTMLButtonElement>('.playback-trigger')!;
+    const options=control.querySelector<HTMLElement>('.playback-options')!;
+    const buttons=[...options.querySelectorAll<HTMLButtonElement>('.playback-option')];
+    const close=(focus=false)=>{
+        options.hidden=true;trigger.setAttribute('aria-expanded','false');
+        if(focus)trigger.focus();
+    };
+    trigger.onclick=()=>{
+        if(!options.hidden){close(true);return;}
+        options.hidden=false;trigger.setAttribute('aria-expanded','true');
+        options.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({preventScroll:true});
+    };
+    for(const button of buttons)button.onclick=()=>{
+        const next=PLAYBACK_SPEEDS.find(pace=>String(pace)===button.dataset.pace);
+        if(next===undefined)return;
+        playbackPace=next;trigger.textContent=next+'×';
+        trigger.setAttribute('aria-label','Simulation speed: '+next+'×');
+        for(const b of buttons)b.setAttribute('aria-pressed',String(b===button));
+        simulationWorker.postMessage({type:'SET_SPEED',payload:{speed:next}});
+        updateProgressDisplay();close(true);
+    };
+    control.addEventListener('keydown',event=>{
+        if(event.key==='Escape'&&!options.hidden){event.stopPropagation();close(true);}
+    });
+    document.addEventListener('pointerdown',event=>{
+        if(!options.hidden&&!control.contains(event.target as Node))close();
+    });
+    control.addEventListener('focusout',event=>{
+        if(!options.hidden&&event.relatedTarget&&!control.contains(event.relatedTarget as Node))close();
+    });
 }
 
 function setPlaying(play: boolean) {
@@ -1808,6 +1854,7 @@ function renderUI() {
     pauseBtn.title = 'Pause the simulation (R)';
     playBtn.onclick = () => setPlaying(true);
     pauseBtn.onclick = () => setPlaying(false);
+    addPlaybackControls(hud);
 
     createApiConfigPanel();
     createAboutPanel();

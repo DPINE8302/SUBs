@@ -665,7 +665,6 @@ button,input,select { font-family: var(--font-text); }
 }
 .map-actions [data-map-scenario] { pointer-events:auto;min-height:44px;display:inline-flex;align-items:center;padding:7px 11px;border-radius:10px;background:#a9ecd1;color:#12322b;text-decoration:none;font:750 .78rem system-ui;white-space:nowrap }
 .map-actions [data-map-scenario][hidden] { display:none }
-#ui-container[data-panel="map"] .hud { background:#10262bf7;border-color:#46615d }
 .schematic-labels {position:absolute;inset:0;pointer-events:none;overflow:hidden;font:700 .65rem system-ui,sans-serif}
 .schematic-labels span {position:absolute;transform:translate(-50%,-50%);white-space:nowrap;text-shadow:0 1px 3px #071e28}
 .schematic-labels .district-label {color:#89b8b8;letter-spacing:.1em}
@@ -763,3 +762,20 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 #map-inspector .city-funding-card {display:grid;gap:4px;align-items:start}
 #map-inspector .city-funding-card small {color:#465b54;font-size:.75rem;line-height:1.35}
 #map-inspector .city-funding-card strong {font-variant-numeric:tabular-nums}
+
+/* Keep the paper clock compact; additional rates appear only on request. */
+.clock-slot .playback-control{position:relative;align-self:stretch}
+.clock-slot .playback-trigger{display:block;min-width:44px;min-height:44px;padding:0 8px;border:0;border-left:1px solid #d1d8ce;border-radius:0 99px 99px 0;color:var(--ink);background:transparent;font-size:.82rem;font-weight:700}
+.playback-options{position:absolute;top:calc(100% + 8px);right:0;width:min(234px,calc(100vw - 28px));padding:7px;border:1px solid #a0b3a8;border-radius:15px;background:#fcf8f0;box-shadow:0 10px 26px #163c3120;color:#142c2b}
+.playback-options[hidden]{display:none}
+.playback-caption{display:grid;gap:3px;padding:7px 9px 9px}
+.playback-caption small,.playback-option small{font-size:.73rem;color:#465b54}
+.playback-option{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-height:44px;padding:6px 9px;border:1px solid transparent;border-radius:9px;background:transparent;text-align:left;color:inherit}
+.playback-option strong span{font-weight:600;margin-left:5px}
+.playback-option[aria-pressed="true"]{background:#e3efe3;border-color:#9ab6a5;color:#123c3b}
+.playback-option:hover,.playback-trigger:hover{background:#eaf1e8}
+.playback-option:focus-visible,.playback-trigger:focus-visible{outline:2px solid #0b725d;outline-offset:-2px}
+.playback-control,.playback-control button,.playback-control small,.playback-control strong,.playback-control strong span{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,"DejaVu Sans",sans-serif}
+.playback-options strong,.playback-options strong span{color:#142c2b}
+.playback-option strong{display:flex;gap:5px;align-items:baseline}
+.playback-option strong span{margin-left:0}

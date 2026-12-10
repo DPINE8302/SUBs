@@ -26,3 +26,9 @@ Sandbox city contracts pay one-time capital grants for 30 completed rides ($25M)
 ## Timed Sandbox journeys
 
 For a route with a selected departure interval and enough nominal fleet, plus a train ready at the boarding terminal, the Sandbox planner and riders now use the game clock, station walk and transfer time to pick among planned terminal slots. A different time can favor a different service on the same trip. Intermediate stops and under-fleeted lines keep frequency estimates. The terminal forecast uses the same slot-crossing convention as dispatch; actual crowding, delays and unavailable trains can still change the outcome. Rush Hour keeps the previous tested behavioral baseline. This is not a full departure-window timetable or a simulation of every train's future location.
+
+## Playback clock
+
+Sandbox can pause or run at 1×, 2× or 4×. These rates are nominally about 2, 4 or 8 game minutes per wall-clock second, respectively. Playback changes the timer cadence, not the simulated 12-second district-demand, dispatch or train-physics step; a busy or background tab may run slower. Rush Hour stays at the original rate. No save schema changes: the current game time and budget persist, but new tabs start paused at 1×.
+
+The local atlas also recognizes when the host/browser already inflated the gzip file, so browser-based preview no longer silently degrades to an abstract background on those servers.

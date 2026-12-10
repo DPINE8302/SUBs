@@ -1,3 +1,4 @@
+import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
@@ -80,6 +81,7 @@ const demandCumulative: number[] = [];
 
 // --- STATE ---
 let simulationInterval: number | null = null;
+let pace:PlaybackSpeed=1;
 let simTime = 0; // seconds
 let revision = 0;
 const trains: Train[] = [];
@@ -126,9 +128,7 @@ const activeIncidents: { [id: number]: Incident } = {};
 
 
 // --- CONSTANTS ---
-const SIM_TICK_MS = 100;
-const TIME_MULTIPLIER = 120;
-const TICK_SECONDS = (SIM_TICK_MS / 1000) * TIME_MULTIPLIER;
+
 
 const TRAIN_ACCELERATION = 0.8; // m/s^2
 const MAX_TRAIN_SPEED = SERVICE_SPEED; // m/s (80 km/h)
@@ -183,10 +183,20 @@ self.onmessage = (e) => {
     const { type, payload } = e.data;
     switch (type) {
         case 'START':
-            if (!simulationInterval) {
-                simulationInterval = self.setInterval(simulationTick, SIM_TICK_MS);
+            if (simulationInterval===null) {
+                simulationInterval = self.setInterval(simulationTick, playbackInterval(pace));
             }
             break;
+        case 'SET_SPEED': {
+            const next=rushEnabled?1:playbackSpeed(payload?.speed);
+            if(next===pace)break;
+            pace=next;
+            if(simulationInterval!==null){
+                self.clearInterval(simulationInterval);
+                simulationInterval=self.setInterval(simulationTick,playbackInterval(pace));
+            }
+            break;
+        }
         case 'PAUSE':
             if (simulationInterval) {
                 self.clearInterval(simulationInterval);
@@ -220,6 +230,13 @@ self.onmessage = (e) => {
         }
         case 'SET_RUSH':
             rushEnabled=payload.enabled===true;
+            if(rushEnabled&&pace!==1){
+                pace=1;
+                if(simulationInterval!==null){
+                    self.clearInterval(simulationInterval);
+                    simulationInterval=self.setInterval(simulationTick,playbackInterval(1));
+                }
+            }
             rush=emptyRush();
             rushIndex=0;
             if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;operatingSpend=0;dailyStationRidership={};dailyLineRidership={};

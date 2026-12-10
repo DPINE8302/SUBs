@@ -10,8 +10,13 @@ const ATLAS_URL=new URL('./assets/bangkok-atlas.json.gz',import.meta.url);
 let atlasLoad:Promise<Atlas|null>|undefined;
 function localAtlas(){
     return atlasLoad??=fetch(ATLAS_URL).then(async r=>{
-        if(!r.ok||!r.body||typeof DecompressionStream==='undefined')return null;
-        return await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json() as Atlas;
+        if(!r.ok)return null;
+        const bytes=new Uint8Array(await r.arrayBuffer());
+        // Some servers set Content-Encoding and Fetch has already inflated the response.
+        if(bytes[0]!==0x1f||bytes[1]!==0x8b)return JSON.parse(new TextDecoder().decode(bytes)) as Atlas;
+        if(typeof DecompressionStream==='undefined')return null;
+        const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return await new Response(stream).json() as Atlas;
     }).catch(()=>null);
 }
 const HOME:Geo=[100.5018,13.7563];

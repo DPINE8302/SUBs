@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as simClock from '../simulation-clock.ts';
 import * as funding from '../city-funding.ts';
 import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
@@ -16,13 +17,13 @@ const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]}
 const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8'),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
 function harness() {
     const messages=[];
-    let tick;
-    const self={postMessage:msg=>messages.push(msg),setInterval:fn=>(tick=fn,1),clearInterval:()=>{tick=null}};
-    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    let tick, cadence, count=0;
+    const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
+    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
-    return {send,last,tick:()=>tick()};
+    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -159,4 +160,31 @@ test('switching an already moving fleet to a schedule does not promise an empty 
     w.send('SET_INTERVAL',{id:1,interval:120});
     w.send('PLAN_JOURNEY',{origin:a,destination:b,request:1});
     assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].scheduledBoarding,undefined);
+});
+
+test('playback changes timer cadence but never physics steps, station outcomes or budget',()=>{
+    const normal=harness(), fast=harness();
+    fast.send('SET_SPEED',{speed:4});
+    assert.equal(fast.starts(),0,'setting speed while paused must not run');
+    normal.send('START');fast.send('START');
+    assert.equal(normal.cadence(),100);assert.equal(fast.cadence(),25);
+    for(let i=0;i<40;i++){normal.tick();fast.tick();}
+    assert.equal(fast.last('TICK').simTime,480);
+    assert.equal(fast.last('TICK').simTime,normal.last('TICK').simTime);
+    assert.equal(fast.last('TICK').budget,normal.last('TICK').budget);
+    assert.equal(JSON.stringify(fast.last('TICK').trains), JSON.stringify(normal.last('TICK').trains));
+    fast.send('SET_SPEED',{speed:2});assert.equal(fast.cadence(),50);
+    fast.send('START');assert.equal(fast.starts(),2,'duplicate Start must not add a timer');
+    fast.send('PAUSE');assert.equal(fast.cadence(),undefined);
+    assert.equal(fast.last('CHECKPOINT').progress.simTime,480);
+    fast.send('START');fast.tick();assert.equal(fast.last('TICK').simTime,492);
+});
+
+test('Rush Hour scheduling and scoring stay at normal speed even with a speed request',()=>{
+    const w=harness();
+    w.send('SET_SPEED',{speed:4});w.send('START');
+    assert.equal(w.cadence(),25);
+    w.send('SET_RUSH',{enabled:true});assert.equal(w.cadence(),100);
+    w.send('SET_SPEED',{speed:2});assert.equal(w.cadence(),100);
+    w.tick();assert.equal(w.last('TICK').simTime,12);
 });
