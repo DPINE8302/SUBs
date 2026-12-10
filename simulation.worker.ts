@@ -103,30 +103,50 @@ let nycLoad:Promise<void>|undefined;
 let nycDemandState:'loading'|'ready'|'unavailable'='loading';
 let nycGround:ReturnType<typeof nycGroundCosts>|undefined;
 const NY_ALTERNATIVES=new URL('./assets/cities/NYC/nyc-ground-alternatives.json.gz',import.meta.url);
-async function loadNycGround(){
-    try{
-        const r=await self.fetch(NY_ALTERNATIVES);
-        if(!r.ok)return;
-        const b=new Uint8Array(await r.arrayBuffer());
-        nycGround=nycGroundCosts((b[0]===31&&b[1]===139
-            ?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
-            :JSON.parse(new TextDecoder().decode(b))) as GroundNetworkPack);
-    }catch{nycGround=undefined;}
-}
 const NY_DEMAND_URL=new URL('./assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url);
+const NY_EXTENDED_ALTERNATIVES=new URL('./assets/cities/NYC/nyc-l-6-ground-alternatives.json.gz',import.meta.url);
+const NY_EXTENDED_DEMAND=new URL('./assets/cities/NYC/nyc-l-6-job-pairs-2024.json.gz',import.meta.url);
+type NycDataset={demand:ReturnType<typeof buildNycDemand>;ground?:ReturnType<typeof nycGroundCosts>};
+let nycBase:NycDataset|undefined,nycExtended:NycDataset|undefined;
+let nycExpansionWanted=false,nycExtendedLoad:Promise<void>|undefined;
+
+async function readNycPack<T>(url:URL):Promise<T>{
+    const r=await self.fetch(url);
+    if(!r.ok)throw Error('Missing NYC data asset');
+    const b=new Uint8Array(await r.arrayBuffer());
+    return (b[0]===31&&b[1]===139
+        ?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+        :JSON.parse(new TextDecoder().decode(b))) as T;
+}
+function applyNycDataset(){
+    const active=nycExpansionWanted&&nycExtended?nycExtended:nycBase;
+    if(!active||active.demand===nycDemand)return;
+    nycDemand=active.demand;nycGround=active.ground;nycDemandState='ready';
+    DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
+        type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
+    }))};
+    self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+    self.postMessage({type:'NYC_DATA_STATE',payload:{state:'ready',jobs:nycDemand.total,extended:active===nycExtended}});
+}
 function loadNycData(){
-    return nycLoad??=Promise.all([self.fetch(NY_DEMAND_URL),loadNycGround()]).then(async ([r])=>{
-        if(!r.ok)throw Error('Missing NYC demand asset');
-        const b=new Uint8Array(await r.arrayBuffer());
-        const data=(b[0]===31&&b[1]===139?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json():
-            JSON.parse(new TextDecoder().decode(b))) as NycJobPack;
-        nycDemand=buildNycDemand(data);nycDemandState='ready';
-        DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
-            type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
-        }))};
-        self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
-        self.postMessage({type:'NYC_DATA_STATE',payload:{state:'ready',jobs:nycDemand.total}});
-    }).catch(()=>{nycDemandState='unavailable';self.postMessage({type:'NYC_DATA_STATE',payload:{state:'unavailable'}});});
+    return nycLoad??=Promise.all([readNycPack<NycJobPack>(NY_DEMAND_URL),
+        readNycPack<GroundNetworkPack>(NY_ALTERNATIVES).catch(()=>undefined)]).then(([jobs,ground])=>{
+        nycBase={demand:buildNycDemand(jobs),ground:ground&&ground.meta.points===jobs.tracts.length?nycGroundCosts(ground):undefined};
+        applyNycDataset();
+    }).catch(()=>{if(!nycDemand){
+        nycDemandState='unavailable';self.postMessage({type:'NYC_DATA_STATE',payload:{state:'unavailable'}});
+    }});
+}
+function loadNycExtension(){
+    return nycExtendedLoad??=Promise.all([readNycPack<NycJobPack>(NY_EXTENDED_DEMAND),
+        readNycPack<GroundNetworkPack>(NY_EXTENDED_ALTERNATIVES)]).then(([jobs,ground])=>{
+        if(jobs.tracts.length!==ground.meta.points)throw Error('NYC expansion reference mismatch');
+        nycExtended={demand:buildNycDemand(jobs),ground:nycGroundCosts(ground)};
+        applyNycDataset();
+    }).catch(()=>{
+        nycExtendedLoad=undefined;
+        if(nycExpansionWanted)self.postMessage({type:'NYC_EXTENDED_UNAVAILABLE'});
+    });
 }
 const DRIVE_URL=new URL('./assets/bangkok-drive.json.gz',import.meta.url);
 const NYC_DRIVE_URL=new URL('./assets/cities/NYC/nyc-drive.json.gz',import.meta.url);
@@ -209,6 +229,9 @@ function setStationTransfers(){
         Math.abs(s.coords[0]-lon)<1e-7&&Math.abs(s.coords[1]-lat)<1e-7);
     const l=platform(-73.99073,40.734789),six=platform(-73.989951,40.734673);
     if(l&&six)stationTransfers=id=>id===l.id?[{to:six.id,seconds:180}]:id===six.id?[{to:l.id,seconds:180}]:[];
+    nycExpansionWanted=!!(l&&six);
+    applyNycDataset();
+    if(nycExpansionWanted&&typeof self.fetch==='function')void loadNycExtension();
 }
 const stationQueues: { [stationId: string | number]: Passenger[] } = {};
 const allPassengers: { [id: number]: Passenger } = {};

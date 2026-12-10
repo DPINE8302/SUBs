@@ -2705,7 +2705,7 @@ function initSimulationWorker() {
             nycDemandState=payload.state;
             if(nycDemandState==='ready'&&uiContainer.dataset.mapReady==='true')demoButton.disabled=false;
             const status=document.querySelector('[data-nyc-jobs]');
-            if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census primary-job relationships in the corridor area. Not rail ridership.':'New York commute sample could not be loaded.';
+            if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':'New York commute sample could not be loaded.';
         } else if (type === 'SERVICE_STATE') {
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));

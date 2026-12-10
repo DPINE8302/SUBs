@@ -9,9 +9,9 @@ import sys
 import zipfile
 from collections import Counter
 
-gtfs,lodes,tiger,target=sys.argv[1:]
-line=json.load(open(gtfs))
-stations=[s['gtfsStop'] for s in line['stations']]
+*corridors,lodes,tiger,target=sys.argv[1:]
+assert corridors, 'Supply one or more corridor JSON files before LODES, TIGER, and output'
+stations=[s['gtfsStop'] for source in corridors for s in json.load(open(source))['stations']]
 
 def dbf(z,f):
     record=z.read(f)

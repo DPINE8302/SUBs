@@ -632,3 +632,25 @@ test('a scheduled Bedford rider actually rides both trains through the full simu
     assert.equal(w.last('TICK').transfersDelivered,1);
     assert.equal(w.last('TICK').fareReceipts,2.9);
 });
+
+test('the L and 6 use expanded Census commutes with mapped access and earn real transfer journeys',()=>{
+ const data=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-l-6-job-pairs-2024.json.gz',import.meta.url))));
+ const ground=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-l-6-ground-alternatives.json.gz',import.meta.url))));
+ const l=nycCorridorLayout(),six=nycSixLayout(7,2),stations=[...l.stations,...six.stations];
+ assert.equal(data.meta.primaryJobs,306779);assert.equal(data.tracts.length,215);
+ assert.equal(data.jobs.length,27379);assert.equal(ground.stationAccess.length,16);
+ const alternatives=nycMode.nycGroundCosts(ground);
+ for(const platform of six.stations)assert.ok(data.tracts.some((_,i)=>Number.isFinite(alternatives.access(i,platform.geometry.coordinates,false))));
+ const w=harness(627);
+ w.send('SET_CITY',{city:'new-york'});w.loadNyc(nyc.buildNycDemand(data),alternatives);
+ w.send('UPDATE_NETWORK',{lines:[...l.lines,...six.lines],stations,revision:2});
+ w.send('START');
+ for(let i=0;i<300;i++)w.tick();
+ const x=w.last('TICK');
+ assert.equal(x.nycDemand.jobs,306779);assert.equal(x.nycDemand.mappedAlternatives,true);
+ assert.equal(x.simTime,28800);
+ assert.ok(x.totalRidership>400);
+ assert.ok(x.transfersDelivered>0);
+ assert.ok(Math.abs(x.fareReceipts-x.totalRidership*1.2)<.001);
+ console.log('NYC two-line census service', {arrived:x.totalRidership,transfers:x.transfersDelivered,net:x.fareReceipts+x.servicePayments-x.operatingSpend});
+});
