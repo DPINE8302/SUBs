@@ -90,6 +90,41 @@ export class DriveGraph {
         }
         return best<0?null:{id:best,d};
     }
+    // One edge-state Dijkstra for many destinations. This is used by the
+    // offline commute pack so the live Worker never runs a graph per rider.
+    summarize(origin:Point,destinations:readonly Point[]):({seconds:number;meters:number}|null)[]{
+        const from=this.findNode(origin),to=destinations.map(p=>this.findNode(p));
+        const results=new Array<{seconds:number;meters:number}|null>(destinations.length).fill(null);
+        if(!from)return results;
+        const pending=new Map<number,number[]>();
+        to.forEach((t,i)=>{
+            if(!t)return;
+            if(t.id===from.id){results[i]={seconds:0,meters:0};return;}
+            const at=pending.get(t.id)??[];at.push(i);pending.set(t.id,at);
+        });
+        const cost=new Float64Array(this.links.length).fill(Infinity),meters=new Float64Array(this.links.length);
+        const queue=new Heap();
+        const relax=(id:number,seconds:number,distance:number)=>{
+            if(seconds>=cost[id])return;
+            cost[id]=seconds;meters[id]=distance;queue.add(id,seconds);
+        };
+        for(const i of this.out[from.id])relax(i,this.links[i].seconds,this.links[i].meters);
+        for(let entry=queue.pop();entry&&pending.size;entry=queue.pop()){
+            const [id,seconds]=entry;if(seconds!==cost[id])continue;
+            const e=this.links[id];
+            if(pending.has(e.to)){
+                for(const i of pending.get(e.to)!)results[i]={seconds,meters:meters[id]};
+                pending.delete(e.to);
+            }
+            const r=this.restricted.get(e.to)?.get(e.way);
+            for(const k of this.out[e.to]){
+                const n=this.links[k];
+                if(r&&(r.no.has(n.way)||(r.only.size>0&&!r.only.has(n.way))||(n.to===e.from&&r.noUTurn.has(n.way))))continue;
+                relax(k,seconds+n.seconds,meters[id]+n.meters);
+            }
+        }
+        return results;
+    }
     plan(origin:Point,destination:Point):DriveRoute{
         const a=this.findNode(origin),b=this.findNode(destination);
         const failed=(state:'uncovered'|'disconnected'):DriveRoute=>({state,seconds:null,meters:null,coords:[],snapMeters:null});

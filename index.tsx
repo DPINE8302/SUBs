@@ -117,6 +117,7 @@ const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
 const NYC_MODE=ACTIVE_CITY==='new-york';
 let nycDemandState:'loading'|'ready'|'unavailable'='loading';
+let nycConnectedChoices=false;
 let arlState:ArlScore=emptyArlScore();
 let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
@@ -1684,7 +1685,7 @@ function renderRouteDetailsPanel() {
         const catchment=catchmentDemand;
         const note=catchment.attempts?
             `${formatNumber(catchment.rail)} of ${formatNumber(catchment.attempts)} trips near ${catchment.stops} served stops chose rail.`:
-            NYC_MODE?'New York City · weighted 2024 Census job pairs; driving and walk access are modeled.':(''+(catchment.source==='unavailable'?'Mapped passenger data is unavailable.':catchment.source==='loading'?'Loading mapped buildings and walks…':'Build near mapped homes and destinations to attract riders.'));
+            NYC_MODE?(nycConnectedChoices?'New York City · Census job pairs with mapped travel alternatives where covered.':'New York City · Census job pairs; local access and driving are estimated.'):(''+(catchment.source==='unavailable'?'Mapped passenger data is unavailable.':catchment.source==='loading'?'Loading mapped buildings and walks…':'Build near mapped homes and destinations to attract riders.'));
         setAccountText('[data-local-demand]',note);
         const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
         for(const key of ['rail','car','walk'] as const){
@@ -2632,6 +2633,7 @@ function initSimulationWorker() {
             transfersDelivered=payload.transfersDelivered??0;
             fareReceipts=payload.fareReceipts??0;
             servicePayments=payload.servicePayments??0;
+            if(payload.nycDemand)nycConnectedChoices=payload.nycDemand.mappedAlternatives===true;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
             if(payload.fareComparison)estimateFare=payload.fareComparison;

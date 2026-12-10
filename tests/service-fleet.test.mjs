@@ -1,3 +1,4 @@
+import * as nycMode from '../nyc-ground-mode.ts';
 import * as nyc from '../nyc-demand.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {gunzipSync} from 'node:zlib';
@@ -37,11 +38,11 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack)=>{nycDemand=pack;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
-    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:p=>self.testNyc(p)};
+    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs)};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -540,17 +541,18 @@ test('career fees accrue across partial boundaries and a restored save never rep
 
 test('NYC L starter drives the census-weighted worker through a full morning service hour',()=>{
  const data=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url))));
+ const ground=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-ground-alternatives.json.gz',import.meta.url))));
  const records=[];
  for(const seed of [38,627,2991]){
     const w=harness(seed);
-    w.send('SET_CITY',{city:'new-york'});w.loadNyc(nyc.buildNycDemand(data));
+    w.send('SET_CITY',{city:'new-york'});w.loadNyc(nyc.buildNycDemand(data),nycMode.nycGroundCosts(ground));
     w.send('UPDATE_NETWORK',{...nycCorridorLayout(),revision:2});
     w.send('START');
     for(let i=0;i<300;i++)w.tick();
     const x=w.last('TICK');
-    assert.equal(x.nycDemand.jobs,124492);
+    assert.equal(x.nycDemand.jobs,124492);assert.equal(x.nycDemand.mappedAlternatives,true);
     assert.equal(x.simTime,28800);
-    assert.ok(x.totalRidership>=400);
+    assert.ok(x.totalRidership>=320);
     assert.ok(x.fareReceipts+x.servicePayments>x.operatingSpend);
     assert.ok(Math.abs(x.fareReceipts-x.totalRidership*1.2)<.001);
     records.push({arrived:x.totalRidership,net:x.fareReceipts+x.servicePayments-x.operatingSpend});

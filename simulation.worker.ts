@@ -1,3 +1,4 @@
+import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,type NycJobPack} from './nyc-demand';
 import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
@@ -100,9 +101,21 @@ let nycEnabled=false;
 let nycDemand:ReturnType<typeof buildNycDemand>|undefined;
 let nycLoad:Promise<void>|undefined;
 let nycDemandState:'loading'|'ready'|'unavailable'='loading';
+let nycGround:ReturnType<typeof nycGroundCosts>|undefined;
+const NY_ALTERNATIVES=new URL('./assets/cities/NYC/nyc-ground-alternatives.json.gz',import.meta.url);
+async function loadNycGround(){
+    try{
+        const r=await self.fetch(NY_ALTERNATIVES);
+        if(!r.ok)return;
+        const b=new Uint8Array(await r.arrayBuffer());
+        nycGround=nycGroundCosts((b[0]===31&&b[1]===139
+            ?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+            :JSON.parse(new TextDecoder().decode(b))) as GroundNetworkPack);
+    }catch{nycGround=undefined;}
+}
 const NY_DEMAND_URL=new URL('./assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url);
 function loadNycData(){
-    return nycLoad??=self.fetch(NY_DEMAND_URL).then(async r=>{
+    return nycLoad??=Promise.all([self.fetch(NY_DEMAND_URL),loadNycGround()]).then(async ([r])=>{
         if(!r.ok)throw Error('Missing NYC demand asset');
         const b=new Uint8Array(await r.arrayBuffer());
         const data=(b[0]===31&&b[1]===139?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json():
@@ -635,7 +648,7 @@ function simulationTick() {
             rush:rushEnabled?{...rush}:undefined,
             arl:arlEnabled?{...arlScore}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
-            nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0}:undefined,
+            nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0,mappedAlternatives:!!nycGround}:undefined,
             catchmentDemand:nycEnabled||rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
             servicePayments,
@@ -933,13 +946,18 @@ function spawnNycPassengers(hour:number){
     const expected=nycTripIntake(hour,TICK_SECONDS,nycDemand.total);
     const count=Math.floor(expected)+Number(Math.random()<expected%1);
     for(let i=0;i<count;i++){
-        const [from,to,toll]=nycDemand.draw(Math.random(),hour);
+        const [from,to,toll,origin,destination]=nycDemand.draw(Math.random(),hour);
         const distance=turfDistance(from,to);
         if(distance<50)continue;
-        const trip=accessibleRail(from,to,simTime-TICK_SECONDS);
+        const walkAccess=(coords:number[],tract:number,egress:boolean)=>nycGround?
+            nearbyServedStops(coords).flatMap(stop=>{
+                const meters=nycGround!.access(tract,simStations[stop.id].coords,egress)??stop.meters;
+                return Number.isFinite(meters)&&meters<=MAX_ACCESS_METERS?[{id:stop.id,meters}]:[];
+            }):undefined;
+        const trip=accessibleRail(from,to,simTime-TICK_SECONDS,walkAccess(from,origin,false),walkAccess(to,destination,true));
         const salt=Math.random(),access=trip?trip.walkIn+trip.walkOut:Infinity;
         const selectedFare=careerClock?CAREER_RULES.fareCents:sandboxFare;
-        const mode=sandboxMode(distance,access,trip?.route??null,salt,hour,selectedFare,{extraCarSeconds:660,extraCarDollars:toll});
+        const mode=sandboxMode(distance,access,trip?.route??null,salt,hour,selectedFare,{...nycGround?.between(origin,destination),extraCarSeconds:660,extraCarDollars:toll});
         sandboxModes[mode]++;
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
         const rider:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,

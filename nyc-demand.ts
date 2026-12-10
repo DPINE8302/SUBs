@@ -23,7 +23,7 @@ export function buildNycDemand(pack:NycJobPack){
     }
     if(total!==pack.meta.primaryJobs||total<1||pack.meta.year!==2024)throw new Error('NYC job sample total mismatch');
     const homes=tractList.map(([x,y],i)=>[x,y,home[i]] as [number,number,number]).filter(p=>p[2]>0);
-    return {total,homes,draw(fraction:number,hour:number):[Coord,Coord,number]{
+    return {total,homes,draw(fraction:number,hour:number):[Coord,Coord,number,number,number]{
         const target=Math.max(0,Math.min(.99999999999,fraction))*total;
         let lo=0,hi=running.length-1;
         while(lo<hi){const m=(lo+hi)>>1;if(running[m]<=target)lo=m+1;else hi=m;}
@@ -35,6 +35,6 @@ export function buildNycDemand(pack:NycJobPack){
         // destination in the district. No credits, exemptions, or live traffic.
         const enterManhattan=!pack.tracts[from][0].startsWith('36061')&&pack.tracts[to][0].startsWith('36061')&&tractList[to][1]<40.765;
         const toll=enterManhattan?(h>=5&&h<21?9:2.25):0;
-        return [tractList[from],tractList[to],toll];
+        return [tractList[from],tractList[to],toll,from,to];
     }};
 }
