@@ -7,7 +7,7 @@ import {CORRIDOR,emptyRush,finishedRun,rushDifference,railShare,RUSH_BUDGET,RUSH
 import maplibregl from 'maplibre-gl';
 import { SchematicMap } from './schematic-map';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective, connectedTrackCount } from './first-service';
 import { connectedStopCount } from './shared-service';
@@ -91,7 +91,6 @@ let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;route?:JourneyRoute;reason?:string} | null = null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 let rushState:RushScore=emptyRush();
-const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
 let rushBaseline:RushRun|null=null;
 let rushCompared=false;
 let rushCard:HTMLElement|undefined;
@@ -1160,7 +1159,7 @@ function recordRushResult(score:RushScore){
     rushCompared=!!rushBaseline;
     if(!rushBaseline){
         rushBaseline=run;
-        try{localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));}catch{}
+        try{if((loadDraft(localStorage)?.savedAt??0)<=lastSavedTimestamp)localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));}catch{}
     }
 }
 function renderRush(){
@@ -2269,6 +2268,51 @@ function offerEditionMigration() {
     draftStatus.before(card);
 }
 
+function addProgressReset(){
+    if(RUSH_MODE)return;
+    const row=document.createElement('div');
+    row.className='sandbox-save-actions';
+    const open=document.createElement('button');
+    open.type='button';open.textContent='Reset all game progress';
+    row.append(open);draftStatus.after(row);
+    const dialog=document.createElement('dialog');
+    dialog.className='sandbox-save-dialog';
+    dialog.setAttribute('aria-labelledby','sandbox-reset-title');
+    dialog.innerHTML=`<h2 id="sandbox-reset-title">Start a new game?</h2>
+        <p>Erase Sandbox saves, Rush Hour scores and older Bangkok Transit saves in this browser. No backup will be kept.</p>
+        <p data-reset-error role="alert" hidden></p>
+        <div class="sandbox-dialog-actions"><button type="button" data-reset-cancel>Cancel</button>
+        <button type="button" data-reset-confirm>Erase and start fresh</button></div>`;
+    document.body.append(dialog);
+    const confirm=dialog.querySelector<HTMLButtonElement>('[data-reset-confirm]')!;
+    const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
+    const errorBox=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
+    function ask(){
+        if(isPlaying)setPlaying(false);
+        errorBox.hidden=true;dialog.showModal();cancel.focus();
+    }
+    open.onclick=ask;
+    cancel.onclick=()=>dialog.close();
+    confirm.onclick=()=>{
+        // Do not let the old tab's pause/pagehide callbacks save wiped progress again.
+        suppressSave=true;
+        try{
+            resetGameProgress(localStorage);
+            location.reload();
+        }catch{
+            suppressSave=false;
+            errorBox.textContent='Game progress could not be fully erased in this browser.';
+            errorBox.hidden=false;
+        }
+    };
+    const url=new URL(location.href);
+    if(url.searchParams.get('reset')==='all'){
+        url.searchParams.delete('reset');
+        history.replaceState(history.state,'',url);
+        ask();
+    }
+}
+
 async function main() {
     renderUI();
     initSimulationWorker();
@@ -2288,7 +2332,7 @@ async function main() {
     if(RUSH_MODE){
         if(lines.features.length||stations.features.length)prepareRush(true);
         else prepareRush();
-    }else offerEditionMigration();
+    }else {offerEditionMigration();addProgressReset();}
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

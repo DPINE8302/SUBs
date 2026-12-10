@@ -32,3 +32,5 @@ For a route with a selected departure interval and enough nominal fleet, plus a 
 Sandbox can pause or run at 1×, 2× or 4×. These rates are nominally about 2, 4 or 8 game minutes per wall-clock second, respectively. Playback changes the timer cadence, not the simulated 12-second district-demand, dispatch or train-physics step; a busy or background tab may run slower. Rush Hour stays at the original rate. No save schema changes: the current game time and budget persist, but new tabs start paused at 1×.
 
 The local atlas also recognizes when the host/browser already inflated the gzip file, so browser-based preview no longer silently degrades to an abstract background on those servers.
+
+Full progress reset is per browser: Build & saves → Reset all game progress. It clears Sandbox, Rush Hour and older Bangkok Transit saves without retaining a backup. Only brand-new checkpoints remain, to prevent autosave in older tabs from resurrecting erased progress. The reset link only opens the confirmation.

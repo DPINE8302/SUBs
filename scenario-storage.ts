@@ -1,7 +1,10 @@
 import { normalizeFunding, type CityFunding } from './city-funding.ts';
 import { departureInterval, fleetSize } from './service-fleet.ts';
+export const SANDBOX_DRAFT_KEY='subway-builder.layout.v1';
+export const RUSH_DRAFT_KEY='bangkok-transit.rush.v1';
+export const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
 export const DRAFT_KEY = typeof location!=='undefined' && new URLSearchParams(location.search).get('challenge')==='rush'
-    ? 'bangkok-transit.rush.v1' : 'subway-builder.layout.v1';
+    ? RUSH_DRAFT_KEY : SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;
@@ -88,8 +91,10 @@ export function normalizeLayout(value: unknown): Layout {
     }
     return {lines:normalized,stations};
 }
-export function loadDraft(storage: Storage): Draft | undefined {
-    const raw = storage.getItem(DRAFT_KEY);
+export function loadDraft(storage: Pick<Storage,'getItem'>): Draft | undefined {
+    return parseDraft(storage.getItem(DRAFT_KEY));
+}
+function parseDraft(raw:string|null):Draft|undefined {
     if (!raw) return;
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     const record = JSON.parse(raw);
@@ -108,6 +113,21 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
     const raw = JSON.stringify(record);
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     storage.setItem(DRAFT_KEY,raw);
+}
+
+export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
+    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY];
+    let resetAt=now;
+    for(const key of draftKeys){
+        try{resetAt=Math.max(resetAt,(parseDraft(storage.getItem(key))?.savedAt??0)+1);}catch{}
+    }
+    const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
+    // A fresh timestamp protects the empty state from older tabs with queued autosaves.
+    for(const key of draftKeys)storage.setItem(key,JSON.stringify(blank));
+    for(const key of [
+        RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
+        'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1',
+    ])storage.removeItem(key);
 }
 
 // Both GitHub Pages paths share an origin. Keep the old record intact and let

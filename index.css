@@ -779,3 +779,13 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .playback-options strong,.playback-options strong span{color:#142c2b}
 .playback-option strong{display:flex;gap:5px;align-items:baseline}
 .playback-option strong span{margin-left:0}
+
+.sandbox-save-actions,.sandbox-dialog-actions{display:flex;flex-wrap:wrap;gap:8px}
+.sandbox-save-actions button,.sandbox-dialog-actions button{min-height:44px;padding:8px 12px;border:1px solid #a0b3a8;border-radius:9px;background:#fcf8f0;color:#142c2b;font:inherit}
+.sandbox-save-dialog{width:min(396px,calc(100% - 28px));padding:21px;border:1px solid #a0b3a8;border-radius:16px;background:#fcf8f0;color:#142c2b;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;box-shadow:0 12px 35px #163c3134}
+.sandbox-save-dialog::backdrop{background:#1029237a}
+.sandbox-save-dialog h2{font-size:1.27rem;margin:0 0 11px}
+.sandbox-save-dialog p{line-height:1.5;margin:0 0 16px}
+.sandbox-dialog-actions{justify-content:flex-end}
+.sandbox-dialog-actions [data-reset-confirm]{background:#174b40;color:white;border-color:#174b40}
+.sandbox-dialog-actions button:focus-visible{outline:2px solid #0b725d;outline-offset:2px}

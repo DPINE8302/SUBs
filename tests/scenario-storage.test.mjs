@@ -61,3 +61,23 @@ test('earned funding milestones can be restored without paying for them a second
     assert.equal(transfer.award,50_000_000);
     assert.deepEqual(normalizeFunding({arrivals:Infinity,transfers:-1}),{arrivals:0,transfers:0});
 });
+
+test('full fresh start wipes both modes, prior copies, and scores without touching unrelated data',async()=>{
+    const {resetGameProgress,RUSH_DRAFT_KEY,RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY}=await import('../scenario-storage.ts');
+    const map=new Map();
+    const storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+    const old=JSON.stringify({version:2,savedAt:1234,layout,progress:{simTime:600,budget:47}});
+    const prior=[RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1'];
+    for(const key of [DRAFT_KEY,RUSH_DRAFT_KEY,...prior])map.set(key,old);
+    map.set('another-game','untouched');
+    resetGameProgress(storage,1000);
+    for(const key of [DRAFT_KEY,RUSH_DRAFT_KEY]){
+        const next=JSON.parse(map.get(key));
+        assert.deepEqual(next.layout,{lines:[],stations:[]});
+        assert.deepEqual(next.progress,INITIAL_PROGRESS);
+        assert.ok(next.savedAt>1234);
+    }
+    for(const key of prior)assert.equal(map.has(key),false);
+    assert.equal(map.get('another-game'),'untouched');
+    assert.equal([...map.values()].includes(old),false);
+});
