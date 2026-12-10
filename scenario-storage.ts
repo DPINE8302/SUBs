@@ -8,7 +8,16 @@ type Coordinate = [number, number];
 type Station = { type:'Feature'; id:number; geometry:{type:'Point'; coordinates:Coordinate}; properties:{id:number;name:string;cost:number} };
 type Track = { type:'Feature'; id:number; geometry:{type:'LineString'; coordinates:Coordinate[]}; properties:{id:number;color:string;cost:number;elevation:number;trackCount:string;buildMethod:string} };
 export type Layout = { lines: Track[]; stations: Station[] };
-export type Draft = { version: 1; savedAt: number; layout: Layout };
+export type Progress = { simTime: number; budget: number };
+export const INITIAL_PROGRESS: Readonly<Progress> = { simTime: 0, budget: 5_000_000_000 };
+export type Draft = { version: 2; savedAt: number; layout: Layout; progress: Progress };
+export function normalizeProgress(value: unknown): Progress {
+    const p = value as Progress | undefined;
+    return {
+        simTime: numberIn(p?.simTime, 0, 31_536_000_000, INITIAL_PROGRESS.simTime),
+        budget: numberIn(p?.budget, -1e15, 1e15, INITIAL_PROGRESS.budget)
+    };
+}
 
 function coord(value: unknown): Coordinate {
     if (!Array.isArray(value) || value.length !== 2 ||
@@ -67,11 +76,18 @@ export function loadDraft(storage: Storage): Draft | undefined {
     if (!raw) return;
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     const record = JSON.parse(raw);
-    if (record?.version !== 1 || !Number.isFinite(record.savedAt)) throw new Error('Saved draft format is not supported.');
-    return {version:1,savedAt:record.savedAt,layout:normalizeLayout(record.layout)};
+    if (![1, 2].includes(record?.version) || !Number.isFinite(record.savedAt)) {
+        throw new Error('Saved draft format is not supported.');
+    }
+    return {
+        version: 2,
+        savedAt: record.savedAt,
+        layout: normalizeLayout(record.layout),
+        progress: normalizeProgress(record.version === 2 ? record.progress : undefined)
+    };
 }
-export function saveDraft(storage: Storage, layout: Layout, savedAt = Date.now()) {
-    const record: Draft = {version:1,savedAt,layout};
+export function saveDraft(storage: Storage, layout: Layout, progress: Progress, savedAt = Date.now()) {
+    const record: Draft = { version: 2, savedAt, layout, progress: normalizeProgress(progress) };
     const raw = JSON.stringify(record);
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     storage.setItem(DRAFT_KEY,raw);

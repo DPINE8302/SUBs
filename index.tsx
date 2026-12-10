@@ -2,7 +2,7 @@
 
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { DRAFT_KEY, MAX_IMPORT_BYTES, loadDraft, normalizeLayout, saveDraft, type Layout } from './scenario-storage';
+import { DRAFT_KEY, MAX_IMPORT_BYTES, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 // --- CONSTANTS ---
 const SNAP_THRESHOLD = 15; // pixels
@@ -66,6 +66,10 @@ let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
 let draftStatus: HTMLParagraphElement;
 let lastSavedTimestamp = 0;
+let lastProgressSave = 0;
+let savedMinute = -1;
+let simulationRevision = 0;
+let simulationProgress: Progress = { ...INITIAL_PROGRESS };
 let preferredBasemapLoaded = false;
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/fiord';
 const uiContainer = document.getElementById('ui-container');
@@ -160,20 +164,41 @@ function storeLayout() {
             return;
         }
         const savedAt = Math.max(lastSavedTimestamp + 1, Date.now());
-        saveDraft(localStorage, currentLayout(), savedAt);
+        saveDraft(localStorage, currentLayout(), simulationProgress, savedAt);
         lastSavedTimestamp = savedAt;
-        draftStatus.textContent = 'Layout saved on this device. The simulation restarts on reload.';
+        lastProgressSave = Date.now();
+        savedMinute = Math.floor(simulationProgress.simTime / 60);
+        draftStatus.textContent = 'Layout, balance, and clock saved on this device.';
     } catch {
         draftStatus.textContent = 'Could not save to this browser. Use Export to keep a copy.';
     }
 }
 
+function updateProgressDisplay() {
+    const {simTime, budget} = simulationProgress;
+    const day = Math.floor(simTime / 86400) + 1;
+    const hour = Math.floor((simTime % 86400) / 3600);
+    const minute = Math.floor((simTime % 3600) / 60);
+    timeDisplay.textContent = `⏱️ Day ${day}, ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    budgetDisplay.textContent = formatCurrency(budget);
+}
+function payForConstruction(cost: number) {
+    simulationProgress = normalizeProgress({
+        simTime: simulationProgress.simTime,
+        budget: simulationProgress.budget - cost
+    });
+    updateProgressDisplay();
+    simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost } });
+}
 function updateSimulationNetwork(persist = true) {
+    simulationRevision++;
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
         payload: {
             lines: lines.features,
             stations: stations.features,
+            revision: simulationRevision,
+            persist,
         }
     });
     if (persist) storeLayout();
@@ -265,7 +290,7 @@ function handleFinishLineClick() {
     if (drawingLinePoints.length < 2) return;
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
     const cost = calculateCost();
-    simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost } });
+    payForConstruction(cost);
 
     const newLine: Feature<LineString> = {
         type: 'Feature',
@@ -510,7 +535,7 @@ function onMapClick(e: any) {
         updateDrawingUIState();
     } else if (mode === 'place-station') {
         if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
-        simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost: STATION_BUILD_COST } });
+        payForConstruction(STATION_BUILD_COST);
 
         const newStation: Feature<Point> = {
             type: 'Feature',
@@ -764,7 +789,7 @@ function loadScenario(scenario: Layout, restoring = false) {
     updateDataSource('stations', stations);
     updateSimulationNetwork(!restoring);
 
-    if (restoring) draftStatus.textContent = 'Layout restored from this browser. The simulation is paused and finances start fresh.';
+    if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
 }
 
 
@@ -1036,7 +1061,7 @@ function renderUI() {
     draftStatus = document.createElement('p');
     draftStatus.className = 'local-draft-note';
     draftStatus.setAttribute('role', 'status');
-    draftStatus.textContent = 'Track and station layout saves automatically on this device.';
+    draftStatus.textContent = 'Your layout, balance, and clock save on this device. Trains start fresh after reload.';
     scenarioManagement.appendChild(draftStatus);
     constructionPanel.appendChild(scenarioManagement);
     document.getElementById('import-btn').onclick = handleImportScenario;
@@ -1408,19 +1433,25 @@ function initSimulationWorker() {
 
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
-        if (type === 'TICK') {
+        if (type === 'CHECKPOINT') {
+            if (payload.revision !== simulationRevision) return;
+            simulationProgress = normalizeProgress(payload.progress);
+            updateProgressDisplay();
+            if (payload.reason === 'pause' || payload.reason === 'build') {
+                storeLayout();
+            }
+        } else if (type === 'TICK') {
+            if (payload.revision !== simulationRevision) return;
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
-            
+            simulationProgress = normalizeProgress({ simTime, budget });
+            updateProgressDisplay();
+            if (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000) {
+                storeLayout();
+            }
+
             updateDataSource('trains', trainData);
             trainsCountDisplay.textContent = String(trainData.features.length);
-
-            const day = Math.floor(simTime / 86400) + 1;
-            const hour = Math.floor((simTime % 86400) / 3600);
-            const minute = Math.floor((simTime % 3600) / 60);
-            timeDisplay.textContent = `⏱️ Day ${day}, ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-            
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;
-            budgetDisplay.textContent = `${formatCurrency(budget)}`;
             cashflowDisplay.textContent = `${formatCashflow(cashflowPerHour)}`;
             waitTimeDisplay.textContent = `${Math.round(avgWaitTime)}s`;
 
@@ -1461,11 +1492,18 @@ async function main() {
         const draft = loadDraft(localStorage);
         if (draft) {
             lastSavedTimestamp = draft.savedAt;
+            simulationProgress = draft.progress;
+            savedMinute = Math.floor(simulationProgress.simTime / 60);
+            updateProgressDisplay();
+            simulationWorker.postMessage({ type: 'RESTORE_PROGRESS', payload: simulationProgress });
             loadScenario(draft.layout, true);
         }
     } catch {
         draftStatus.textContent = 'Saved layout could not be read. Import a backup or start a new layout.';
     }
+    window.addEventListener('pagehide', () => {
+        if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
+    });
     await initMap();
 }
 

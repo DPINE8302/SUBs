@@ -80,6 +80,7 @@ let TOTAL_DEMAND = 0;
 // --- STATE ---
 let simulationInterval: number | null = null;
 let simTime = 0; // seconds
+let revision = 0;
 const trains: Train[] = [];
 const simLines: { [id: number | string]: SimLine } = {};
 const simStations: { [id: number | string]: SimStation } = {};
@@ -160,6 +161,10 @@ function getPointAlongLine(line: SimLine, distance: number): number[] | null {
 }
 
 
+function sendCheckpoint(reason: 'pause' | 'build' | 'restored') {
+    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget } } });
+}
+
 // --- ON MESSAGE HANDLER ---
 self.onmessage = (e) => {
     const { type, payload } = e.data;
@@ -174,9 +179,21 @@ self.onmessage = (e) => {
                 self.clearInterval(simulationInterval);
                 simulationInterval = null;
             }
+            sendCheckpoint('pause');
+            break;
+        case 'RESTORE_PROGRESS':
+            if (simulationInterval) break;
+            if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
+                simTime = payload.simTime;
+                lastDayRollover = Math.floor(simTime / 86400) * 86400;
+            }
+            if (Number.isFinite(payload?.budget)) budget = payload.budget;
+            sendCheckpoint('restored');
             break;
         case 'UPDATE_NETWORK':
             updateNetwork(payload.lines, payload.stations);
+            revision = payload.revision;
+            if (payload.persist !== false) sendCheckpoint('build');
             break;
         case 'BUILD_INFRASTRUCTURE':
             budget -= payload.cost;
@@ -314,6 +331,7 @@ function simulationTick() {
         type: 'TICK',
         payload: {
             trains: { type: 'FeatureCollection', features: trainFeatures },
+            revision,
             simTime,
             stationQueues: queueSizes,
             totalRidership,
