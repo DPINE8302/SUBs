@@ -1,13 +1,12 @@
-# Subway Builder
+# Bangkok Transit
 
-An interactive map for drawing subway tracks, placing stations and testing passenger journeys.
+[Play the game](https://dpine8302.github.io/SUBs/). Build and operate a subway on a Bangkok map, with a tutorial that only clears when passengers actually arrive.
 
-## Run locally
+- Plan tracks with live cost, then build cut-and-cover, bored tunnels or viaducts. Touch near a station to connect exactly.
+- Switch on the Demand layer and inspect an area for simulated time-of-day patterns. This is a game model, not observed census data or a real-world forecast.
+- Use the Journey Planner to check connections, and Analyze to inspect ridership. On desktop: S places stations, B draws tracks, Enter builds, R runs/pauses and Esc cancels.
+- Existing layouts on this URL still load. A saved network from the second edition can be explicitly selected under **Continue an earlier network** in the same browser. The earlier edition record stays intact; switching with an existing primary layout keeps a recovery copy. Trains and passengers are reinitialized after loading.
 
-Use Node.js 22 or later. Run `npm ci`, then `npm run dev`. Run `npm run build` for a static site in `dist/`.
+The consolidated game uses the MapLibre-based edition as its engine, brings over the elevated construction and touch snapping from the [second edition source](https://github.com/DPINE8302/SUBs-2.0/tree/ffdc1e34), and keeps the existing GitHub Pages URL. Mapping uses OpenFreeMap / OpenStreetMap with on-map attribution. No map account required.
 
-The default map uses OpenStreetMap tiles and requires internet. No Gemini or Mapbox key is needed to start; map settings accept your own optional custom map style. The simulator runs in a bundled browser worker.
-
-## GitHub Pages
-
-Set the repository’s Pages source to **GitHub Actions**. The included workflow builds and uploads only `dist/`.
+Node 22: `npm ci`, `npm run dev` to play locally, `npm test` for unit tests, and `npm run build` to create the static build.

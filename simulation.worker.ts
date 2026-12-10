@@ -75,6 +75,7 @@ interface Incident {
 let DEMAND_GRID: FeatureCollection<Point> | null = null;
 const HOURLY_MULTIPLIERS = [0.1, 0.1, 0.1, 0.1, 0.2, 0.5, 0.8, 1.2, 1.5, 1.2, 0.8, 0.7, 0.7, 0.6, 0.8, 1.0, 1.4, 1.6, 1.3, 0.9, 0.6, 0.4, 0.2, 0.1];
 let TOTAL_DEMAND = 0;
+const demandCumulative: number[] = [];
 
 
 // --- STATE ---
@@ -279,7 +280,10 @@ function createDemandGrid() {
         for (let j = 0; j < cells; j++) {
             const lng = bbox[0] + i * cellWidth;
             const lat = bbox[1] + j * cellHeight;
-            const demand = Math.round(Math.random() * Math.random() * 200);
+            // Stable scenario weights: the same Bangkok neighborhood stays busy after reload.
+            const hash = (Math.imul(i + 17, 0x85ebca6b) ^ Math.imul(j + 31, 0xc2b2ae35)) >>> 0;
+            const sample = ((Math.imul(hash ^ (hash >>> 15), 0x2c1b3c6d) ^ (hash >>> 13)) >>> 0) / 4294967296;
+            const demand = Math.round(sample * sample * 200);
             if (demand > 10) {
                 grid.features.push({
                     type: 'Feature',
@@ -287,6 +291,7 @@ function createDemandGrid() {
                     properties: { demand }
                 });
                 TOTAL_DEMAND += demand;
+                demandCumulative.push(TOTAL_DEMAND);
             }
         }
     }
@@ -491,6 +496,17 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
 
 
 // --- PASSENGER & ROUTING ---
+function sampleDemandPoint() {
+    const target = Math.random() * TOTAL_DEMAND;
+    let low = 0, high = demandCumulative.length - 1;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (demandCumulative[mid] > target) high = mid;
+        else low = mid + 1;
+    }
+    return DEMAND_GRID!.features[low];
+}
+
 function spawnPassengers(hour: number) {
     if (!DEMAND_GRID || Object.keys(simStations).length === 0) return;
 
@@ -498,8 +514,8 @@ function spawnPassengers(hour: number) {
     const passengersToSpawn = Math.round((TOTAL_DEMAND / 86400) * TICK_SECONDS * hourlyMultiplier * 50); // Scaler for more traffic
 
     for (let i = 0; i < passengersToSpawn; i++) {
-        const originPoint = DEMAND_GRID.features[Math.floor(Math.random() * DEMAND_GRID.features.length)];
-        const destPoint = DEMAND_GRID.features[Math.floor(Math.random() * DEMAND_GRID.features.length)];
+        const originPoint = sampleDemandPoint();
+        const destPoint = sampleDemandPoint();
         if (originPoint === destPoint) continue;
 
         const originStation = findNearestStation(originPoint.geometry.coordinates);
@@ -669,8 +685,6 @@ function handlePlanJourney(originCoords: number[], destCoords: number[]) {
 
 function handleGetDemandDetails(coords: number[]) {
     const stationIds = Object.keys(simStations);
-    if (stationIds.length === 0) return;
-
     const nearbyStations = stationIds
         .map(id => ({ station: simStations[id], distance: turfDistance(coords, simStations[id].coords) }))
         .filter(s => s.distance < 2000)
@@ -678,8 +692,13 @@ function handleGetDemandDetails(coords: number[]) {
         .slice(0, 5)
         .map(s => ({ id: s.station.id, name: s.station.name, distance: s.distance }));
     
-    // Fake distribution for now, real one would be based on model
-    const hourlyDistribution = Array(12).fill(0).map(() => Math.random());
+    const point = DEMAND_GRID?.features.find(f =>
+        turfDistance(f.geometry.coordinates, coords) < 25);
+    const weight = Number(point?.properties.demand ?? 0);
+    // Share of attempted trip starts from the same hourly model used by spawnPassengers.
+    const hourlyDistribution = Array.from({ length: 12 }, (_, i) =>
+        Math.round(weight * (50 / 24) * (HOURLY_MULTIPLIERS[2 * i] + HOURLY_MULTIPLIERS[2 * i + 1]))
+    );
 
     self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution } });
 }

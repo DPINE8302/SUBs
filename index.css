@@ -507,3 +507,11 @@ button,input,select { font-family: var(--font-text); }
  .mission-card{padding:8px}
  .mission-row .practice-button{min-height:44px}
 }
+
+/* Bangkok Transit: quieter typography, a single teal accent and direct controls. */
+.subway-title { text-transform: none; font-weight: 750; letter-spacing: -.045em; }
+.subway-title small { letter-spacing: .12em; font-weight: 650; }
+.edition-migration { margin: 12px 0 0; padding: 10px 12px; border: 1px solid #7e9bb34a; border-radius: 12px; }
+.edition-migration summary { cursor: pointer; font-size: .82rem; font-weight: 650; }
+.edition-migration p { margin: 10px 0; font-size: .8rem; line-height: 1.55; }
+.edition-migration button { min-height: 44px; width: 100%; }

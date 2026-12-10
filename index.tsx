@@ -2,7 +2,7 @@
 
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { DRAFT_KEY, MAX_IMPORT_BYTES, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective } from './first-service';
 
@@ -29,7 +29,7 @@ const WALK_SPEED_MPS = 1.4; // Average walking speed
 type Mode = 'none' | 'draw-track' | 'place-station' | 'delete' | 'set-origin' | 'set-destination';
 type LeftPanelMode = 'construction' | 'journey-planner' | 'route-details' | 'demand-details';
 type TrackCount = 'single' | 'parallel' | 'quad';
-type BuildMethod = 'cut-and-cover' | 'tbm';
+type BuildMethod = 'cut-and-cover' | 'tbm' | 'viaduct';
 // FIX: Added `coords` to JourneyLeg to match the data structure sent from the worker and used for animation.
 type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; coords: number[][] };
 type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; };
@@ -62,7 +62,7 @@ let lineRidership: { [key: string]: number } = {};
 
 // UI Interaction State
 let drawingLinePoints: number[][] = [];
-let hoveredStationId: string | null = null;
+let hoveredStationId: number | string | null = null;
 let lastStationQueues: { [key: string]: number } = {};
 let selectedLineId: number | string | null = null;
 let selectedDemandPointCoords: number[] | null = null;
@@ -142,16 +142,16 @@ function updateDataSource(sourceId: string, data: any) {
 
 
 // --- LOGIC ---
-function calculateCost() {
-    if(drawingLinePoints.length < 2) return 0;
+function calculateCost(points = drawingLinePoints) {
+    if(points.length < 2) return 0;
 
     let totalDistance = 0;
-    for (let i = 0; i < drawingLinePoints.length - 1; i++) {
-        totalDistance += turfDistance(drawingLinePoints[i], drawingLinePoints[i + 1]);
+    for (let i = 0; i < points.length - 1; i++) {
+        totalDistance += turfDistance(points[i], points[i + 1]);
     }
 
     const depthMultiplier = 1 + (Math.abs(elevation) / 40) * 2; // Heavier penalty for depth
-    const methodMultiplier = buildMethod === 'tbm' ? 1.8 : 1.0;
+    const methodMultiplier = buildMethod === 'tbm' ? 1.8 : buildMethod === 'viaduct' ? 1.4 : 1.0;
     const trackCountMultiplier = trackCount === 'single' ? 1.0 : (trackCount === 'parallel' ? 1.9 : 3.5);
     const baseCostPerMeter = 5000; // Base cost in dollars per meter
 
@@ -159,9 +159,9 @@ function calculateCost() {
     return totalCost;
 }
 
-function updateCostDisplay() {
-    const cost = calculateCost();
-    costDisplay.textContent = `Est. Cost: ${formatCurrency(cost)}`;
+function updateCostDisplay(points?: number[][]) {
+    const cost = calculateCost(points);
+    costDisplay.textContent = `Blueprint: ${formatCurrency(cost)}`;
 }
 
 function currentLayout(): Layout {
@@ -362,6 +362,7 @@ function handleFinishLineClick() {
     if (drawingLinePoints.length < 2) return;
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
     const cost = calculateCost();
+    if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
     payForConstruction(cost);
 
     const newLine: Feature<LineString> = {
@@ -505,6 +506,17 @@ function animateRouteDrawing(fullCoordinates: number[][]) {
 
 
 // --- MAP EVENT HANDLERS ---
+function nearestBuildStation(point: {x: number; y: number}) {
+    let nearest: Feature<Point> | undefined;
+    let distance = (matchMedia('(pointer: coarse)').matches ? 25 : SNAP_THRESHOLD) ** 2;
+    for (const station of stations.features) {
+        const projected = map.project(station.geometry.coordinates);
+        const square = (point.x - projected.x) ** 2 + (point.y - projected.y) ** 2;
+        if (square <= distance) { distance = square; nearest = station; }
+    }
+    return nearest;
+}
+
 function onMapMouseMove(e: any) {
     if (!map?.getLayer('lines-main')) return;
     if (mode === 'delete' || (leftPanelMode === 'route-details' && mode === 'none')) {
@@ -515,12 +527,7 @@ function onMapMouseMove(e: any) {
     if (mode !== 'draw-track') return;
 
     const canvas = map.getCanvas();
-    const queryBox: [[number, number], [number, number]] = [
-        [e.point.x - SNAP_THRESHOLD, e.point.y - SNAP_THRESHOLD],
-        [e.point.x + SNAP_THRESHOLD, e.point.y + SNAP_THRESHOLD]
-    ];
-    
-    const nearbyStations = map.queryRenderedFeatures(queryBox, { layers: ['stations-points'] });
+    const nearest = nearestBuildStation(e.point);
     let snappedPoint = [e.lngLat.lng, e.lngLat.lat];
     
     if (hoveredStationId) {
@@ -528,11 +535,10 @@ function onMapMouseMove(e: any) {
         hoveredStationId = null;
     }
 
-    if (nearbyStations.length > 0) {
-        const closestStation = nearbyStations[0];
-        snappedPoint = stations.features.find(station => station.id === closestStation.id)?.geometry.coordinates.slice() ?? snappedPoint;
-        hoveredStationId = closestStation.id;
-        map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: true });
+    if (nearest) {
+        snappedPoint = nearest.geometry.coordinates.slice();
+        hoveredStationId = nearest.id ?? null;
+        if (hoveredStationId !== null) map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: true });
         canvas.style.cursor = 'pointer';
     } else {
         canvas.style.cursor = 'crosshair';
@@ -544,7 +550,7 @@ function onMapMouseMove(e: any) {
             type: 'Feature',
             geometry: { type: 'LineString', coordinates: currentPoints }
         });
-        updateCostDisplay();
+        updateCostDisplay(currentPoints);
     }
 }
 
@@ -589,12 +595,7 @@ function onMapClick(e: any) {
     }
 
     if (mode === 'draw-track') {
-        const queryBox: [[number, number], [number, number]] = [
-            [e.point.x - SNAP_THRESHOLD, e.point.y - SNAP_THRESHOLD],
-            [e.point.x + SNAP_THRESHOLD, e.point.y + SNAP_THRESHOLD]
-        ];
-        const nearbyStations = map.queryRenderedFeatures(queryBox, { layers: ['stations-points'] });
-        const snappedStation = nearbyStations.length > 0 ? stations.features.find(station => station.id === nearbyStations[0].id) : undefined;
+        const snappedStation = nearestBuildStation(e.point);
         const finalPoint = snappedStation?.geometry.coordinates.slice() ?? clickedPoint;
 
         const previous = drawingLinePoints.at(-1);
@@ -612,6 +613,7 @@ function onMapClick(e: any) {
             modeHint.textContent = 'There is already a station here.';
             return;
         }
+        if (STATION_BUILD_COST > simulationProgress.budget) { modeHint.textContent = 'Not enough funds for a station.'; return; }
         payForConstruction(STATION_BUILD_COST);
 
         const newStation: Feature<Point> = {
@@ -714,7 +716,7 @@ function createAboutPanel() {
     
     aboutModal.innerHTML = `
         <div class="panel modal-content">
-            <h3>ℹ️ About Subway Builder</h3>
+            <h3>About Bangkok Transit</h3>
             <p class="modal-description">A transit network simulation game created with TypeScript, MapLibre GL JS, and a Web Worker for the simulation logic.</p>
             <h4>Data Sources</h4>
             <ul class="modal-list">
@@ -919,8 +921,10 @@ function renderRouteDetailsPanel() {
 
 function renderDemandDetailsPanel(details: any) {
     const container = demandDetailsPanel;
-    const { demandPoint, nearbyStations, hourlyDistribution } = details;
-    const totalWorkers = 4215 + 18721 + 1842; // Hardcoded from screenshot for visual consistency
+    const { nearbyStations, hourlyDistribution } = details;
+    const total = hourlyDistribution.reduce((sum: number, val: number) => sum + val, 0);
+    const peakIndex = hourlyDistribution.indexOf(Math.max(...hourlyDistribution));
+    const peak = String(Math.max(0, peakIndex) * 2).padStart(2, '0');
     
     const nearbyStationsHtml = nearbyStations.map((s: any) => `
         <div class="list-item">
@@ -930,7 +934,7 @@ function renderDemandDetailsPanel(details: any) {
     `).join('');
 
     const createChartHtml = (data: number[], title: string) => {
-        const maxVal = Math.max(...data);
+        const maxVal = Math.max(1, ...data);
         const bars = data.map((val, i) => {
             const hour = String(i * 2).padStart(2, '0');
             return `<div class="bar-wrapper" title="${hour}:00"><div class="bar" style="height: ${ (val / maxVal) * 100}%"></div></div>`;
@@ -944,19 +948,10 @@ function renderDemandDetailsPanel(details: any) {
 
     container.innerHTML = `
         <h3>Demand Point Details</h3>
-        <h4>Worker Mode Share</h4>
-        <div class="mode-share-bar">
-            <div class="segment transit" style="width: ${17.0}%" title="Transit: 17.0%"></div>
-            <div class="segment driving" style="width: ${75.6}%" title="Driving: 75.6%"></div>
-            <div class="segment walking" style="width: ${7.4}%" title="Walking: 7.4%"></div>
-        </div>
-        <div class="legend">
-            <div><span class="color-box transit"></span>Transit <span class="value">4,215</span></div>
-            <div><span class="color-box driving"></span>Driving <span class="value">18,721</span></div>
-            <div><span class="color-box walking"></span>Walking <span class="value">1,842</span></div>
-        </div>
-        ${createChartHtml(hourlyDistribution, 'Arrival Times')}
-        ${createChartHtml(hourlyDistribution, 'Departure Times')}
+        <p class="mode-hint">Simulated travel demand, not a real ridership forecast.</p>
+        <div class="list-item"><span>Potential trip starts per day</span><strong>${formatNumber(total)}</strong></div>
+        <div class="list-item"><span>Busiest two-hour window starts</span><strong>${peak}:00</strong></div>
+        ${createChartHtml(hourlyDistribution, 'Departure demand')}
         <h4>Nearby Stations</h4>
         <div class="list-container">${nearbyStationsHtml}</div>
     `;
@@ -1015,7 +1010,7 @@ function renderJourneyPlannerPanel() {
 function renderUI() {
     const masthead = document.createElement('header');
     masthead.className = 'subway-masthead';
-    masthead.innerHTML = '<div class="subway-title">SUBWAY BUILDER <small>NETWORK SIMULATOR</small></div><button id="layers-trigger" type="button" aria-expanded="false" aria-controls="network-layers">Layers</button>';
+    masthead.innerHTML = '<div class="subway-title">Bangkok Transit <small>NETWORK SIMULATOR</small></div><button id="layers-trigger" type="button" aria-expanded="false" aria-controls="network-layers">Layers</button>';
     uiContainer.appendChild(masthead);
     // Left Panel Container
     leftPanelContainer = document.createElement('div');
@@ -1125,13 +1120,22 @@ function renderUI() {
     };
 
     const buildMethodContainer = document.getElementById('build-method-control');
-    ['cut-and-cover', 'tbm'].forEach(val => {
+    ['cut-and-cover', 'tbm', 'viaduct'].forEach(val => {
         const input = document.createElement('input');
         input.type = 'radio'; input.id = `method-${val}`; input.name = 'buildMethod'; input.value = val;
         if (val === buildMethod) input.checked = true;
-        input.onchange = () => { buildMethod = val as BuildMethod; updateCostDisplay(); };
+        input.onchange = () => {
+            buildMethod = val as BuildMethod;
+            const slider = document.querySelector<HTMLInputElement>('#elevation-slider')!;
+            slider.min = val === 'viaduct' ? '0' : '-40';
+            slider.max = val === 'viaduct' ? '40' : '0';
+            elevation = val === 'viaduct' ? 12 : 0;
+            slider.value = String(elevation);
+            document.getElementById('elevation-value').textContent = `${elevation}m`;
+            updateCostDisplay();
+        };
         const label = document.createElement('label');
-        label.htmlFor = `method-${val}`; label.textContent = val === 'cut-and-cover' ? 'Cut & Cover' : 'TBM';
+        label.htmlFor = `method-${val}`; label.textContent = val === 'cut-and-cover' ? 'Cut & Cover' : val === 'viaduct' ? 'Viaduct' : 'TBM';
         buildMethodContainer.appendChild(input);
         buildMethodContainer.appendChild(label);
     });
@@ -1594,6 +1598,45 @@ function initSimulationWorker() {
     };
 }
 
+function offerEditionMigration() {
+    const card = document.createElement('details');
+    card.className = 'edition-migration';
+    card.innerHTML = '<summary>Continue an earlier network</summary><p></p><button type="button">Use earlier network</button>';
+    const info = card.querySelector('p')!;
+    const button = card.querySelector('button')!;
+    try {
+        if (localStorage.getItem(MIGRATION_KEY) === 'yes') return;
+        const prior = readSecondEdition(localStorage);
+        if (!prior || (!prior.layout.stations.length && !prior.layout.lines.length && !prior.progress.simTime)) return;
+        const current = loadDraft(localStorage);
+        info.textContent = `${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
+        if (current) info.textContent += ' This switches away from your current network and keeps a recovery copy.';
+        button.onclick = () => {
+            if (button.dataset.confirm !== 'yes' && localStorage.getItem(DRAFT_KEY)) {
+                button.dataset.confirm = 'yes';
+                button.textContent = 'Confirm switch';
+                return;
+            }
+            try {
+                const existing = localStorage.getItem(DRAFT_KEY);
+                if (existing && loadDraft(localStorage)?.savedAt !== lastSavedTimestamp) throw new Error('Another tab updated your network. Reload before switching.');
+                if (existing && !localStorage.getItem('bangkok-transit.pre-consolidation.v1'))
+                    localStorage.setItem('bangkok-transit.pre-consolidation.v1', existing);
+                saveDraft(localStorage, prior.layout, prior.progress, Math.max(Date.now(), lastSavedTimestamp + 1));
+                try { localStorage.setItem(MIGRATION_KEY, 'yes'); } catch { /* network already saved */ }
+                window.location.reload();
+            } catch (error) { info.textContent = error instanceof Error ? error.message : 'Could not switch networks.'; }
+        };
+        card.open = new URLSearchParams(location.search).has('continue');
+    } catch {
+        if (!new URLSearchParams(location.search).has('continue')) return;
+        info.textContent = 'Could not read the earlier network in this browser. Its original data is unchanged.';
+        button.hidden = true;
+        card.open = true;
+    }
+    draftStatus.before(card);
+}
+
 async function main() {
     renderUI();
     initSimulationWorker();
@@ -1610,6 +1653,7 @@ async function main() {
     } catch {
         draftStatus.textContent = 'Saved layout could not be read. Import a backup or start a new layout.';
     }
+    offerEditionMigration();
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

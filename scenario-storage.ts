@@ -43,7 +43,7 @@ export function normalizeLayout(value: unknown): Layout {
     const data = value as Record<string, any>;
     if (!data || !Array.isArray(data.lines) || !Array.isArray(data.stations) ||
         data.lines.length + data.stations.length > MAX_FEATURES) {
-        throw new Error('Use a Subway Builder layout with no more than 1,000 tracks and stations.');
+        throw new Error('Use a Bangkok Transit layout with no more than 1,000 tracks and stations.');
     }
     const usedStations = new Set<number>();
     const usedLines = new Set<number>();
@@ -64,9 +64,9 @@ export function normalizeLayout(value: unknown): Layout {
         const p = feature.properties ?? {};
         return { type:'Feature',id,geometry:{type:'LineString',coordinates:points.map(coord)}, properties:{
             id,color:typeof p.color === 'string' && /^#[a-f\d]{6}$/i.test(p.color) ? p.color : COLOURS[i % COLOURS.length],
-            cost:numberIn(p.cost,0,1e12,0), elevation:numberIn(p.elevation,-40,0,0),
+            cost:numberIn(p.cost,0,1e12,0), elevation:numberIn(p.elevation,-40,40,0),
             trackCount:['single','parallel','quad'].includes(p.trackCount) ? p.trackCount : 'single',
-            buildMethod:p.buildMethod === 'tbm' ? 'tbm' : 'cut-and-cover'
+            buildMethod:p.buildMethod === 'tbm' || p.buildMethod === 'viaduct' ? p.buildMethod : 'cut-and-cover'
         } };
     });
     return {lines,stations};
@@ -91,4 +91,40 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
     const raw = JSON.stringify(record);
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     storage.setItem(DRAFT_KEY,raw);
+}
+
+// Both GitHub Pages paths share an origin. Keep the old record intact and let
+// the player decide whether to replace an existing canonical layout.
+export const SECOND_EDITION_KEY = 'subway-builder-2:bangkok:network';
+export const MIGRATION_KEY = 'bangkok-transit.imported-edition.v1';
+export function readSecondEdition(storage: Pick<Storage, 'getItem'>): Draft | undefined {
+    const raw = storage.getItem(SECOND_EDITION_KEY);
+    if (!raw) return;
+    if (raw.length > 750_000) throw new Error('The previous edition save is too large to convert.');
+    const saved = JSON.parse(raw);
+    if (![1, 2].includes(saved?.version) ||
+        saved.network?.lines?.type !== 'FeatureCollection' ||
+        saved.network?.stations?.type !== 'FeatureCollection') {
+        throw new Error('The previous edition save format is not supported.');
+    }
+    const points = (f: any) => {
+        if (!Array.isArray(f?.geometry?.coordinates)) return f;
+        const wrap = (p: any) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0])
+            ? [((p[0] + 180) % 360 + 360) % 360 - 180, p[1]] : p;
+        // Preserve valid original station and track coordinates exactly so nodes stay connected.
+        const fix = (p: any) => Math.abs(p?.[0]) <= 180 ? p : wrap(p);
+        return {...f, geometry: {...f.geometry, coordinates: f.geometry.type === 'Point'
+            ? fix(f.geometry.coordinates) : f.geometry.coordinates.map(fix)}};
+    };
+    const convert = (set: any) => {
+        if (!Array.isArray(set?.features)) throw new Error('The previous edition save has no network.');
+        return set.features.map(points);
+    };
+    const layout = normalizeLayout({lines:convert(saved.network.lines),stations:convert(saved.network.stations)});
+    const checkpoint = saved.version === 2 ? saved.checkpoint : null;
+    if (checkpoint && (!Number.isFinite(checkpoint.elapsed) || !Number.isFinite(checkpoint.budget)))
+        throw new Error('The previous edition clock or budget is invalid.');
+    return {version:2,savedAt:0,layout,progress:normalizeProgress(checkpoint && {
+        simTime:checkpoint.elapsed,budget:checkpoint.budget
+    })};
 }
