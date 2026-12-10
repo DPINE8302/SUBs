@@ -2,6 +2,7 @@
 
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { DRAFT_KEY, MAX_IMPORT_BYTES, loadDraft, normalizeLayout, saveDraft, type Layout } from './scenario-storage';
 
 // --- CONSTANTS ---
 const SNAP_THRESHOLD = 15; // pixels
@@ -63,6 +64,10 @@ let journeyResult: { walkToStationTime: number; walkFromStationTime: number, rou
 // --- DOM ELEMENTS ---
 let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
+let draftStatus: HTMLParagraphElement;
+let lastSavedTimestamp = 0;
+let preferredBasemapLoaded = false;
+const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/fiord';
 const uiContainer = document.getElementById('ui-container');
 let leftPanelContainer: HTMLDivElement;
 let buildTrackBtn: HTMLButtonElement, buildStationBtn: HTMLButtonElement, deleteBtn: HTMLButtonElement;
@@ -142,7 +147,28 @@ function updateCostDisplay() {
     costDisplay.textContent = `Est. Cost: ${formatCurrency(cost)}`;
 }
 
-function updateSimulationNetwork() {
+function currentLayout(): Layout {
+    return normalizeLayout({ lines: lines.features, stations: stations.features });
+}
+
+function storeLayout() {
+    if (!draftStatus) return;
+    try {
+        const remote = loadDraft(localStorage);
+        if (remote && remote.savedAt > lastSavedTimestamp) {
+            draftStatus.textContent = 'A newer layout was saved in another tab. Export this one before refreshing.';
+            return;
+        }
+        const savedAt = Math.max(lastSavedTimestamp + 1, Date.now());
+        saveDraft(localStorage, currentLayout(), savedAt);
+        lastSavedTimestamp = savedAt;
+        draftStatus.textContent = 'Layout saved on this device. The simulation restarts on reload.';
+    } catch {
+        draftStatus.textContent = 'Could not save to this browser. Use Export to keep a copy.';
+    }
+}
+
+function updateSimulationNetwork(persist = true) {
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
         payload: {
@@ -150,6 +176,7 @@ function updateSimulationNetwork() {
             stations: stations.features,
         }
     });
+    if (persist) storeLayout();
 }
 
 function updateDrawingUIState() {
@@ -236,6 +263,7 @@ function setMode(newMode: Mode) {
 
 function handleFinishLineClick() {
     if (drawingLinePoints.length < 2) return;
+    if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
     const cost = calculateCost();
     simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost } });
 
@@ -473,6 +501,7 @@ function onMapClick(e: any) {
 
         const previous = drawingLinePoints.at(-1);
         if (previous && turfDistance(previous, finalPoint) < 1) return;
+        if (drawingLinePoints.length >= 500) { modeHint.textContent = '500 points reached. Finish this track before starting another.'; return; }
         drawingLinePoints.push(finalPoint);
         updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
             type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
@@ -480,6 +509,7 @@ function onMapClick(e: any) {
         updateCostDisplay();
         updateDrawingUIState();
     } else if (mode === 'place-station') {
+        if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
         simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost: STATION_BUILD_COST } });
 
         const newStation: Feature<Point> = {
@@ -668,7 +698,7 @@ function updateApiBanner() {
         const banner = document.createElement('div');
         banner.id = 'api-banner';
         banner.className = 'api-banner';
-        banner.innerHTML = `Using OpenStreetMap basemap. <a href="#" id="banner-link">Optional custom style</a>.`;
+        banner.innerHTML = `${preferredBasemapLoaded ? 'Bangkok map from OpenFreeMap.' : 'Basic map. Streets may be unavailable.'} <a href="#" id="banner-link">Optional custom style</a>.`;
         rightPanel.appendChild(banner);
         document.getElementById('banner-link').onclick = (e) => {
             e.preventDefault();
@@ -699,17 +729,14 @@ function handleImportScenario() {
     input.onchange = (e) => {
         const file = (e.target as HTMLInputElement).files[0];
         if (!file) return;
+        if (file.size > MAX_IMPORT_BYTES) { draftStatus.textContent = 'Choose a JSON layout under 2 MB.'; return; }
         const reader = new FileReader();
         reader.onload = (event) => {
             try {
-                const scenario = JSON.parse(event.target.result as string);
-                if (!scenario.lines || !scenario.stations || !Array.isArray(scenario.lines) || !Array.isArray(scenario.stations)) {
-                    throw new Error("Invalid scenario file structure.");
-                }
+                const scenario = normalizeLayout(JSON.parse(event.target.result as string));
                 loadScenario(scenario);
             } catch (error) {
-                showErrorBanner(`Failed to import scenario: ${error.message}`);
-                console.error("Import error:", error);
+                draftStatus.textContent = error instanceof Error ? error.message : 'Could not import this layout.';
             }
         };
         reader.readAsText(file);
@@ -717,7 +744,7 @@ function handleImportScenario() {
     input.click();
 }
 
-function loadScenario(scenario: { lines: Feature<LineString>[], stations: Feature<Point>[] }) {
+function loadScenario(scenario: Layout, restoring = false) {
     // Clear existing network
     lines.features = [];
     stations.features = [];
@@ -735,13 +762,18 @@ function loadScenario(scenario: { lines: Feature<LineString>[], stations: Featur
     // Update map and simulation
     updateDataSource('lines', lines);
     updateDataSource('stations', stations);
-    updateSimulationNetwork();
+    updateSimulationNetwork(!restoring);
 
-    showBanner('✅ Scenario loaded successfully.', 'import-success-banner', 'api-banner', 5000);
+    if (restoring) draftStatus.textContent = 'Layout restored from this browser. The simulation is paused and finances start fresh.';
 }
 
 
 // --- UI RENDERING ---
+function escapeHtml(text: unknown): string {
+    return String(text ?? '').replace(/[&<>"']/g, char =>
+      ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+}
+
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     if (!selectedLineId) return;
@@ -757,7 +789,7 @@ function renderRouteDetailsPanel() {
 
     let stationsHtml = stationsOnLine.map(s => `
         <div class="list-item">
-            <span>🚉 ${s.properties.name}</span>
+            <span>🚉 ${escapeHtml(s.properties.name)}</span>
             <span>${formatNumber(stationRidership[s.id as string] || 0)}</span>
         </div>
     `).join('');
@@ -790,7 +822,7 @@ function renderDemandDetailsPanel(details: any) {
     
     const nearbyStationsHtml = nearbyStations.map((s: any) => `
         <div class="list-item">
-            <span>🚉 ${s.name}</span>
+            <span>🚉 ${escapeHtml(s.name)}</span>
             <span>${(s.distance/1000).toFixed(2)}km · ${formatTime(s.distance / WALK_SPEED_MPS)} walk</span>
         </div>
     `).join('');
@@ -1001,9 +1033,19 @@ function renderUI() {
         <button id="export-btn">📤 Export</button>
       </div>
     `;
+    draftStatus = document.createElement('p');
+    draftStatus.className = 'local-draft-note';
+    draftStatus.setAttribute('role', 'status');
+    draftStatus.textContent = 'Track and station layout saves automatically on this device.';
+    scenarioManagement.appendChild(draftStatus);
     constructionPanel.appendChild(scenarioManagement);
     document.getElementById('import-btn').onclick = handleImportScenario;
     document.getElementById('export-btn').onclick = handleExportScenario;
+    window.addEventListener('storage', event => {
+        if (event.key === DRAFT_KEY && event.newValue) {
+            draftStatus.textContent = 'Layout changed in another tab. Export this one before refreshing.';
+        }
+    });
 
     // Other Left Panels
     journeyPlannerPanel = document.createElement('div');
@@ -1276,6 +1318,20 @@ function showMapUnavailable() {
     notice.querySelector('button').focus();
 }
 
+async function loadPublicBasemap(fallback: unknown) {
+    preferredBasemapLoaded = false;
+    try {
+        const response = await fetch(OPENFREEMAP_STYLE, {signal: AbortSignal.timeout(4500)});
+        if (!response.ok) return fallback;
+        const style = await response.json();
+        if (style?.version === 8 && style?.sources?.openmaptiles && Array.isArray(style.layers)) {
+            preferredBasemapLoaded = true;
+            return style;
+        }
+    } catch {}
+    return fallback;
+}
+
 async function initMap() {
     const styleUrl = localStorage.getItem('mapStyleUrl');
     const accessToken = localStorage.getItem('mapAccessToken');
@@ -1285,7 +1341,8 @@ async function initMap() {
       "layers": [ { "id": "background", "type": "background", "paint": { "background-color": "#1C3B45" } }, { "id": "osm", "type": "raster", "source": "osm", "paint": { "raster-opacity": 0.3 } } ]
     };
     
-    let mapStyle: any = styleUrl || fallbackStyle;
+    let mapStyle: any = styleUrl || await loadPublicBasemap(fallbackStyle);
+    updateApiBanner();
     let transformRequestFunc: any = undefined;
 
     if (styleUrl && accessToken) {
@@ -1307,20 +1364,35 @@ async function initMap() {
     try { map = new maplibregl.Map(mapOptions); }
     catch { showMapUnavailable(); return; }
 
-    map.on('load', () => {
+    const initializeLayers = () => {
+        if (map.getSource('lines')) return;
         setupMapLayers();
         handleLayerToggle();
         updateDrawingUIState();
         uiContainer.dataset.mapReady = 'true';
-    });
+    };
+    // Game overlays do not depend on the basemap's tile downloads.
+    map.on('style.load', initializeLayers);
+    map.on('load', initializeLayers);
     
+    let labelsDisabled = false;
     map.on('error', async (e: any) => {
+      if (!styleUrl && preferredBasemapLoaded && !labelsDisabled && /\/fonts\//i.test(e.error?.message ?? '')) {
+          labelsDisabled = true;
+          // A missing font can prevent the vector worker from drawing the entire tile.
+          // Keep the real road and water layers rather than falling back to an empty map.
+          const { glyphs, sprite, ...base } = mapStyle;
+          const layers = base.layers.filter(layer => layer.type !== 'symbol');
+          uiContainer.dataset.mapReady = 'false';
+          map.setStyle({ ...base, layers }, { diff: false });
+          return;
+      }
       if (localStorage.getItem('mapStyleUrl') && e.error && e.error.message.toLowerCase().includes('failed')) {
           localStorage.removeItem('mapStyleUrl');
           localStorage.removeItem('mapAccessToken');
           await reloadMap('Failed to load custom style. Reverting to fallback map. Please check your URL and token.');
       } else if (e.error?.message) {
-          if (!document.getElementById('map-tiles-notice') && e.sourceId === 'osm') {
+          if (!document.getElementById('map-tiles-notice') && ['osm','openmaptiles'].includes(e.sourceId)) {
               showBanner('Map tiles could not be loaded. Track building and planning still work.', 'map-tiles-notice', 'api-banner', 0);
           }
           console.warn('A map resource could not be loaded.');
@@ -1385,6 +1457,15 @@ function initSimulationWorker() {
 async function main() {
     renderUI();
     initSimulationWorker();
+    try {
+        const draft = loadDraft(localStorage);
+        if (draft) {
+            lastSavedTimestamp = draft.savedAt;
+            loadScenario(draft.layout, true);
+        }
+    } catch {
+        draftStatus.textContent = 'Saved layout could not be read. Import a backup or start a new layout.';
+    }
     await initMap();
 }
 

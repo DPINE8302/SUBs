@@ -486,3 +486,5 @@ button,input,select { font-family: var(--font-text); }
 #map-unavailable h1{font-size:clamp(1.95rem,8vw,2.6rem);letter-spacing:-.055em;line-height:1.02;margin:12px 0}
 #map-unavailable p:not(.map-error-kicker){color:#c3d3dc;line-height:1.55}
 #map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}
+
+.local-draft-note { font-size:.77rem; line-height:1.45; margin:8px 0 0; color:#b5c9c9; }
