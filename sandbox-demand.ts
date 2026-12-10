@@ -14,7 +14,11 @@ export const DISTRICT_LINKS:readonly [Coordinate,Coordinate][]=[
 export function sandboxMode(distance:number,access:number,route:Itinerary|null,salt:number,hour:number,price:FareCents=DEFAULT_FARE_CENTS):keyof ModeCounts {
     const peak=(hour>=7&&hour<=9)||(hour>=16&&hour<=19);
     const walk=distance/1.4*1.39;
-    const car=distance*1.22/(peak?8.8:13.7)+155+salt*180;
+    // Compare out-of-pocket car costs with fares, not driving minutes alone.
+    // These are transparent game-balance inputs, not observed Bangkok prices.
+    const driveCost=distance/1000*.22+(salt>.28?.65+salt*1.55:0);
+    const moneyWeight=85+salt*60;
+    const car=distance*1.22/(peak?8.8:13.7)+155+salt*180+driveCost*moneyWeight;
     const rail=route?.legs.length
         ? route.rideTime+1.37*route.waitTime+1.39*(route.transferTime+access+30)+(1-salt)*32+relativeFareCostSeconds(price,salt)
         : Infinity;

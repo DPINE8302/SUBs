@@ -827,3 +827,9 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 #map-inspector .fleet-card .express-control{color:#134737;background:#f5f5e9;border-color:#a3b8a9}
 #map-inspector .fleet-card .express-control:disabled{color:#51645b;background:#e9eee3;opacity:1}
 #map-inspector .fleet-card .departure-log{border-color:#b9cbbd}
+
+.map-actions .map-shortcuts{display:none}
+@media(min-width:1100px){
+ .map-actions .map-shortcuts{display:inline-flex;align-items:center;gap:5px;color:#304d45;background:#fcf8f0;border:1px solid #b5c3b8;border-radius:8px;padding:6px 8px;font-size:.7rem;white-space:nowrap}
+ .map-actions .map-shortcuts kbd{border:1px solid #aeb8ac;border-bottom-width:2px;border-radius:4px;background:#fffdf6;padding:2px 5px;color:#172b37;font:700 .65rem ui-monospace,monospace}
+}

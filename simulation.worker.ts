@@ -1,4 +1,5 @@
-import { emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
+import { buildStationCatchments, sampleCatchmentTrip, LOCAL_TRIP_SHARE, type CatchmentStop } from './station-catchments';
+import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
 import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from './fare-policy';
 import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
@@ -113,6 +114,7 @@ let nextIncidentId = 1;
 let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
+let servicePayments = 0;
 let sandboxFare=DEFAULT_FARE_CENTS;
 let fareComparison=emptyFareComparison();
 let operatingSpend = 0;
@@ -124,6 +126,9 @@ function account(id:number|string){
 
 let funding=normalizeFunding(null);
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
+let localCatchments:ReturnType<typeof buildStationCatchments>=[];
+let catchmentAttempts=0;
+let catchmentRail=0;
 let rushEnabled=false;
 let rush=emptyRush();
 let rushIndex=0;
@@ -273,7 +278,7 @@ self.onmessage = (e) => {
             }
             rush=emptyRush();
             rushIndex=0;
-            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;operatingSpend=0;stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
+            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;servicePayments=0;operatingSpend=0;stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
                 totalPassengerWaitTime=0;completedTrips=0;}
             break;
         case 'SET_INTERVAL': {
@@ -359,6 +364,10 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
 
     trains.length = 0;
     Object.values(simLines).forEach(arrangeFleet);
+    const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
+    // Rebuild only when tracks or stations change, never for each passenger.
+    localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));
+    catchmentAttempts=0;catchmentRail=0;
     publishServiceState();
 }
 
@@ -462,7 +471,9 @@ function simulationTick() {
             transfersDelivered,
             rush:rushEnabled?{...rush}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
+            catchmentDemand:rushEnabled?undefined:{stops:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail},
             fareReceipts,
+            servicePayments,
             fareCents:rushEnabled?undefined:sandboxFare,
             fareComparison:rushEnabled?undefined:fareComparison,
             operatingSpend,
@@ -633,7 +644,12 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 if(!counted.has(lineId))service.paidTrips++;
                 counted.add(lineId);
             }
-            totalRevenue+=fare;fareReceipts+=fare;budget+=fare;
+            const support=rushEnabled?0:SANDBOX_SERVICE_PAYMENT;
+            if(support)for(const {lineId,amount} of ticketShares(support,legs))account(lineId).support+=amount;
+            totalRevenue+=fare+support;
+            fareReceipts+=fare;
+            servicePayments+=support;
+            budget+=fare+support;
 
         } else {
             // Transferring, add to new station queue
@@ -715,18 +731,24 @@ function spawnPassengers(hour:number){
     if(!DEMAND_GRID)return;
     const passengersToSpawn=Math.min(84,Math.round((TOTAL_DEMAND/86400)*TICK_SECONDS*HOURLY_MULTIPLIERS[hour]*50));
     for(let i=0;i<passengersToSpawn;i++){
-        const fromGrid=sampleDemandPoint().geometry.coordinates,toGrid=sampleDemandPoint().geometry.coordinates;
-        let from=fromGrid,to=toGrid;
-        // Include inside-neighborhood errands as well as cross-city trips.
-        const tripType=Math.random();
-        if(tripType<.14){
-            const angle=Math.random()*Math.PI*2, radius=.0012+Math.random()*.0019;
-            to=[from[0]+Math.cos(angle)*radius,from[1]+Math.sin(angle)*radius];
-        }else if(tripType<.60){
-            const pair=DISTRICT_LINKS[Math.floor(Math.random()*DISTRICT_LINKS.length)];
-            const reverse=Math.random()<.5;
-            const jitter=(c:number[])=>[c[0]+(Math.random()-.5)*.003,c[1]+(Math.random()-.5)*.003];
-            from=jitter(pair[reverse?1:0]);to=jitter(pair[reverse?0:1]);
+        const local=localCatchments.length>=2&&Math.random()<LOCAL_TRIP_SHARE
+            ?sampleCatchmentTrip(localCatchments,Math.random):null;
+        let from:number[],to:number[];
+        if(local){
+            [from,to]=local;
+        }else{
+            from=sampleDemandPoint().geometry.coordinates;to=sampleDemandPoint().geometry.coordinates;
+            // The regional sample still includes short errands and pre-existing stylized corridors.
+            const tripType=Math.random();
+            if(tripType<.14){
+                const angle=Math.random()*Math.PI*2, radius=.0012+Math.random()*.0019;
+                to=[from[0]+Math.cos(angle)*radius,from[1]+Math.sin(angle)*radius];
+            }else if(tripType<.60){
+                const pair=DISTRICT_LINKS[Math.floor(Math.random()*DISTRICT_LINKS.length)];
+                const reverse=Math.random()<.5;
+                const jitter=(c:number[])=>[c[0]+(Math.random()-.5)*.003,c[1]+(Math.random()-.5)*.003];
+                from=jitter(pair[reverse?1:0]);to=jitter(pair[reverse?0:1]);
+            }
         }
         const distance=turfDistance(from,to);
         if(distance<50)continue;
@@ -741,6 +763,7 @@ function spawnPassengers(hour:number){
             if(cents===sandboxFare)mode=choice;
         }
         sandboxModes[mode]++;
+        if(local){catchmentAttempts++;if(mode==='rail')catchmentRail++;}
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
         const passenger:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
             route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn,quotedFareCents:sandboxFare};

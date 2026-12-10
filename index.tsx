@@ -1,4 +1,4 @@
-import { emptyLineAccount, type LineAccount } from './line-accounts';
+import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, type LineAccount } from './line-accounts';
 import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
 import type { WalkJourney } from './walk-routing';
 import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
@@ -101,7 +101,9 @@ let suppressSave=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
+let servicePayments=0;
 let estimateFare=emptyFareComparison();
+let catchmentDemand={stops:0,attempts:0,rail:0};
 let operatingSpend=0;
 let stationOverhead=0;
 let lineAccounts:Record<string,LineAccount>={};
@@ -355,6 +357,7 @@ function renderFirstService() {
 
 function updateSimulationNetwork(persist = true) {
     estimateFare=emptyFareComparison();
+    catchmentDemand={stops:0,attempts:0,rail:0};
     simulationRevision++;
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
@@ -462,7 +465,9 @@ function renderMapActions(){
         <a data-map-scenario href="?challenge=rush&map=simple">Rush Hour</a>
       </div>
       <div class="map-action-row" data-track-tools>
-        <span data-map-price></span><button type="button" data-map-options>Options</button>
+        <span data-map-price></span>
+        <span class="map-shortcuts"><kbd>Enter</kbd> Finish <kbd>Esc</kbd> Cancel</span>
+        <button type="button" data-map-options>Options</button>
         <button type="button" data-map-undo>Undo</button><button type="button" data-map-finish>Finish</button>
       </div>
       <div class="map-action-row" data-exit-tools><button type="button" data-map-cancel>Done</button></div>`;
@@ -1323,6 +1328,7 @@ function renderRouteDetailsPanel() {
                 <div class="line-account-net"><span>Line contribution</span><strong data-line-net>$0.00</strong></div>
                 <dl>
                   <div><dt>Ticket revenue</dt><dd data-line-revenue>$0.00</dd></div>
+                  ${RUSH_MODE?'':'<div><dt>Service contract</dt><dd data-line-support>$0.00</dd></div>'}
                   <div><dt>Train running</dt><dd data-line-movement>$0.00</dd></div>
                   <div><dt>Train crew</dt><dd data-line-crew>$0.00</dd></div>
                   <div><dt>Paid trips using line</dt><dd data-line-paid>0</dd></div>
@@ -1332,12 +1338,15 @@ function renderRouteDetailsPanel() {
             <div class="ledger-inline">Available budget <strong data-ledger-budget>${formatCurrency(simulationProgress.budget)}</strong></div>
             ${RUSH_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
             <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
-            <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div></div>`}
+            <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div>
+            <p class="mode-hint" data-local-demand>Station catchment trips start once service is running.</p></div>`}
             <div class="transfer-strip" aria-label="Operating accounts, this session">
               <div><small>Ticket sales</small><strong data-fare-receipts>${formatLedger(fareReceipts)}</strong></div>
               <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
-              <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts-operatingSpend,true)}</strong></div>
+              <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts+servicePayments-operatingSpend,true)}</strong></div>
             </div>
+            ${RUSH_MODE?'':`<div class="ledger-inline"><span>Service contract income</span><strong data-service-payments>${formatLedger(servicePayments)}</strong></div>
+            <p class="mode-hint">The city pays ${formatLedger(SANDBOX_SERVICE_PAYMENT)} per completed Sandbox trip. It does not pay for empty trains or waiting riders.</p>`}
             <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
             ${RUSH_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
             ${RUSH_MODE?'':`<div class="fare-policy-card">
@@ -1395,7 +1404,8 @@ function renderRouteDetailsPanel() {
     setAccountText('[data-station-overhead]',formatLedger(stationOverhead));
     if(line){
         const account=lineAccounts[String(line.id)]??emptyLineAccount();
-        const net=account.revenue-account.movement-account.crew;
+        const net=account.revenue+account.support-account.movement-account.crew;
+        setAccountText('[data-line-support]',formatLedger(account.support));
         setAccountText('[data-line-revenue]',formatLedger(account.revenue));
         setAccountText('[data-line-movement]',formatLedger(account.movement));
         setAccountText('[data-line-crew]',formatLedger(account.crew));
@@ -1406,6 +1416,11 @@ function renderRouteDetailsPanel() {
     }
     if(!RUSH_MODE){
         renderFareComparison(container);
+        const catchment=catchmentDemand;
+        const note=catchment.attempts?
+            `${formatNumber(catchment.rail)} of ${formatNumber(catchment.attempts)} trips near ${catchment.stops} served stops chose rail.`:
+            'Run a connected line to see trips near your stations.';
+        setAccountText('[data-local-demand]',note);
         const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
         for(const key of ['rail','car','walk'] as const){
             const percent=total?sandboxModes[key]/total*100:0;
@@ -2240,7 +2255,9 @@ function initSimulationWorker() {
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
             transfersDelivered=payload.transfersDelivered??0;
             fareReceipts=payload.fareReceipts??0;
+            servicePayments=payload.servicePayments??0;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
+            if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
             if(payload.fareComparison)estimateFare=payload.fareComparison;
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
@@ -2249,10 +2266,12 @@ function initSimulationWorker() {
             operatingSpend=payload.operatingSpend??0;
             stationOverhead=payload.stationOverhead??0;
             lineAccounts=payload.lineAccounts??{};
+            const supportText=document.querySelector('[data-service-payments]');
+            if(supportText)supportText.textContent=formatLedger(servicePayments);
             const runningText=document.querySelector('[data-running-cost]');
             const netText=document.querySelector('[data-operating-net]');
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
-            if(netText)netText.textContent=formatLedger(fareReceipts-operatingSpend,true);
+            if(netText)netText.textContent=formatLedger(fareReceipts+servicePayments-operatingSpend,true);
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
             simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents });
             updateProgressDisplay();

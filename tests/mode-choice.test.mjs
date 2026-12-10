@@ -5,7 +5,7 @@ import {finishedRun,rushDifference} from '../rush-hour.ts';
 
 test('short walks win, driving wins when rail is unavailable, better rail competes',()=>{
     const fast={legs:[{}],rideTime:180,waitTime:25,transferTime:0,totalTime:205};
-    const slow={...fast,waitTime:420,totalTime:600};
+    const slow={...fast,waitTime:600,totalTime:780};
     assert.equal(sandboxMode(160,60,null,.45,8),'walk');
     assert.equal(sandboxMode(4500,120,null,.45,8),'car');
     assert.equal(sandboxMode(4500,70,fast,.45,8),'rail');
