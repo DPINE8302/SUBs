@@ -409,6 +409,9 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
     
     // Find index of station on the line for state tracking
     train.currentStationIndex = line.stationDistances.findIndex(sd => sd.id === station.id);
+    // At a terminal, board for the next departure, not the arrival direction.
+    if (train.currentStationIndex === 0 && train.direction < 0) train.direction = 1;
+    if (train.currentStationIndex === line.stationDistances.length - 1 && train.direction > 0) train.direction = -1;
 
     // Passenger exchange
     // 1. Alighting

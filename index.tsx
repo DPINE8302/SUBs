@@ -4,6 +4,19 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DRAFT_KEY, MAX_IMPORT_BYTES, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
+import { serviceObjective } from './first-service';
+
+// Optional practice targets on the Bangkok map, not a recreation of an existing line.
+const PRACTICE_SITES = [
+    { name: 'West practice stop', label: 'A', center: [100.5304, 13.7443] as [number,number] },
+    { name: 'East practice stop', label: 'B', center: [100.5409, 13.7502] as [number,number] },
+];
+let practiceMarkers: maplibregl.Marker[] = [];
+let missionMarkup: HTMLDivElement;
+let practiceButton: HTMLButtonElement;
+let completedSessionTrips = 0;
+let missionSignature = '';
+
 // --- CONSTANTS ---
 const SNAP_THRESHOLD = 15; // pixels
 const ROUTE_COLORS = ['#007AFF', '#FF3B30', '#34C759', '#FFD60A', '#AF52DE', '#FF9500'];
@@ -190,6 +203,62 @@ function payForConstruction(cost: number) {
     updateProgressDisplay();
     simulationWorker.postMessage({ type: 'BUILD_INFRASTRUCTURE', payload: { cost } });
 }
+function removePracticeSites() {
+    practiceMarkers.forEach(marker => marker.remove());
+    practiceMarkers = [];
+    if (practiceButton) {
+        practiceButton.textContent = 'Show practice stops';
+        practiceButton.setAttribute('aria-pressed','false');
+    }
+}
+function togglePracticeSites() {
+    if (practiceMarkers.length) { removePracticeSites(); return; }
+    if (!map?.getSource('stations')) return;
+    practiceMarkers = PRACTICE_SITES.map(site => {
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = 'practice-pin';
+        pin.textContent = site.label;
+        pin.title = site.name;
+        pin.setAttribute('aria-label', site.name);
+        pin.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (mode !== 'place-station' && mode !== 'draw-track') setMode('place-station');
+            onMapClick({
+                point: map.project(site.center),
+                lngLat: {lng:site.center[0],lat:site.center[1]}
+            });
+        });
+        return new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(map);
+    });
+    practiceButton.textContent = 'Hide practice stops';
+    practiceButton.setAttribute('aria-pressed','true');
+    const bounds = new maplibregl.LngLatBounds(PRACTICE_SITES[0].center,PRACTICE_SITES[1].center);
+    const phone = matchMedia('(max-width:700px)').matches;
+    map.fitBounds(bounds, {
+        padding: phone ? {top:150,bottom:385,left:55,right:55} : {top:110,bottom:150,left:340,right:340},
+        maxZoom: 14.3, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450
+    });
+    if (stations.features.length < 2 && mode === 'none') setMode('place-station');
+}
+function renderFirstService() {
+    if (!missionMarkup) return;
+    const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
+    const signature = JSON.stringify(goal);
+    if (signature === missionSignature) return;
+    missionSignature = signature;
+    missionMarkup.dataset.stage = goal.stage;
+    missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE' : goal.stage === 'complete' ? 'CHALLENGE COMPLETE' : 'FIRST SERVICE';
+    missionMarkup.querySelector('.mission-title').textContent = goal.title;
+    missionMarkup.querySelector('.mission-detail').textContent = goal.detail;
+    const progress = missionMarkup.querySelector('progress');
+    progress.value = goal.percent;
+    practiceButton.hidden = goal.stage === 'service' || goal.stage === 'commuter' || goal.stage === 'complete';
+    if (practiceButton.hidden && practiceMarkers.length) removePracticeSites();
+    if (mode === 'none') updateDrawingUIState();
+}
+
 function updateSimulationNetwork(persist = true) {
     simulationRevision++;
     simulationWorker.postMessage({
@@ -202,6 +271,7 @@ function updateSimulationNetwork(persist = true) {
         }
     });
     if (persist) storeLayout();
+    renderFirstService();
 }
 
 function updateDrawingUIState() {
@@ -209,7 +279,9 @@ function updateDrawingUIState() {
     if (finishLineBtn) finishLineBtn.disabled = drawingLinePoints.length < 2;
     if (!modeHint) return;
     const hints: Record<Mode, string> = {
-        none: 'Start with two stations, then draw a track to link them.',
+        none: lines.features.length && stations.features.length >= 2
+            ? 'Add another station to grow the network, or tap Analyze to inspect a route.'
+            : 'Start with two stations, then draw a track to link them.',
         'draw-track': drawingLinePoints.length < 2
             ? 'Tap two or more points. Tap near a station to snap to it.'
             : `${drawingLinePoints.length} points placed. Finish to build or add another point.`,
@@ -350,6 +422,7 @@ function handleLayerToggle() {
 
 function setPlaying(play: boolean) {
     isPlaying = play;
+    renderFirstService();
     playBtn.style.display = isPlaying ? 'none' : 'block';
     pauseBtn.style.display = isPlaying ? 'block' : 'none';
     
@@ -535,6 +608,10 @@ function onMapClick(e: any) {
         updateDrawingUIState();
     } else if (mode === 'place-station') {
         if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
+        if (stations.features.some(station => turfDistance(station.geometry.coordinates, clickedPoint) < 4)) {
+            modeHint.textContent = 'There is already a station here.';
+            return;
+        }
         payForConstruction(STATION_BUILD_COST);
 
         const newStation: Feature<Point> = {
@@ -952,6 +1029,12 @@ function renderUI() {
     leftPanelContainer.appendChild(constructionPanel);
     
     constructionPanel.innerHTML = `<h3>Construction</h3>`;
+    missionMarkup = document.createElement('div');
+    missionMarkup.className = 'mission-card';
+    missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p>';
+    practiceButton = missionMarkup.querySelector('button');
+    practiceButton.addEventListener('click', togglePracticeSites);
+    constructionPanel.appendChild(missionMarkup);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -962,11 +1045,15 @@ function renderUI() {
 
     buildTrackBtn = document.createElement('button');
     buildTrackBtn.textContent = 'Build tracks';
+    buildTrackBtn.title = 'Build tracks (B)';
+    buildTrackBtn.setAttribute('aria-keyshortcuts','B');
     buildTrackBtn.onclick = () => setMode(mode === 'draw-track' ? 'none' : 'draw-track');
     constructionTools.appendChild(buildTrackBtn);
 
     buildStationBtn = document.createElement('button');
     buildStationBtn.textContent = 'Place station';
+    buildStationBtn.title = 'Place station (S)';
+    buildStationBtn.setAttribute('aria-keyshortcuts','S');
     buildStationBtn.onclick = () => setMode(mode === 'place-station' ? 'none' : 'place-station');
     constructionTools.appendChild(buildStationBtn);
     
@@ -985,6 +1072,7 @@ function renderUI() {
     
     const finishBtn = document.createElement('button');
     finishBtn.textContent = 'Finish';
+    finishBtn.title = 'Finish the track (Enter)';
     finishLineBtn = finishBtn;
     finishBtn.onclick = handleFinishLineClick;
 
@@ -1196,6 +1284,8 @@ function renderUI() {
     cashflowDisplay = hud.querySelector('#cashflow-display .value') as HTMLSpanElement;
     waitTimeDisplay = hud.querySelector('#wait-time-display .value') as HTMLSpanElement;
 
+    playBtn.title = 'Run the simulation (R)';
+    pauseBtn.title = 'Pause the simulation (R)';
     playBtn.onclick = () => setPlaying(true);
     pauseBtn.onclick = () => setPlaying(false);
 
@@ -1204,6 +1294,21 @@ function renderUI() {
     updateApiBanner();
     setLeftPanelMode('construction'); // Set initial panel
     renderJourneyPlannerPanel(); // Initial render
+    renderFirstService();
+    document.addEventListener('keydown', event => {
+        const target = event.target as HTMLElement | null;
+        if (!map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
+            target?.closest('input,select,textarea,[contenteditable]') ||
+            document.querySelector('.modal-backdrop[style*="flex"]')) return;
+        if (event.key === 'Escape' && mode !== 'none') { setMode('none'); return; }
+        if (target?.closest('button,a')) return;
+        if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2) {
+            event.preventDefault(); handleFinishLineClick(); return;
+        }
+        if (event.key.toLowerCase() === 's') { setLeftPanelMode('construction'); setMode('place-station'); }
+        if (event.key.toLowerCase() === 'b') { setLeftPanelMode('construction'); setMode('draw-track'); }
+        if (event.key.toLowerCase() === 'r') setPlaying(!isPlaying);
+    });
 }
 
 function setupMapLayers() {
@@ -1316,6 +1421,7 @@ function setupMapLayers() {
 }
 
 async function reloadMap(errorMessage?: string) {
+    removePracticeSites();
     if (map) {
         map.remove();
         map = undefined;
@@ -1394,6 +1500,7 @@ async function initMap() {
         setupMapLayers();
         handleLayerToggle();
         updateDrawingUIState();
+        practiceButton.disabled = false;
         uiContainer.dataset.mapReady = 'true';
     };
     // Game overlays do not depend on the basemap's tile downloads.
@@ -1452,6 +1559,8 @@ function initSimulationWorker() {
             updateDataSource('trains', trainData);
             trainsCountDisplay.textContent = String(trainData.features.length);
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;
+            completedSessionTrips = totalRidership;
+            renderFirstService();
             cashflowDisplay.textContent = `${formatCashflow(cashflowPerHour)}`;
             waitTimeDisplay.textContent = `${Math.round(avgWaitTime)}s`;
 

@@ -488,3 +488,22 @@ button,input,select { font-family: var(--font-text); }
 #map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}
 
 .local-draft-note { font-size:.77rem; line-height:1.45; margin:8px 0 0; color:#b5c9c9; }
+
+.mission-card{display:grid;gap:7px;padding:10px;border:1px solid #3c645e;border-radius:12px;background:#102e30;color:#e4f6f1}
+.mission-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mission-kicker{font-size:.59rem;font-weight:700;letter-spacing:.11em;color:#a5d2c7}
+.mission-title{margin-top:3px;font-size:.88rem;font-weight:720;line-height:1.2}
+.mission-card progress{appearance:none;width:100%;height:5px;border:0;border-radius:20px;overflow:hidden;background:#294b4d;color:#88ddd0}
+.mission-card progress::-webkit-progress-bar{background:#294b4d}
+.mission-card progress::-webkit-progress-value{background:#88ddd0}
+.mission-card progress::-moz-progress-bar{background:#88ddd0}
+.mission-detail{margin:0;font-size:.72rem;line-height:1.3;color:#b6d0cb}
+.mission-row .practice-button{border:1px solid #5c8b81;border-radius:9px;background:#193f3e;color:#dff7ee;padding:5px 8px;font-size:.7rem;min-height:40px;max-width:9rem;line-height:1.2}
+.mission-row .practice-button[hidden]{display:none}
+.mission-card[data-stage="commuter"],.mission-card[data-stage="complete"]{border-color:#579d84;background:#14382f}
+.practice-pin{z-index:3;min-width:44px;min-height:44px;padding:0;border:2px dashed #a8e1d6;border-radius:50%;background:#12372f;color:#e7fff9;font-size:1rem;font-weight:750;cursor:pointer;box-shadow:0 2px 16px #0c1b22}
+@media(max-width:700px){
+ .left-panel{height:clamp(172px,34dvh,274px)}
+ .mission-card{padding:8px}
+ .mission-row .practice-button{min-height:44px}
+}
