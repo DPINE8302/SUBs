@@ -1,3 +1,5 @@
+import * as career from '../career-finance.ts';
+import * as timetable from '../timetable-profile.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -13,6 +15,7 @@ import * as simClock from '../simulation-clock.ts';
 import * as funding from '../city-funding.ts';
 import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
+import * as runningSignals from '../running-signals.ts';
 import * as signals from '../terminal-signals.ts';
 import * as shared from '../shared-service.ts';
 import * as rushService from '../rush-hour.ts';
@@ -31,7 +34,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -432,4 +435,102 @@ test('an unrelated live construction keeps waiting riders, onboard riders and ex
     // A different topology (stop removed) is not treated as an unrelated add.
     w.send('UPDATE_NETWORK',{stations:[stops[0],stops[2],...extra],lines:[...tracks,blueprint],revision:4,additive:true});
     assert.equal(Object.keys(w.inspectLines().passengers).length,0);
+});
+
+test('worker: express stops behind a dwelling local, earns no movement charge while held, and restarts only when the leader clears',()=>{
+  const w=harness();
+  const pts=[[100.48,13.75],[100.5,13.75],[100.524,13.75]],stops=pts.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+i}}));
+  const rails=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:pts},properties:{id,fleet:1,interval:0,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:rails,stations:stops,revision:2});
+  const net=w.inspectLines(),local=net.trains.find(t=>t.lineId===1),express=net.trains.find(t=>t.lineId===2);
+  const platform=net.lines[1].stationDistances[1].distance;
+  Object.assign(local,{state:'dwelling',currentStationIndex:1,distanceAlongLine:platform,direction:1,speed:0,dwellTimeRemaining:192});
+  Object.assign(express,{state:'moving',currentStationIndex:-1,distanceAlongLine:platform-470,direction:1,speed:22.22});
+  let observedStop=false,previousMovement=0,previousPos=express.distanceAlongLine;
+  w.send('START');
+  for(let i=0;i<15;i++){
+    w.tick();const tick=w.last('TICK');
+    assert.equal(local.distanceAlongLine,platform);
+    assert.ok(platform-express.distanceAlongLine>=125-1e-7,'express must keep a full train length plus margin');
+    if(express.speed===0){
+      observedStop=true;
+      assert.equal(express.distanceAlongLine,previousPos);
+      assert.equal(tick.lineAccounts[2].movement,previousMovement);
+      assert.equal(tick.services[2].runningLimited,1);
+    }
+    previousPos=express.distanceAlongLine;previousMovement=tick.lineAccounts[2].movement;
+  }
+  assert.equal(observedStop,true);
+  const heldAt=express.distanceAlongLine;
+  for(let i=0;i<6;i++)w.tick();
+  assert.ok(express.distanceAlongLine>heldAt+200);
+  assert.ok(local.distanceAlongLine-express.distanceAlongLine>=125-1e-7);
+});
+
+test('worker: shared service full running loop keeps order through passing opposite directions, dwell and terminal reversal',()=>{
+  const w=harness();
+  const pts=Array.from({length:5},(_,i)=>[100.50+i*.006,13.74+i*.001]);
+  const stops=pts.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Test '+i}}));
+  const rails=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:pts},properties:{id,fleet:4,interval:0,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:rails,stations:stops,revision:3});w.send('START');
+  let through=0,both=false,limited=0,lastOrder=new Map();let minGap=Infinity;
+  for(let tick=0;tick<270;tick++){
+    w.tick();const n=w.inspectLines(),payload=w.last('TICK');
+    const display=Object.values(payload.services);
+    limited+=display.reduce((a,s)=>a+s.runningLimited,0);
+    const main=n.trains.filter(t=>!(t.state==='dwelling'&&(t.currentStationIndex===0||t.currentStationIndex===n.lines[t.lineId].stationDistances.length-1)));
+    both ||= main.some(t=>t.direction===1)&&main.some(t=>t.direction===-1);
+    const order=new Map();
+    for(let i=0;i<main.length;i++)for(let j=i+1;j<main.length;j++){
+       const a=main[i],b=main[j];if(a.direction!==b.direction)continue;
+       const sign=Math.sign((a.distanceAlongLine-b.distanceAlongLine)*a.direction);
+       const key=[a.id,b.id,a.direction].join(':');
+       order.set(key,sign);
+       if(lastOrder.has(key))assert.equal(sign,lastOrder.get(key),'no overtake in one tick');
+       const gap=Math.abs(a.distanceAlongLine-b.distanceAlongLine);
+       if(gap<minGap)minGap=gap;
+       assert.ok(gap>=125-1e-7,'physically separated consists: '+gap);
+       through++;
+    }
+    lastOrder=order;
+  }
+  assert.ok(both&&through>100&&limited>100&&Number.isFinite(minGap));
+  const s=w.last('TICK').services;
+  assert.ok(s[1].recent.some(r=>r.stationId===5)&&s[2].recent.some(r=>r.stationId===1));
+});
+
+test('planner forecasts a real intermediate platform event, then the finite train actually reaches that stop on the same tick',()=>{
+ const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+ const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'P'+i}}));
+ w.send('RESTORE_PROGRESS',{simTime:4,budget:5e9});
+ w.send('UPDATE_NETWORK',{lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:coords},properties:{id:1,interval:120,fleet:1}}],stations:stops,revision:2});
+ w.send('PLAN_JOURNEY',{origin:mid,destination:b,request:63});
+ const r=w.last('JOURNEY_PLAN_RESULT').route;
+ assert.equal(r.legs[0].fromStationId,2);assert.equal(r.legs[0].toStationId,3);
+ assert.ok(r.timetableCandidates>1&&r.homeWait>0);
+ const estimated=r.legs[0].forecastBoarding;assert.ok(estimated>124);
+ w.send('START');let actual;
+ for(let i=0;i<80;i++){w.tick();const t=w.inspectLines().trains[0];if(t.state==='dwelling'&&t.currentStationIndex===1){actual=w.last('TICK').simTime;break;}}
+ assert.equal(actual,estimated); // no crowds, no late trains in this controlled run
+});
+
+test('career fees accrue across partial boundaries and a restored save never repays a charge or changes other rulesets',()=>{
+ const w=harness();w.send('SET_CAREER');
+ w.send('RESTORE_PROGRESS',{simTime:25200,budget:3e9});
+ w.send('BUILD_INFRASTRUCTURE',{cost:1_000_000});w.send('SET_FARE',{cents:60});w.send('START');
+ for(let i=1;i<=24;i++)w.tick();
+ let t=w.last('TICK');assert.equal(t.budget,3e9-1_000_000);assert.equal(t.operatingSpend,0);
+ w.tick();t=w.last('TICK');assert.ok(t.operatingSpend>0);assert.equal(t.lineAccounts[1].crew,0);
+ for(let i=25;i<50;i++)w.tick();
+ w.send('PAUSE');const cp=w.last('CHECKPOINT').progress;
+ assert.equal(cp.careerClock.at,cp.simTime);assert.ok(cp.careerClock.fleet.length);
+ const other=harness();other.send('SET_CAREER');other.send('RESTORE_PROGRESS',JSON.parse(JSON.stringify(cp)));
+ other.send('SET_RUSH',{enabled:true});other.send('SET_ARL',{enabled:true});
+ other.send('START');w.send('START');
+ for(let i=50;i<75;i++){w.tick();other.tick();}
+ const before=w.last('TICK'),after=other.last('TICK');
+ assert.equal(after.budget,before.budget);
+ assert.equal(after.fareCents,300);assert.equal(after.servicePayments,0);assert.equal(after.funding,undefined);assert.equal(after.rush,undefined);assert.equal(after.arl,undefined);
+ assert.equal(after.lineAccounts[1].crew,4*125*365/4);
+ assert.ok(Math.abs(after.budget-(cp.budget-after.operatingSpend))<.001);
 });

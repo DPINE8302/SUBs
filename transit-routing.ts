@@ -3,8 +3,8 @@ import { estimatedHeadway, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet.
 export type StopId = number | string;
 export type ServiceLine = {id:StopId; length:number; targetFleet:number; interval?:number; terminalReady?:readonly [boolean,boolean]; stationDistances:{id:StopId;distance:number;index?:number}[]};
 export type Ride = {lineId:StopId; fromStationId:StopId; toStationId:StopId; fromIndex:number; toIndex:number;
-    rideTime:number; waitTime:number; transferTime:number; scheduledBoarding?:number};
-export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number};
+    rideTime:number; waitTime:number; transferTime:number; scheduledBoarding?:number; forecastBoarding?:number};
+export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number;homeWait?:number;timetableCandidates?:number};
 export const TRANSFER_SECONDS=45;
 
 export const MAX_TRANSFERS=4;
@@ -150,7 +150,7 @@ export function findAccessibleJourney(from:readonly AccessStop[],to:readonly Acc
             if(walk>=cost)continue;
             const route=routeFor(a.id,b.id,walkIn);
             if(!route?.legs.length)continue;
-            const next=walk+route.totalTime+.37*route.waitTime+.39*route.transferTime;
+            const next=1.39*walk+route.totalTime+.37*route.waitTime+.39*route.transferTime-.60*(route.homeWait??0);
             if(next>=cost)continue;
             cost=next;best={origin:a.id,destination:b.id,walkIn,walkOut,route};
         }

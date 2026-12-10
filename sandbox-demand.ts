@@ -11,7 +11,7 @@ export const DISTRICT_LINKS:readonly [Coordinate,Coordinate][]=[
     [[100.4932,13.7621],[100.5361,13.7462]],
     [[100.5068,13.7803],[100.5412,13.7481]],
 ];
-export function sandboxMode(distance:number,access:number,route:Itinerary|null,salt:number,hour:number,price:FareCents=DEFAULT_FARE_CENTS):keyof ModeCounts {
+export function sandboxMode(distance:number,access:number,route:Itinerary|null,salt:number,hour:number,price:number=DEFAULT_FARE_CENTS):keyof ModeCounts {
     const peak=(hour>=7&&hour<=9)||(hour>=16&&hour<=19);
     const walk=distance/1.4*1.39;
     // Compare out-of-pocket car costs with fares, not driving minutes alone.
@@ -20,7 +20,7 @@ export function sandboxMode(distance:number,access:number,route:Itinerary|null,s
     const moneyWeight=85+salt*60;
     const car=distance*1.22/(peak?8.8:13.7)+155+salt*180+driveCost*moneyWeight;
     const rail=route?.legs.length
-        ? route.rideTime+1.37*route.waitTime+1.39*(route.transferTime+access+30)+(1-salt)*32+relativeFareCostSeconds(price,salt)
+        ? .4*(route.homeWait??0)+route.rideTime+1.37*route.waitTime+1.39*(route.transferTime+access+30)+(1-salt)*32+relativeFareCostSeconds(price,salt)
         : Infinity;
     return rail<Math.min(walk,car)?'rail':walk<car?'walk':'car';
 }

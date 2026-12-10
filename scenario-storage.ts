@@ -1,3 +1,4 @@
+import {careerSaveKey,restoreCareerClock,CAREER_RULES,type CareerClock} from './career-finance.ts';
 import { fareCents, DEFAULT_FARE_CENTS, type FareCents } from './fare-policy.ts';
 import { normalizeFunding, type CityFunding } from './city-funding.ts';
 import { departureInterval, fleetSize } from './service-fleet.ts';
@@ -5,8 +6,12 @@ export const SANDBOX_DRAFT_KEY='subway-builder.layout.v1';
 export const RUSH_DRAFT_KEY='bangkok-transit.rush.v1';
 export const ARL_DRAFT_KEY='bangkok-transit.arl2018.v1';
 export const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
-const currentChallenge=typeof location!=='undefined'?new URLSearchParams(location.search).get('challenge'):null;
-export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:SANDBOX_DRAFT_KEY;
+const launchParams=new URLSearchParams(typeof location==='undefined'?'':location.search);
+const currentChallenge=launchParams.get('challenge');
+export const CAREER_MODE=!currentChallenge&&launchParams.get('rules')==='career';
+// Use the canonical loaded-city ID; add each newly supported city to this registry.
+export const CAREER_CITY=launchParams.get('city')==='new-york'?'new-york':'bangkok';
+export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;
@@ -16,7 +21,7 @@ type Coordinate = [number, number];
 type Station = { type:'Feature'; id:number; geometry:{type:'Point'; coordinates:Coordinate}; properties:{id:number;name:string;cost:number} };
 type Track = { type:'Feature'; id:number; geometry:{type:'LineString'; coordinates:Coordinate[]}; properties:{id:number;color:string;cost:number;elevation:number;trackCount:string;buildMethod:string;fleet:number;interval:number;sharedWith?:number} };
 export type Layout = { lines: Track[]; stations: Station[] };
-export type Progress = { simTime: number; budget: number; funding?: CityFunding; fareCents?: FareCents };
+export type Progress = { simTime: number; budget: number; funding?: CityFunding; fareCents?: FareCents; careerClock?:CareerClock };
 export const INITIAL_PROGRESS: Readonly<Progress> = { simTime: 0, budget: 5_000_000_000 };
 export type Draft = { version: 2; savedAt: number; layout: Layout; progress: Progress };
 export function normalizeProgress(value: unknown): Progress {
@@ -26,6 +31,7 @@ export function normalizeProgress(value: unknown): Progress {
     return {
         simTime: numberIn(p?.simTime, 0, 31_536_000_000, INITIAL_PROGRESS.simTime),
         budget: numberIn(p?.budget, -1e15, 1e15, INITIAL_PROGRESS.budget),
+        ...(p?.careerClock&&typeof p.simTime==='number'?{careerClock:restoreCareerClock(p.careerClock,p.simTime)}:{}),
         ...(funding.arrivals||funding.transfers?{funding}:{}),
         ...(fare!==DEFAULT_FARE_CENTS?{fareCents:fare}:{})
     };
@@ -120,14 +126,14 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
 }
 
 export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
-    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY,ARL_DRAFT_KEY];
+    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,careerSaveKey('bangkok'),careerSaveKey('new-york')];
     let resetAt=now;
     for(const key of draftKeys){
         try{resetAt=Math.max(resetAt,(parseDraft(storage.getItem(key))?.savedAt??0)+1);}catch{}
     }
     const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
     // A fresh timestamp protects the empty state from older tabs with queued autosaves.
-    for(const key of draftKeys)storage.setItem(key,JSON.stringify(blank));
+    for(const key of draftKeys)storage.setItem(key,JSON.stringify(key===careerSaveKey('bangkok')||key===careerSaveKey('new-york')?{...blank,progress:{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}}:blank));
     for(const key of [
         RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
         'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1',

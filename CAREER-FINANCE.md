@@ -1,0 +1,18 @@
+# Career finance
+
+Career is an optional ruleset in the same game (Service → Build & saves → Play Career; `?city=bangkok&rules=career`). It starts paused at 07:00 with $3 billion. Legacy Sandbox, Rush Hour and ARL are unchanged. Each city's Career uses a separate `metro-atlas.<city>.career.v1` save. This is a modeled game economy, not an actual transit authority's accounts.
+
+## What moves the balance
+
+* One completed journey with a $3 ticket posts $1,095. A change of trains does not produce a second ticket. For transfers the receipt is divided among the lines used; it does not increase the bank deposit.
+* Train expenses accrue for actual dispatched train-seconds. The local calibration is $125 per train-set per hour × 365, billed at quarter hours. Even a train being withdrawn continues to accrue costs until it leaves service. Adding a train halfway through the period does not cause retroactive billing.
+* Track upkeep ($1 per built meter per day, rounded to the nearest meter for the modeled physical line) and stations ($1,200 per station per day) accrue at **1×** and post every five simulated minutes. Shared-service routes do not double-count physical track. The budget is posted in whole cents; unpaid fractions are carried into the next bill and saved.
+* Construction capital is paid once at the quoted build price. Service subsidies and milestone funding do **not** exist in Career. A player needs to attract trips, not board the same passenger twice. The shared training layout is charged if built, not donated.
+
+## Evidence and scope
+
+The reference's published [constants](https://www.subwaybuilder.com/docs/api-reference/constants) document 365 revenue units per fare dollar, the $3 default fare, the opening unrated budget and the two billing periods. Its [train definitions](https://www.subwaybuilder.com/docs/api-reference/trains) describe multiplied hourly vehicle operation but direct per-day infrastructure upkeep. The [route financials API](https://www.subwaybuilder.com/docs/api-reference/game-state) describes attributing a journey's fare across its boardings. These are implemented independently. Per-set, per-meter and per-station rates used here are original balancing choices, not the reference fleet's or a city's measured cost rates. A bank balance, ticket income, vehicle charges or number of completed tickets is not an observed count of real trips.
+
+At main `4de9045` plus this patch, run `npm test` and `npm run build`. The career integration test drives the real worker using the packaged Bangkok map, buildings and deterministic seed 627. During 07:00–08:00, the three-stop, two-route layout operating two sets on each route delivered 1,957 journeys, including 667 transfers: $2,142,915.00 of fare income, $182,860.78 in operations, $0 support and +$1,960,054.22 operating net. The same fleet at midnight lost $36,130.78. A zero-service layout with three stations lost $150.00 in the hour. This is a regression baseline for the specified initial version, not an immutable demand forecast when the traffic model changes. The fixtures start **after** construction so capital is excluded, unlike the browser Play demo route action.
+
+Coverage includes one-time fare attribution, billing boundaries, changed/retiring fleet incidence, cent retention, disjoint city saves, restore inside an unbilled period, and missing/negative inputs. Not implemented here: bonds, interest, land acquisition, graded heavy/light metro stock, storage yards, owned trainset purchases, vehicle-by-car schedules, or economic parity for other cities. Local rate calibration and gameplay tuning need replay in each additional city, independent of the validation of the accounting rules.

@@ -7,7 +7,7 @@ export function fareCents(value:unknown):FareCents{
 }
 // Standard is calibrated to the previous model. A synthetic rider's sensitivity
 // varies with their existing trip-choice seed, not a new random roll per policy.
-export function relativeFareCostSeconds(value:FareCents,salt:number){
+export function relativeFareCostSeconds(value:number,salt:number){
     return (value-DEFAULT_FARE_CENTS)/100*(85+salt*60);
 }
 export type FareComparison={samples:number;rail:Record<FareCents,number>};

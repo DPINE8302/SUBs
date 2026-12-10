@@ -11,23 +11,23 @@ Target: independently reproduce benchmark behavior, not the original code, image
 | G4 | OD commute distribution matches observations | Partial | Exact 2018 ARL 8×8 matrix, not household commute calibration or citywide OD. |
 | C1 | Committed construction price matches quote | Verified locally | Placed polyline price equals saved cost and post-build cash on browser reload. |
 | C2 | Gradients and curves reject invalid projects | Open | No speed/grade-aware 3D geometric validator. |
-| C3 | Building, road and water conflicts correctly evaluated | Partial | Sampled building intersection/corridor exposure and known mitigation charges; water, roads, heights and portals not modeled. |
+| C3 | Building, road and water conflicts correctly evaluated | Partial | Sampled building exposure and mapped river crossings affect the real quote. Road conflicts, building height and tunnel portals are not modeled. |
 | C4 | Undo and redo preserve topology and money | Partial | Undo for drawn points; no full transactional build undo/redo. |
 | C5 | Existing active routes survive unrelated infrastructure edits | Verified locally | Add a station or independent track without replacing unaffected train IDs, service state, waiting/onboard riders, or quotes. Edits to serving geometry and destructive changes still reset runtime. |
 | P1 | No service earns zero rail trips | Verified locally | Disconnected-line and idle worker test: zero arrivals, fare or support. |
 | P2 | Board and alight at correct stations | Verified locally | Worker tests for direct/transfer and observed corridor, including correct reached-station totals. |
-| P3 | Express can beat an earlier local | Partial | Timetable-dependent choice and express skip-stop tests; no all-departures schedule comparison in the game yet. |
+| P3 | Express can beat an earlier local | Partial | Independent timed service evaluates forecast intermediate and terminal opportunities in the next 30 minutes; shared and automatic services retain frequency estimates. |
 | P4 | Fares affect mode choice | Verified locally | Same modeled trip sample and actual worker arrivals at multiple fares. |
 | P5 | Transfer uses a geographically valid walking path | Partial | Mapped station access and shared-station transfer time; nearby station-to-station walking transfers not integrated. |
 | P6 | Passenger counts conserved throughout journeys | Partial | Every ARL tick conserves all 5,647 trips through waiting, onboard, arrivals, and unserved; no edit/save lifecycle conservation across modes yet. |
 | P7 | Overcrowding produces real queues and delay | Partial | Train capacity and visible queues; explicit capacity-delay and wider congestion calibration still needed. |
 | T1 | Realistic acceleration and braking | Partial | Fixed-step train motion and modeled acceleration/dwell; accurate traction, braking, grade and rolling-stock profiles missing. |
-| T2 | No train collisions | Partial | Local/express share terminal departure clearance; no general route/block/junction safety guarantee. |
-| T3 | Shared services respect signal reservations | Partial | Actual Worker proves timed and automatic shared-terminal release is serialized; opposing terminal directions independent. Full-route protection missing. |
+| T2 | No train collisions | Partial | Shared local/express services use terminal clearance and a same-direction following rule on their aligned path; no general junction safety guarantee. |
+| T3 | Shared services respect signal reservations | Partial | Actual worker proves shared-terminal release and same-direction following; full-route interlocking and crossing conflicts are missing. |
 | T4 | Peak and off-peak schedules | Open | Modeled demand by time of day, not schedule changes by calendar bands. |
 | T5 | Yards fit and store trains | Open | No geography-aware yard capacity. |
-| T6 | Report blocked trains | Partial | Shared-terminal held trains/time visible; obstruction causes elsewhere not modeled. |
-| E1 | Apply reference fare scaling exactly once | Partial | Planning ledger can apply a symmetric 365× to comparable recurring inputs in tests. Not applied to the authoritative cash ledger; calibrated reference comparison needed. |
+| T6 | Report blocked trains | Partial | Terminal and in-line delay counts visible for shared services; wider blocked junction detection is missing. |
+| E1 | Apply reference fare scaling exactly once | Verified locally | Optional Career pays reference-scale fare once per completed trip, without subsidized Sandbox rewards. Tested actual cash and reload. Reference-run equivalence is unverified. |
 | E2 | Operating costs follow active trains | Verified locally | Actual worker reconciles running-distance, crew, station spend and budget on fixed sim time. |
 | E3 | Infrastructure maintenance reconciles | Partial | Stations accrue overhead; infrastructure wear and maintenance dues not modeled. |
 | E4 | Transfers charged according to fare policy | Verified locally | One quoted Sandbox fare per completed journey, split among legs without duplication. |
@@ -43,7 +43,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 
 ## Reference evidence and next comparisons
 - [Official 1.8.0 changelog](https://www.subwaybuilder.com/changelog): simulation moved to a separate process and variable dwell, vehicle physics and yard controls exist. A Web Worker is distinct from the reference desktop process model.
-- [Official simulation explanation](https://www.subwaybuilder.com/simulation): evaluates departures in a 30-minute window, includes walking transfers, and weighs travel and fares against rider income. The round-based engine in this build caps transfers and exposes a sampled profile, but intermediate estimates and absent timetable enumeration prevent full equivalence.
+- [Official simulation explanation](https://www.subwaybuilder.com/simulation): evaluates departures in a 30-minute window, includes walking transfers, and weighs travel and fares against rider income. The engine scans every boarding event in its finite-fleet, independent-service forecast, and caps transfers. Shared/automatic routes, independent walking transfers and reference calibration remain incomplete.
 - [Official constants](https://www.subwaybuilder.com/docs/api-reference/constants) document the reference fare multiplier as 365×, and the [official train registry](https://www.subwaybuilder.com/docs/api-reference/trains) documents 365× on its hourly train operating charge. These do not establish a 365× scale for our separate Sandbox contracts. Observe the reference fare/cost cashflows on the same time basis before changing live tuning; do not count multiplied fares as rides or treat one-time capital charges as recurring.
 - [Official modding API](https://www.subwaybuilder.com/docs/api-reference) provides a supported observation route when a licensed reference run is available. No live-game sample or comparison is available in this release.
 - Next: reconcile affected riders across edits to existing routes, add mapped car networks and a real horizon-wide timetable for the same-city comparison. At each comparison record actual build versions, city and network geometry, demand seed/coverage, fare, service interval, simulation playback and wall time, arrivals/denied boardings, punctuality and cash deltas.

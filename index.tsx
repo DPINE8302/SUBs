@@ -1,3 +1,5 @@
+import {createWaterSurvey,type WaterSurvey} from './water-survey';
+import bkkWater from './assets/cities/BKK/water.json' with {type:'json'};
 import type {DriveRoute} from './drive-routing';
 import {ARL_START,emptyArlScore,type ArlScore} from './arl-cohort';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from './arl-corridor';
@@ -16,6 +18,8 @@ import { SchematicMap } from './schematic-map';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
+import {CAREER_RULES} from './career-finance';
+import {CAREER_MODE} from './scenario-storage';
 import { serviceObjective, connectedTrackCount } from './first-service';
 import {STARTER_LOCAL_TRAINS} from './operating-lab';
 import { quoteTrack, surveyCaption, QUOTE_FORMATTER } from './construction-quote';
@@ -43,6 +47,7 @@ let missionSignature = '';
 
 // --- CONSTANTS ---
 import {createStationFinder} from './station-finder';
+import {attachNetworkPrint} from './network-art-ui';
 import './station-finder.css';
 
 const SNAP_THRESHOLD = 15; // pixels
@@ -58,8 +63,8 @@ type LeftPanelMode = 'construction' | 'journey-planner' | 'route-details' | 'dem
 type TrackCount = 'single' | 'parallel' | 'quad';
 type BuildMethod = 'cut-and-cover' | 'tbm' | 'viaduct';
 // FIX: Added `coords` to JourneyLeg to match the data structure sent from the worker and used for animation.
-type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; scheduledBoarding?: number; coords: number[][] };
-type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; transferTime:number; };
+type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; scheduledBoarding?: number; forecastBoarding?:number; coords: number[][] };
+type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; transferTime:number; homeWait?:number; timetableCandidates?:number; };
 
 type Feature<T> = { type: 'Feature'; geometry: T; properties: any; id?: number | string };
 type LineString = { type: 'LineString'; coordinates: number[][] };
@@ -86,7 +91,7 @@ let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: 
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 let stationRidership: { [key: string]: number } = {};
 let lineRidership: { [key: string]: number } = {};
-type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;signalHeld?:number;signalSeconds?:number;
+type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;signalHeld?:number;signalSeconds?:number;runningLimited?:number;
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
 let routePanelSignature = '';
@@ -135,7 +140,7 @@ let lastSavedTimestamp = 0;
 let lastProgressSave = 0;
 let savedMinute = -1;
 let simulationRevision = 0;
-let simulationProgress: Progress = { ...INITIAL_PROGRESS };
+let simulationProgress: Progress = CAREER_MODE?{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}:{...INITIAL_PROGRESS};
 let preferredBasemapLoaded = false;
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const uiContainer = document.getElementById('ui-container');
@@ -227,25 +232,30 @@ function initConstructionSurvey(footprints:number[][][],bbox:number[]){
         w.postMessage({type:'init',footprints,bbox});
     }catch{constructionSurvey.fail();}
 }
+const surveyWater=createWaterSurvey(bkkWater);
+let waterKey='',waterResult:WaterSurvey|undefined;
 function placedQuote(){
     let meters=0;
     for(let i=1;i<drawingLinePoints.length;i++)meters+=turfDistance(drawingLinePoints[i-1],drawingLinePoints[i]);
-    return quoteTrack(meters,buildMethod,elevation,trackCount,constructionSurvey.get());
+    const signature=JSON.stringify(drawingLinePoints);
+    if(signature!==waterKey){waterResult=drawingLinePoints.length>=2?surveyWater(drawingLinePoints):undefined;waterKey=signature;}
+    return quoteTrack(meters,buildMethod,elevation,trackCount,constructionSurvey.get(),waterResult);
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
     constructionSurvey.set(drawingLinePoints);
-    const q=placedQuote(), hasLine=drawingLinePoints.length>=2, pending=hasLine&&!q.canFinish;
+    const q=placedQuote(), hasLine=drawingLinePoints.length>=2, pending=hasLine&&q.coverage==='pending', blocked=hasLine&&q.crossing.blocked;
     const amount=QUOTE_FORMATTER.format(q.total);
-    const over=hasLine&&!pending&&q.total>simulationProgress.budget;
-    costDisplay.textContent=pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
-    costDisplay.dataset.quoteTotal=pending?'':String(q.total);
+    const over=hasLine&&!pending&&!blocked&&q.total>simulationProgress.budget;
+    costDisplay.textContent=blocked?'Water crossing needs raised track or a bored tunnel':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
+    costDisplay.dataset.quoteTotal=pending||blocked?'':String(q.total);costDisplay.dataset.waterBlocked=String(blocked);
     costDisplay.dataset.surveyCoverage=q.coverage;costDisplay.dataset.overBudget=String(over);
     const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
-    if(breakdown)breakdown.textContent=hasLine&&!pending?'Civil '+QUOTE_FORMATTER.format(q.civil)+' · Mapped mitigation '+QUOTE_FORMATTER.format(q.mappedMitigation):'';
+    if(breakdown)breakdown.textContent=hasLine&&!pending&&!blocked?'Civil '+QUOTE_FORMATTER.format(q.civil)+' · Mapped mitigation '+QUOTE_FORMATTER.format(q.mappedMitigation)+(q.crossing.surcharge?' · Water '+QUOTE_FORMATTER.format(q.crossing.surcharge):''):'';
     const notes=document.querySelector<HTMLElement>('[data-site-survey]');
-    if(notes)notes.textContent=hasLine?surveyCaption(q):'Only placed points are billed. The cursor is a guide.';
-    if(mapPrice){mapPrice.textContent=pending?'Surveying…':hasLine?(over?'Over budget · ':'')+formatCurrency(q.total):'No track yet';
+    if(notes)notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+(q.crossing.coverage==='inside'?'':' Unmapped water impacts are unknown.'):
+        'Only placed points are billed. The cursor is a guide.';
+    if(mapPrice){mapPrice.textContent=blocked?'Water crossing blocked':pending?'Surveying…':hasLine?(over?'Over budget · ':'')+formatCurrency(q.total):'No track yet';
         mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
     if(finishLineBtn)finishLineBtn.disabled=!hasLine||!q.canFinish||over;
     if(quickFinish)quickFinish.disabled=!hasLine||!q.canFinish||over;
@@ -283,7 +293,7 @@ function updateProgressDisplay() {
     timeDisplay.title='Day '+day+' · 1 real second ≈ '+gameMinutesPerRealSecond(playbackPace)+' game minutes';
     budgetDisplay.textContent=formatCurrency(budget);
     if(mode==='draw-track'&&drawingLinePoints.length>=2&&costDisplay?.dataset.quoteTotal){
-        const over=Number(costDisplay.dataset.quoteTotal)>budget;
+        const over=costDisplay.dataset.waterBlocked!=='true'&&Number(costDisplay.dataset.quoteTotal)>budget;
         if(String(over)!==costDisplay.dataset.overBudget)updateCostDisplay();
     }
     updateFundingDisplay();
@@ -294,6 +304,7 @@ function updateProgressDisplay() {
         if(item.textContent!==budgetDisplay.textContent)item.textContent=budgetDisplay.textContent;
 }
 function payForConstruction(cost: number) {
+    if(CAREER_MODE)cost=Math.round(cost*100)/100;
     simulationProgress = normalizeProgress({
         ...simulationProgress,
         budget: simulationProgress.budget - cost
@@ -1205,7 +1216,7 @@ function handleExportScenario() {
 }
 
 function handleImportScenario() {
-    if(ARL_MODE)return;
+    if(ARL_MODE||CAREER_MODE)return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -1392,6 +1403,13 @@ function createArlPanel(){
 function renderRushEntry(){
     if(ARL_MODE){createArlPanel();return;}
     if(!RUSH_MODE){
+        const career=document.createElement('a');career.className='rush-entry';const target=new URL(location.href);
+        target.searchParams.delete('reset');if(CAREER_MODE)target.searchParams.delete('rules');else target.searchParams.set('rules','career');
+        career.href=target.href;career.textContent=CAREER_MODE?'Return to Sandbox · original save':'Play Career · 365× operations';
+        constructionPanel.appendChild(career);
+        if(CAREER_MODE){
+            const note=document.createElement('p');note.className='mode-hint';note.textContent='Career · Start at 07:00 with a separate save. Earn fares, pay for train time, track and stations. No Sandbox grants. Start on the practice route or build your own.';constructionPanel.prepend(note);return;
+        }
         const historical=document.createElement('a');historical.className='rush-entry';
         historical.textContent='Play Airport Rail Link · real 2018 trips';
         historical.href='?challenge=arl2018';
@@ -1511,9 +1529,9 @@ function renderRouteDetailsPanel() {
                 <div class="line-account-net"><span>Line contribution</span><strong data-line-net>$0.00</strong></div>
                 <dl>
                   <div><dt>Ticket revenue</dt><dd data-line-revenue>$0.00</dd></div>
-                   ${RUSH_MODE||ARL_MODE?'':'<div><dt>Service contract</dt><dd data-line-support>$0.00</dd></div>'}
-                  <div><dt>Train running</dt><dd data-line-movement>$0.00</dd></div>
-                  <div><dt>Train crew</dt><dd data-line-crew>$0.00</dd></div>
+                   ${RUSH_MODE||ARL_MODE||CAREER_MODE?'':'<div><dt>Service contract</dt><dd data-line-support>$0.00</dd></div>'}
+                  <div><dt>${CAREER_MODE?'Track upkeep':'Train running'}</dt><dd data-line-movement>$0.00</dd></div>
+                  <div><dt>${CAREER_MODE?'Train operation':'Train crew'}</dt><dd data-line-crew>$0.00</dd></div>
                   <div><dt>Paid trips using line</dt><dd data-line-paid>0</dd></div>
                 </dl>
                 <p>Shared station costs are counted in the network total, not charged twice.</p>
@@ -1524,15 +1542,15 @@ function renderRouteDetailsPanel() {
             <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div>
             <p class="mode-hint" data-local-demand>Station catchment trips start once service is running.</p></div>`}
             <div class="transfer-strip" aria-label="Operating accounts, this session">
-              <div><small>Ticket sales</small><strong data-fare-receipts>${formatLedger(fareReceipts)}</strong></div>
+              <div><small>${CAREER_MODE?'Fare income · 365×':'Ticket sales'}</small><strong data-fare-receipts>${formatLedger(fareReceipts)}</strong></div>
               <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
               <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts+servicePayments-operatingSpend,true)}</strong></div>
             </div>
-            ${RUSH_MODE||ARL_MODE?'':`<div class="ledger-inline"><span>Service contract income</span><strong data-service-payments>${formatLedger(servicePayments)}</strong></div>
+            ${RUSH_MODE||ARL_MODE||CAREER_MODE?'':`<div class="ledger-inline"><span>Service contract income</span><strong data-service-payments>${formatLedger(servicePayments)}</strong></div>
             <p class="mode-hint">The city pays ${formatLedger(SANDBOX_SERVICE_PAYMENT)} per completed Sandbox trip. It does not pay for empty trains or waiting riders.</p>`}
             <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
-            ${RUSH_MODE||ARL_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
-            ${RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
+            ${RUSH_MODE||ARL_MODE||CAREER_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
+            ${CAREER_MODE?`<details class="fare-comparison" data-career-info><summary>Career · How your cash moves</summary><p>$3 flat ticket. One completed journey credits $1,095, even with transfers. No service subsidy or capital grants.</p><p>Train operations: $125 per train-hour × 365, billed every 15 game minutes. Track: $1 per built track-meter/day. Station: $1,200 per station/day. Upkeep posts every 5 game minutes. Building is paid once. These local cost rates are game calibration.</p><a href="https://www.subwaybuilder.com/docs/api-reference/constants" target="_blank" rel="noopener noreferrer">Reference finance rules</a></details>`:RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
               <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
                 ${FARE_PLANS.map(({cents,name})=>`<option value="${cents}"${cents===fareCents(simulationProgress.fareCents)?' selected':''}>${name} · ${formatLedger(cents/100)}</option>`).join('')}
               </select></label>
@@ -1555,7 +1573,7 @@ function renderRouteDetailsPanel() {
                 ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
                 </select></label>
                 <dl class="fleet-metrics"><div><dt>Target headway</dt><dd data-headway></dd></div>
-                <div><dt>Crew / hr</dt><dd data-fleet-cost></dd></div>
+                <div><dt>${CAREER_MODE?'Operating / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
                 <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
                 <div><dt>Avg. platform wait</dt><dd data-platform-wait></dd></div></dl>
                 <p class="mode-hint schedule-summary" data-slot-summary></p>
@@ -1643,7 +1661,7 @@ function renderRouteDetailsPanel() {
     setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
     setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
     setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
-    const signalMessage=(running.signalSeconds||running.signalHeld)?' Shared track: '+formatNumber(running.signalHeld??0)+' held now · '+formatNumber(running.signalSeconds??0)+' train-s at signal.':'';
+    const signalMessage=(running.signalSeconds||running.signalHeld||running.runningLimited)?' Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Terminal delay: '+formatNumber(running.signalSeconds??0)+' train-s at signal.':'';
     setText('[data-slot-summary]',(interval?formatNumber(running.missed??0)+' slots not dispatched on time.':'Auto release at terminals; no reserved slots.')+signalMessage);
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
     const departs=(running.recent??[]).slice().reverse();
@@ -1654,7 +1672,7 @@ function renderRouteDetailsPanel() {
     }).join('')||'<p class="mode-hint">No terminal departures measured yet.</p>';
     if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
 
-    setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * TRAIN_CREW_PER_HOUR) : '—');
+    setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * (CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR)) : '—');
     setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
     const mapQueues = stationsOnLine.map(s => [s.id,lastStationQueues[String(s.id)] ?? 0]);
     const mapSignature = JSON.stringify([line.id,mapQueues]);
@@ -1748,9 +1766,9 @@ function renderJourneyPlannerPanel() {
         const stationName=(id:string|number)=>escapeHtml(stations.features.find(f=>f.id===id)?.properties.name??'Station '+id);
         resultHtml=`
           <div class="journey-result" data-transfers="${changes}">
-            <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+walking)}</strong>
+            <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+(route.homeWait??0)+walking)}</strong>
                 <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
-            <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Wait ${formatJourneyTime(route.waitTime)}</span><span>Walk ${formatJourneyTime(walking)}</span></div>
+            <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Platform ${formatJourneyTime(route.waitTime)}</span>${route.homeWait?`<span>Leave later ${formatJourneyTime(route.homeWait)}</span>`:''}<span>Walk ${formatJourneyTime(walking)}</span></div>
             ${mapped||estimated?`<p class="mode-hint" data-walk-status>${mapped?'Dotted lines: mapped walks on <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. ':''}${estimated?'Some walking distances are straight-line estimates outside mapped coverage.':''}</p>`:''}
             <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
                 const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
@@ -1758,9 +1776,9 @@ function renderJourneyPlannerPanel() {
                 const service=lines.features.find(l=>l.id===leg.lineId);
                 return `<li><span class="itinerary-line" style="--line-color:${badge}">${service?.properties.sharedWith?'Express':'Line '+escapeHtml(leg.lineId)}</span>
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
-                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${leg.scheduledBoarding!==undefined?'Board ~'+formatBoardingClock(leg.scheduledBoarding)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
+                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${(leg.forecastBoarding??leg.scheduledBoarding)!==undefined?'Board ~'+formatBoardingClock((leg.forecastBoarding??leg.scheduledBoarding)!)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
-            <p class="mode-hint">${route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
+            <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
     if(hasBoth&&journeyResult&&!RUSH_MODE){
@@ -2123,6 +2141,7 @@ function renderUI() {
     depthToggle = createToggle('Cost/Depth View', false, handleLayerToggle);
     demandToggle = createToggle('Demand', false, handleLayerToggle);
     buildingsToggle=createToggle('Mapped buildings',false,handleLayerToggle);
+    attachNetworkPrint(rightPanel,()=>({lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':'Sandbox'}));
 
     const dock=document.createElement('nav');dock.className='transit-dock';dock.setAttribute('aria-label','Map tools');
     const icon=(path:string)=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
@@ -2496,6 +2515,7 @@ async function initMap(preferStreet=false) {
 function initSimulationWorker() {
     simulationWorker = new Worker(new URL('./simulation.worker.ts', import.meta.url), { type: 'module' });
 
+    if(CAREER_MODE)simulationWorker.postMessage({type:'SET_CAREER'});
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
         if (type === 'CHECKPOINT') {
@@ -2532,7 +2552,7 @@ function initSimulationWorker() {
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
             if(netText)netText.textContent=formatLedger(fareReceipts+servicePayments-operatingSpend,true);
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
-            simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents });
+            simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock });
             updateProgressDisplay();
             if(ARL_MODE&&payload.arl){
                 arlState=payload.arl;renderArl();
@@ -2651,7 +2671,7 @@ function addProgressReset(){
     dialog.className='sandbox-save-dialog';
     dialog.setAttribute('aria-labelledby','sandbox-reset-title');
     dialog.innerHTML=`<h2 id="sandbox-reset-title">Start a new game?</h2>
-        <p>Erase Sandbox saves, Rush Hour scores and older Bangkok Transit saves in this browser. No backup will be kept.</p>
+        <p>Erase Sandbox, Career and historical replay saves, Rush Hour scores and older saves in this browser. No backup will be kept.</p>
         <p data-reset-error role="alert" hidden></p>
         <div class="sandbox-dialog-actions"><button type="button" data-reset-cancel>Cancel</button>
         <button type="button" data-reset-confirm>Erase and start fresh</button></div>`;
@@ -2705,7 +2725,7 @@ async function main() {
         if(lines.features.length||stations.features.length)prepareRush(true);
         else prepareRush();
     }else if(ARL_MODE){prepareArl();setLeftPanelMode('construction');}
-    else {offerEditionMigration();addProgressReset();}
+    else {if(!CAREER_MODE)offerEditionMigration();else{updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

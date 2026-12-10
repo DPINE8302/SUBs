@@ -1,4 +1,5 @@
 import type { BuildingSurveyResult } from './building-survey.ts';
+import {settleWaterBlueprint,type WaterSurvey} from './water-survey.ts';
 
 export type ConstructionMethod = 'cut-and-cover' | 'viaduct' | 'tbm';
 export type ConstructionTrackCount = 'single' | 'parallel' | 'quad';
@@ -8,7 +9,7 @@ export const SITE_RATES = { 'cut-and-cover':120_000, viaduct:60_000, tbm:0 } as 
 export const QUOTE_FORMATTER=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0});
 export type Quote = ReturnType<typeof quoteTrack>;
 export function quoteTrack(lengthMeters:number, method:ConstructionMethod, elevation:number,
-    tracks:ConstructionTrackCount, survey:BuildingSurveyResult|'pending'|'unavailable'){
+    tracks:ConstructionTrackCount, survey:BuildingSurveyResult|'pending'|'unavailable', water?:WaterSurvey){
     if(!Number.isFinite(lengthMeters)||lengthMeters<0||!Number.isFinite(elevation))throw new Error('Invalid blueprint dimensions.');
     const methodFactor={ 'cut-and-cover':1, viaduct:1.4, tbm:1.8 }[method];
     const trackFactor={single:1,parallel:1.9,quad:3.5}[tracks];
@@ -23,8 +24,9 @@ export function quoteTrack(lengthMeters:number, method:ConstructionMethod, eleva
     // The aggregate real-world estimate is unknown even inside this sampled extract.
     // Extending an alignment beyond coverage must not erase already observed charges.
     const mappedMitigation=(count??0)*SITE_RATES[method];
-    return {method,coverage,civil,mappedMitigation,total:civil+mappedMitigation,crosses,count,
-        width:impact?.corridorHalfWidthMeters??null,canFinish:coverage!=='pending'&&lengthMeters>0};
+    const crossing=settleWaterBlueprint(water,method,elevation,civil,mappedMitigation);
+    return {method,coverage,civil,mappedMitigation,total:crossing.total??civil+mappedMitigation,crosses,count,crossing,
+        width:impact?.corridorHalfWidthMeters??null,canFinish:coverage!=='pending'&&lengthMeters>0&&!crossing.blocked};
 }
 export function surveyCaption(q:Quote):string{
     if(q.coverage==='pending')return 'Surveying the placed alignment…';

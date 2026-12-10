@@ -1,3 +1,4 @@
+import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
 import arlSource from './assets/arl-2018-02-01-0700.json' with {type:'json'};
@@ -8,10 +9,12 @@ import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from '
 import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
+import {CAREER_RULES,careerFareCents,postCareerCash,openCareerClock,restoreCareerClock,settleCareer,type CareerClock} from './career-finance';
 import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
-import { SharedTerminalDispatcher } from './terminal-signals';
+import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
+import { SharedTerminalDispatcher,CONSIST_METERS } from './terminal-signals';
 import { servedStops } from './shared-service';
 import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
@@ -35,6 +38,7 @@ interface SimLine {
     id: number | string;
     coords: number[][];
     length: number;
+    runningLimited?:number;
     sharedWith?:number|string;
     targetFleet: number;
     interval:number;
@@ -195,7 +199,8 @@ let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
 const clockServices=new Map<string|number,ServiceLine>();
 let clockServicesTime=-1;
-function clearJourneyCache(){journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
+let timedProfile:{base:number;eligible:Set<string|number>;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
+function clearJourneyCache(){timedProfile=null;journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
 
 
 // Economic State
@@ -203,6 +208,7 @@ let budget = 5_000_000_000;
 let totalOpex = 0;
 let totalRevenue = 0;
 let cashflowPerHour = 0;
+let careerClock:CareerClock|null=null;
 
 // KPI State
 let totalPassengerWaitTime = 0;
@@ -265,7 +271,7 @@ function getPointAlongLine(line: SimLine, distance: number): number[] | null {
 
 
 function sendCheckpoint(reason: 'pause' | 'build' | 'restored' | 'fare') {
-    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, funding: rushEnabled?undefined:funding, fareCents:rushEnabled?undefined:sandboxFare } } });
+    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, careerClock:careerClock??undefined, funding: rushEnabled||arlEnabled||careerClock?undefined:funding, fareCents:rushEnabled||arlEnabled||careerClock?undefined:sandboxFare } } });
 }
 
 // --- ON MESSAGE HANDLER ---
@@ -294,19 +300,26 @@ self.onmessage = (e) => {
             }
             sendCheckpoint('pause');
             break;
+        case 'SET_CAREER':
+            if(!careerClock&&!rushEnabled&&!arlEnabled&&simulationInterval===null&&simTime===0&&totalRidership===0){
+                simTime=CAREER_RULES.openingTime;careerClock=openCareerClock(simTime);budget=CAREER_RULES.openingDollars;
+            }
+            break;
         case 'RESTORE_PROGRESS':
             if (simulationInterval) break;
             if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
                 simTime = payload.simTime;
+                clearJourneyCache();
                 lastDayRollover = Math.floor(simTime / 86400) * 86400;
             }
             if (Number.isFinite(payload?.budget)) budget = payload.budget;
-            funding=normalizeFunding(payload?.funding);
+            if(careerClock)careerClock=restoreCareerClock(payload?.careerClock,simTime);
+            funding=normalizeFunding(careerClock?null:payload?.funding);
             sandboxFare=fareCents(payload?.fareCents);
             sendCheckpoint('restored');
             break;
         case 'SET_FARE':
-            if(!rushEnabled&&!arlEnabled){
+            if(!rushEnabled&&!arlEnabled&&!careerClock){
                 sandboxFare=fareCents(payload?.cents);
                 sendCheckpoint('fare');
             }
@@ -328,6 +341,7 @@ self.onmessage = (e) => {
             break;
         }
         case 'SET_ARL':
+            if(careerClock)break;
             arlEnabled=payload?.enabled===true;
             if(arlEnabled){
                 rushEnabled=false;
@@ -338,6 +352,7 @@ self.onmessage = (e) => {
             }
             break;
         case 'SET_RUSH':
+            if(careerClock)break;
             rushEnabled=payload.enabled===true;
             if(rushEnabled&&pace!==1){
                 pace=1;
@@ -365,7 +380,7 @@ self.onmessage = (e) => {
             break;
         }
         case 'BUILD_INFRASTRUCTURE':
-            budget -= payload.cost;
+            if(Number.isFinite(payload?.cost)&&payload.cost>=0)budget=careerClock?postCareerCash(budget,-Math.round(payload.cost*100)):budget-payload.cost;
             break;
         case 'GET_DEMAND_GRID':
             if(typeof self.fetch==='function'){
@@ -493,11 +508,11 @@ function arrangeFleet(line: SimLine) {
 
 function serviceSnapshot() {
     const counts:Record<string,{active:number;retiring:number;headway:number|null;platformWait:number|null;
-        missed:number;recent:Departure[];signalHeld:number;signalSeconds:number}>={};
+        missed:number;recent:Departure[];signalHeld:number;signalSeconds:number;runningLimited:number}>={};
     for(const line of Object.values(simLines)){
         const s=line.service;
         counts[line.id]={active:0,retiring:0,headway:s.spacingSamples?s.spacingSum/s.spacingSamples:null,
-            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id)};
+            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id),runningLimited:line.runningLimited??0};
     }
     for(const t of trains){
         const count=counts[t.lineId];
@@ -587,12 +602,13 @@ function simulationTick() {
             catchmentDemand:rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
             servicePayments,
-            fareCents:rushEnabled?undefined:sandboxFare,
+            fareCents:careerClock?CAREER_RULES.fareCents:rushEnabled?undefined:sandboxFare,
             fareComparison:rushEnabled?undefined:fareComparison,
             operatingSpend,
             stationOverhead,
             lineAccounts,
-            funding:rushEnabled?undefined:funding,
+            careerClock:careerClock??undefined,
+            funding:rushEnabled||arlEnabled||careerClock?undefined:funding,
             budget,
             cashflowPerHour,
             avgWaitTime: completedTrips > 0 ? totalPassengerWaitTime / completedTrips : 0,
@@ -616,6 +632,15 @@ function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number){
 }
 
 function updateTrains() {
+    const mainline:RunningTrain[]=[];
+    for(const line of Object.values(simLines))line.runningLimited=0;
+    for(const t of trains){
+        if(t.retired||!terminalDispatcher.protected(t.lineId))continue;
+        const l=simLines[t.lineId];
+        if(!l||(t.state==='dwelling'&&terminalIndex(t,l)!==-1))continue;
+        mainline.push({id:t.id,track:l.sharedWith??l.id,direction:t.direction,distance:t.distanceAlongLine});
+    }
+    const authority=runningAuthorities(mainline,CONSIST_METERS);
     const clearances=terminalDispatcher.dispatch(simTime,TICK_SECONDS,trains,id=>simLines[id]);
     let distanceTraveledThisTick = 0;
     trains.forEach(t => {
@@ -666,6 +691,12 @@ function updateTrains() {
             t.speed = Math.min(targetSpeed, t.speed + TRAIN_ACCELERATION * TICK_SECONDS);
         }
 
+        const limit=authority.get(t.id);
+        if(limit){
+            const freeSpeed=t.speed;
+            t.speed=protectedSpeed(freeSpeed,limit.available,TICK_SECONDS,TRAIN_ACCELERATION);
+            if(freeSpeed-t.speed>0.001)line.runningLimited=(line.runningLimited??0)+1;
+        }
         const distanceMoved = t.speed * TICK_SECONDS;
         const before=t.distanceAlongLine;
         t.distanceAlongLine += distanceMoved * t.direction;
@@ -685,7 +716,7 @@ function updateTrains() {
         }
         const billedMeters=rushEnabled?distanceMoved:Math.abs(t.distanceAlongLine-before);
         distanceTraveledThisTick+=billedMeters;
-        account(line.id).movement+=billedMeters/1000*OPEX_PER_TRAIN_KM;
+        if(!careerClock)account(line.id).movement+=billedMeters/1000*OPEX_PER_TRAIN_KM;
     });
     for(const line of Object.values(simLines)){
         if(line.stationDistances.length<2)continue;
@@ -732,7 +763,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             if(rushEnabled)rush.arrived++;
             if(arlEnabled)arlScore.arrived++;
             if(p.currentLegIndex>1) transfersDelivered++;
-            if(!rushEnabled&&!arlEnabled){
+            if(!rushEnabled&&!arlEnabled&&!careerClock){
                 const credit=fundArrival(funding,p.currentLegIndex>1);
                 funding=credit.funding;budget+=credit.award;
             }
@@ -755,7 +786,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 const to=stops.find(stop=>stop.id===leg.toStationId)?.distance??0;
                 return {lineId:leg.lineId,meters:Math.abs(to-from)};
             });
-            const fare=p.quotedFareCents!==undefined?p.quotedFareCents/100:
+            const fare=careerClock?careerFareCents(p.quotedFareCents??CAREER_RULES.fareCents)/100:p.quotedFareCents!==undefined?p.quotedFareCents/100:
                 legs.reduce((sum,leg)=>sum+leg.meters,0)/1000*FARE_PER_KM;
             const counted=new Set<number|string>();
             for(const {lineId,amount} of ticketShares(fare,legs)){
@@ -764,12 +795,12 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 if(!counted.has(lineId))service.paidTrips++;
                 counted.add(lineId);
             }
-            const support=rushEnabled||arlEnabled?0:SANDBOX_SERVICE_PAYMENT;
+            const support=careerClock||rushEnabled||arlEnabled?0:SANDBOX_SERVICE_PAYMENT;
             if(support)for(const {lineId,amount} of ticketShares(support,legs))account(lineId).support+=amount;
             totalRevenue+=fare+support;
             fareReceipts+=fare;
             servicePayments+=support;
-            budget+=fare+support;
+            budget=careerClock?postCareerCash(budget,Math.round(fare*100)):budget+fare+support;
 
         } else {
             // Transferring, add to new station queue
@@ -902,11 +933,12 @@ function spawnPassengers(hour:number){
             if(choice==='rail')fareComparison.rail[cents]++;
             if(cents===sandboxFare)mode=choice;
         }
+        if(careerClock)mode=sandboxMode(distance,access,trip?.route??null,salt,hour,CAREER_RULES.fareCents);
         sandboxModes[mode]++;
         if(local){catchmentAttempts++;if(mode==='rail')catchmentRail++;}
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
         const passenger:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
-            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn,quotedFareCents:sandboxFare};
+            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn+(trip.route.homeWait??0),quotedFareCents:careerClock?CAREER_RULES.fareCents:sandboxFare};
         allPassengers[passenger.id]=passenger;
         stationQueues[trip.origin].push(passenger);
     }
@@ -921,12 +953,35 @@ function nearbyServedStops(coords:number[]):AccessStop[]{
     return candidates.sort((a,b)=>a.meters-b.meters).slice(0,4);
 }
 
+// Snapshot immutable game-clock forecasts once per simulated minute, rather
+// than projecting thousands of ticks for every commuter. Topology, service and
+// restored-clock edits invalidate the snapshot immediately.
+function scheduledProfileJourney(a:number|string,b:number|string,ready:number,lastTick:number):Itinerary|null{
+    const fallback=findRoute(a,b,ready,lastTick);
+    if(rushEnabled||arlEnabled)return fallback;
+    if(!timedProfile||lastTick<timedProfile.base||lastTick-timedProfile.base>=60){
+        const eligible=Object.values(simLines).filter(l=>l.interval>0&&!terminalDispatcher.protected(l.id)&&l.stationDistances.length>=2);
+        const table=indexTimetable(forecastRuns(eligible,trains,lastTick,TICK_SECONDS,lastTick+3*3600));
+        timedProfile={base:lastTick,eligible:new Set(eligible.map(l=>l.id)),table,cache:new Map()};
+    }
+    const {table,cache,eligible}=timedProfile;
+    if(!eligible.size)return fallback;
+    const key=JSON.stringify([a,b,ready]);
+    if(!cache.has(key)){if(cache.size>=4096)cache.clear();cache.set(key,chooseTimetableJourney(a,b,ready,table));}
+    const timed=cache.get(key)??null;
+    // Don't invent an available train from nominal headways when all legs in
+    // the fallback are covered by the finite-fleet projection.
+    if(!fallback||fallback.legs.every(l=>eligible.has(l.lineId)))return timed;
+    if(!timed)return fallback;
+    const score=(r:Itinerary)=>r.rideTime+1.37*r.waitTime+1.39*r.transferTime+.4*(r.homeWait??0);
+    return score(timed)<=score(fallback)?timed:fallback;
+}
 function accessibleRail(from:number[],to:number[],lastTick=simTime,access?:AccessStop[],egress?:AccessStop[]){
     const withClock=!rushEnabled&&Object.values(simLines).some(line=>line.interval>0);
     return findAccessibleJourney(access??nearbyServedStops(from),egress??nearbyServedStops(to),(a,b,walkIn)=>{
         if(!withClock)return findRoute(a,b);
         const ready=lastTick+Math.max(1,Math.ceil((simTime+walkIn-lastTick)/TICK_SECONDS))*TICK_SECONDS;
-        const route=findRoute(a,b,ready,lastTick);
+        const route=scheduledProfileJourney(a,b,ready,lastTick);
         const alignment=ready-simTime-walkIn;
         if(!route||alignment<=0||!route.legs.length)return route;
         return {...route,totalTime:route.totalTime+alignment,waitTime:route.waitTime+alignment,
@@ -969,6 +1024,17 @@ function findRoute(originId:string|number,destId:string|number,ready?:number,las
 // --- ECONOMICS & INCIDENTS ---
 
 function updateEconomics() {
+    if(careerClock){
+        const counts=new Map<string,number>();
+        for(const train of trains){const id=String(train.lineId);counts.set(id,(counts.get(id)??0)+1);}
+        const units=Object.values(simLines).map(l=>({id:String(l.id),active:counts.get(String(l.id))??0,
+            physicalMeters:l.sharedWith===undefined?Math.round(l.length):0}));
+        const posted=settleCareer(careerClock,simTime,units,Object.keys(simStations).length);
+        careerClock=posted.clock;stationOverhead+=posted.stationCents/100;
+        for(const [id,v] of posted.trainCents)account(id).crew+=v/100;
+        for(const [id,v] of posted.trackCents)account(id).movement+=v/100;
+        const spend=posted.totalCents/100;totalOpex+=spend;operatingSpend+=spend;budget=postCareerCash(budget,-posted.totalCents);
+    }else{
     const stationTick=Object.keys(simStations).length*OPEX_PER_STATION_HOUR/3600*TICK_SECONDS;
     const crewTick=TRAIN_CREW_PER_HOUR/3600*TICK_SECONDS;
     stationOverhead+=stationTick;
@@ -977,6 +1043,7 @@ function updateEconomics() {
     totalOpex += opexThisTick;
     operatingSpend += opexThisTick;
     budget -= opexThisTick;
+    }
     totalTrainKm = 0; // Reset for next tick calculation
 
     if (Math.floor(simTime / 3600) > Math.floor((simTime - TICK_SECONDS) / 3600)) {
