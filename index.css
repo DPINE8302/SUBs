@@ -478,3 +478,11 @@ button,input,select { font-family: var(--font-text); }
 @media(max-width:700px){
  #map .maplibregl-ctrl-bottom-right { top:56px; right:10px; bottom:auto; }
 }
+
+#ui-container:has(#map-unavailable) { display:grid; place-items:center; padding:24px; }
+#ui-container:has(#map-unavailable)>:not(#map-unavailable){display:none}
+#map-unavailable{pointer-events:auto;position:relative;width:min(100%,390px);padding:clamp(24px,5vw,38px);border:1px solid #425966;border-radius:24px;background:#13242e;color:#f3f8fa;box-shadow:0 16px 55px #0a181e}
+#map-unavailable .map-error-kicker{color:#9fd5c9;letter-spacing:.12em;font-size:.72rem;font-weight:700}
+#map-unavailable h1{font-size:clamp(1.95rem,8vw,2.6rem);letter-spacing:-.055em;line-height:1.02;margin:12px 0}
+#map-unavailable p:not(.map-error-kicker){color:#c3d3dc;line-height:1.55}
+#map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}

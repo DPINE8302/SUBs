@@ -1261,6 +1261,21 @@ async function reloadMap(errorMessage?: string) {
     }
 }
 
+function showMapUnavailable() {
+    if (document.getElementById('map-unavailable')) return;
+    uiContainer.dataset.mapReady = 'false';
+    const notice = document.createElement('section');
+    notice.id = 'map-unavailable';
+    notice.setAttribute('aria-labelledby', 'map-unavailable-title');
+    notice.innerHTML = '<p class="map-error-kicker">SUBWAY BUILDER</p><h1 id="map-unavailable-title">The map couldn’t start.</h1><p>This simulator needs WebGL. Try a recent browser with hardware acceleration enabled, then reload.</p><button type="button">Reload map</button>';
+    notice.querySelector('button').onclick = () => location.reload();
+    uiContainer.appendChild(notice);
+    for (const surface of Array.from(uiContainer.children)) {
+        if (surface !== notice) (surface as HTMLElement).inert = true;
+    }
+    notice.querySelector('button').focus();
+}
+
 async function initMap() {
     const styleUrl = localStorage.getItem('mapStyleUrl');
     const accessToken = localStorage.getItem('mapAccessToken');
@@ -1289,7 +1304,8 @@ async function initMap() {
     };
     
     uiContainer.dataset.mapReady = 'false';
-    map = new maplibregl.Map(mapOptions);
+    try { map = new maplibregl.Map(mapOptions); }
+    catch { showMapUnavailable(); return; }
 
     map.on('load', () => {
         setupMapLayers();
