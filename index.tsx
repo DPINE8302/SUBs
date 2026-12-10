@@ -1,3 +1,4 @@
+import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
@@ -842,12 +843,14 @@ function onMapClick(e: any) {
 
         if (demandToggle.checked) {
             const demandFeatures = map.queryRenderedFeatures(e.point, { layers: ['demand-bubbles'] });
-            if (demandFeatures.length > 0) {
+            const sampleCoords=demandFeatures[0]?.geometry?.coordinates;
+            // Let the tap's synthesized click finish before placing close buttons under it.
+            requestAnimationFrame(()=>{
                 setLeftPanelMode('demand-details');
-                selectedDemandPointCoords = demandFeatures[0].geometry.coordinates;
-                simulationWorker.postMessage({ type: 'GET_DEMAND_DETAILS', payload: { coords: selectedDemandPointCoords } });
-                return;
-            }
+                selectedDemandPointCoords=clickedPoint;
+                simulationWorker.postMessage({type:'GET_DEMAND_DETAILS',payload:{coords:clickedPoint,sampleCoords}});
+            });
+            return;
         }
         if(panelOpen)showPanel(false);
     }
@@ -1431,6 +1434,7 @@ function renderRouteDetailsPanel() {
 function renderDemandDetailsPanel(details: any) {
     const container = demandDetailsPanel;
     const { nearbyStations, hourlyDistribution } = details;
+    const district=details.district as DistrictPopulation|null;
     const total = hourlyDistribution.reduce((sum: number, val: number) => sum + val, 0);
     const peakIndex = hourlyDistribution.indexOf(Math.max(...hourlyDistribution));
     const peak = String(Math.max(0, peakIndex) * 2).padStart(2, '0');
@@ -1456,11 +1460,15 @@ function renderDemandDetailsPanel(details: any) {
     };
 
     container.innerHTML = `
-        <h3>Demand Point Details</h3>
-        <p class="mode-hint">Synthetic district demand. Peaks show potential trips, not counted boardings.</p>
-        <div class="list-item"><span>Potential trip starts per day</span><strong>${formatNumber(total)}</strong></div>
+        <h3>${district?escapeHtml(district.name):'Demand point'}</h3>
+        ${district?`<div class="ledger-inline district-population"><span>${POPULATION_YEAR} registered Thai residents</span>
+            <strong data-resident-count>${formatNumber(district.registeredThai)}</strong></div>
+            <p class="mode-hint">Official district count. <a href="${BMA_POPULATION_SOURCE}" target="_blank" rel="noopener noreferrer">BMA statistics, table 3-1</a></p>`
+            :'<p class="mode-hint">No BMA district population for this point.</p>'}
+        <p class="mode-hint">${total?'Trips below are modeled, not measured.':'Tap a demand circle for estimated local trips.'}</p>
+        ${total?`<div class="list-item"><span>Modeled trips per day at this point</span><strong>${formatNumber(total)}</strong></div>
         <div class="list-item"><span>Busiest two-hour window starts</span><strong>${peak}:00</strong></div>
-        ${createChartHtml(hourlyDistribution, 'Departure demand')}
+        ${createChartHtml(hourlyDistribution, 'Modeled departures')}`:''}
         <h4>Nearby Stations</h4>
         <div class="list-container">${nearbyStationsHtml}</div>
     `;
@@ -1541,7 +1549,16 @@ function renderUI() {
     const closePanel=document.createElement('button');
     closePanel.type='button';closePanel.className='map-dismiss';
     closePanel.textContent='×';closePanel.setAttribute('aria-label','Close inspector');
-    closePanel.onclick=()=>showPanel(false);leftPanelContainer.appendChild(closePanel);
+    // A map pointerup can open the panel under that same touch's synthetic click.
+    // Dismiss only when the gesture started on Close (or from the keyboard).
+    let closePressed=false;
+    closePanel.onpointerdown=()=>{closePressed=true;};
+    closePanel.onpointercancel=()=>{closePressed=false;};
+    closePanel.onclick=event=>{
+        if(event.detail===0||closePressed)showPanel(false);
+        closePressed=false;
+    };
+    leftPanelContainer.appendChild(closePanel);
     uiContainer.appendChild(leftPanelContainer);
     
     // Construction Panel
@@ -1771,11 +1788,15 @@ function renderUI() {
     function createToggle(label: string, checked: boolean, handler: () => void): HTMLInputElement {
         const container = document.createElement('div');
         container.className = 'layer-toggle';
-        container.innerHTML = `<span>${label}</span>`;
+        const text=document.createElement('label');
+        text.textContent=label;
+        container.appendChild(text);
         const switchLabel = document.createElement('label');
         switchLabel.className = 'switch';
         const input = document.createElement('input');
         input.type = 'checkbox';
+        input.id='layer-'+label.toLowerCase().replace(/[^a-z]+/g,'-');
+        text.htmlFor=input.id;
         input.checked = checked;
         input.onchange = handler;
         switchLabel.appendChild(input);

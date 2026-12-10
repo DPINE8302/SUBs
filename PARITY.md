@@ -34,3 +34,5 @@ Sandbox can pause or run at 1×, 2× or 4×. These rates are nominally about 2, 
 The local atlas also recognizes when the host/browser already inflated the gzip file, so browser-based preview no longer silently degrades to an abstract background on those servers.
 
 Full progress reset is per browser: Build & saves → Reset all game progress. It clears Sandbox, Rush Hour and older Bangkok Transit saves without retaining a backup. Only brand-new checkpoints remain, to prevent autosave in older tabs from resurrecting erased progress. The reset link only opens the confirmation.
+
+Sandbox demand now uses official 2025 BMA registered-Thai district population density for the central demand grid. District information is available through Layers → Demand. See [Bangkok data sources](BANGKOK-DATA.md) for the all-50-district join, provenance and demand model limits.

@@ -1,3 +1,4 @@
+import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
@@ -265,7 +266,7 @@ self.onmessage = (e) => {
             handlePlanJourney(payload.origin, payload.destination, payload.request);
             break;
         case 'GET_DEMAND_DETAILS':
-            handleGetDemandDetails(payload.coords);
+            handleGetDemandDetails(payload.coords,payload.sampleCoords);
             break;
     }
 };
@@ -358,29 +359,10 @@ function publishServiceState() {
 function createDemandGrid() {
     // FIX: Explicitly type `grid` as `FeatureCollection<Point>` to prevent TypeScript from widening the `type` property to `string`.
     const grid: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
-    const bbox = [100.4, 13.7, 100.6, 13.8];
-    const cells = 20;
-    const cellWidth = (bbox[2] - bbox[0]) / cells;
-    const cellHeight = (bbox[3] - bbox[1]) / cells;
-
-    for (let i = 0; i < cells; i++) {
-        for (let j = 0; j < cells; j++) {
-            const lng = bbox[0] + i * cellWidth;
-            const lat = bbox[1] + j * cellHeight;
-            // Stable scenario weights: the same Bangkok neighborhood stays busy after reload.
-            const hash = (Math.imul(i + 17, 0x85ebca6b) ^ Math.imul(j + 31, 0xc2b2ae35)) >>> 0;
-            const sample = ((Math.imul(hash ^ (hash >>> 15), 0x2c1b3c6d) ^ (hash >>> 13)) >>> 0) / 4294967296;
-            const demand = Math.round(sample * sample * 200);
-            if (demand > 10) {
-                grid.features.push({
-                    type: 'Feature',
-                    geometry: { type: 'Point', coordinates: [lng, lat] },
-                    properties: { demand }
-                });
-                TOTAL_DEMAND += demand;
-                demandCumulative.push(TOTAL_DEMAND);
-            }
-        }
+    for(const {coords,weight} of sandboxPopulationGrid()){
+        grid.features.push({type:'Feature',geometry:{type:'Point',coordinates:coords},properties:{demand:weight}});
+        TOTAL_DEMAND+=weight;
+        demandCumulative.push(TOTAL_DEMAND);
     }
     DEMAND_GRID = grid;
 }
@@ -839,7 +821,7 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
     });
 }
 
-function handleGetDemandDetails(coords: number[]) {
+function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
     const stationIds = Object.keys(simStations);
     const nearbyStations = stationIds
         .map(id => ({ station: simStations[id], distance: turfDistance(coords, simStations[id].coords) }))
@@ -849,14 +831,14 @@ function handleGetDemandDetails(coords: number[]) {
         .map(s => ({ id: s.station.id, name: s.station.name, distance: s.distance }));
     
     const point = DEMAND_GRID?.features.find(f =>
-        turfDistance(f.geometry.coordinates, coords) < 25);
+        turfDistance(f.geometry.coordinates, sampleCoords??coords) < 25);
     const weight = Number(point?.properties.demand ?? 0);
     // Share of attempted trip starts from the same hourly model used by spawnPassengers.
     const hourlyDistribution = Array.from({ length: 12 }, (_, i) =>
         Math.round(weight * (50 / 24) * (HOURLY_MULTIPLIERS[2 * i] + HOURLY_MULTIPLIERS[2 * i + 1]))
     );
 
-    self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution } });
+    self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution, district:districtAt(coords) } });
 }
 
 
