@@ -1,10 +1,11 @@
 
 
 import maplibregl from 'maplibre-gl';
+import { SchematicMap } from './schematic-map';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
-import { serviceObjective } from './first-service';
+import { serviceObjective, connectedTrackCount } from './first-service';
 import { estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
@@ -12,7 +13,9 @@ const PRACTICE_SITES = [
     { name: 'West practice stop', label: 'A', center: [100.5304, 13.7443] as [number,number] },
     { name: 'East practice stop', label: 'B', center: [100.5409, 13.7502] as [number,number] },
 ];
-let practiceMarkers: maplibregl.Marker[] = [];
+let practiceMarkers: Array<{remove:()=>void}> = [];
+let demoButton: HTMLButtonElement;
+let mapModeButton: HTMLButtonElement;
 let missionMarkup: HTMLDivElement;
 let practiceButton: HTMLButtonElement;
 let completedSessionTrips = 0;
@@ -235,7 +238,7 @@ function togglePracticeSites() {
                 lngLat: {lng:site.center[0],lat:site.center[1]}
             });
         });
-        return new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(map);
+        return map instanceof SchematicMap ? map.addMarker(pin,site.center) : new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(map);
     });
     practiceButton.textContent = 'Hide practice stops';
     practiceButton.setAttribute('aria-pressed','true');
@@ -247,8 +250,37 @@ function togglePracticeSites() {
     });
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
 }
+function startDemo() {
+    if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
+    const sites = [
+        {name:'Wang Burapha',center:[100.5018,13.7445]},
+        {name:'Sam Yan',center:[100.5292,13.7324]},
+        {name:'Lumphini',center:[100.5445,13.7258]},
+    ];
+    const coordinates = sites.map(site=>site.center);
+    const cost=3*STATION_BUILD_COST + coordinates.slice(1).reduce((sum,p,i)=>sum+turfDistance(coordinates[i],p)*5000,0);
+    if (cost>simulationProgress.budget) { showErrorBanner('This budget cannot fund the starter line. Use a smaller design.'); return; }
+    setPlaying(false);
+    payForConstruction(cost);
+    loadScenario(normalizeLayout({
+        stations:sites.map((site,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates:site.center},
+            properties:{id:i+1,name:site.name,cost:STATION_BUILD_COST}})),
+        lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates},
+            properties:{id:1,color:'#54c9a0',cost:cost-3*STATION_BUILD_COST,fleet:4}}]
+    }));
+    removePracticeSites();
+    const bounds = new maplibregl.LngLatBounds(coordinates[0] as [number,number],coordinates[2] as [number,number]);
+    const phone=matchMedia('(max-width:700px)').matches;
+    map.fitBounds(bounds,{padding:phone?{top:126,bottom:400,left:42,right:42}:{top:105,bottom:145,left:345,right:110},
+        maxZoom:13.25,duration:0});
+    setMode('none');
+    setPlaying(true);
+    renderFirstService();
+}
+
 function renderFirstService() {
     if (!missionMarkup) return;
+    if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     const signature = JSON.stringify(goal);
     if (signature === missionSignature) return;
@@ -429,6 +461,11 @@ function handleLayerToggle() {
 }
 
 function setPlaying(play: boolean) {
+    if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
+        setLeftPanelMode('construction');
+        if (modeHint) modeHint.textContent = 'Connect two stations first, or tap Play demo route to try a working line.';
+        return;
+    }
     isPlaying = play;
     renderFirstService();
     if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
@@ -808,11 +845,11 @@ function updateApiBanner() {
     const existingBanner = document.getElementById('api-banner');
     if (existingBanner) existingBanner.remove();
 
-    if (!localStorage.getItem('mapStyleUrl')) {
+    if (!readMapSetting('mapStyleUrl')) {
         const banner = document.createElement('div');
         banner.id = 'api-banner';
         banner.className = 'api-banner';
-        banner.innerHTML = `${preferredBasemapLoaded ? 'Bangkok map from OpenFreeMap.' : 'Basic map. Streets may be unavailable.'} <a href="#" id="banner-link">Optional custom style</a>.`;
+        banner.innerHTML = `${map instanceof SchematicMap ? 'Schematic map · no live tiles required.' : preferredBasemapLoaded ? 'Bangkok map from OpenFreeMap.' : 'Loading street map…'} <a href="#" id="banner-link">Optional custom style</a>.`;
         rightPanel.appendChild(banner);
         document.getElementById('banner-link').onclick = (e) => {
             e.preventDefault();
@@ -1057,7 +1094,9 @@ function renderJourneyPlannerPanel() {
 function renderUI() {
     const masthead = document.createElement('header');
     masthead.className = 'subway-masthead';
-    masthead.innerHTML = '<div class="subway-title">Bangkok Transit <small>NETWORK SIMULATOR</small></div><button id="layers-trigger" type="button" aria-expanded="false" aria-controls="network-layers">Layers</button>';
+    masthead.innerHTML = '<div class="subway-title">Bangkok Transit <small>NETWORK SIMULATOR</small></div><div class="map-buttons"><button id="map-mode" type="button">Simple map</button><button id="layers-trigger" type="button" aria-expanded="false" aria-controls="network-layers">Layers</button></div>';
+    mapModeButton = masthead.querySelector('#map-mode')!;
+    mapModeButton.onclick = () => map instanceof SchematicMap ? void reloadMap() : startSchematic();
     uiContainer.appendChild(masthead);
     // Left Panel Container
     leftPanelContainer = document.createElement('div');
@@ -1077,6 +1116,13 @@ function renderUI() {
     practiceButton = missionMarkup.querySelector('button');
     practiceButton.addEventListener('click', togglePracticeSites);
     constructionPanel.appendChild(missionMarkup);
+    demoButton = document.createElement('button');
+    demoButton.className = 'demo-button';
+    demoButton.type = 'button';
+    demoButton.textContent = 'Play demo route';
+    demoButton.disabled = true;
+    demoButton.onclick = startDemo;
+    constructionPanel.appendChild(demoButton);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -1471,6 +1517,38 @@ function setupMapLayers() {
     });
 }
 
+function readMapSetting(key:string) {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+let mapGeneration = 0;
+function initializeLayers() {
+    if (!map || map.getSource('lines')) return;
+    setupMapLayers();
+    handleLayerToggle();
+    updateDrawingUIState();
+    practiceButton.disabled = false;
+    demoButton.disabled = false;
+    uiContainer.dataset.mapReady = 'true';
+}
+function startSchematic() {
+    ++mapGeneration;
+    if (map instanceof SchematicMap) return;
+    removePracticeSites();
+    if (map) { const previous=map; map=undefined; previous.remove(); }
+    preferredBasemapLoaded=false;
+    try {
+        map=new SchematicMap(document.querySelector<HTMLElement>('#map')!);
+        document.getElementById('map-unavailable')?.remove();
+        for (const surface of Array.from(uiContainer.children)) (surface as HTMLElement).inert=false;
+        map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);
+        uiContainer.dataset.mapMode='simple';
+        mapModeButton.textContent='Street map';
+        mapModeButton.disabled=false;
+        initializeLayers();
+        updateApiBanner();
+    } catch { showMapUnavailable(); }
+}
+
 async function reloadMap(errorMessage?: string) {
     removePracticeSites();
     if (map) {
@@ -1515,75 +1593,56 @@ async function loadPublicBasemap(fallback: unknown) {
 }
 
 async function initMap() {
-    const styleUrl = localStorage.getItem('mapStyleUrl');
-    const accessToken = localStorage.getItem('mapAccessToken');
-
-    const fallbackStyle = {
-      "version": 8, "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf", "sources": { "osm": { "type": "raster", "tiles": [ "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ], "tileSize": 256, "attribution": "&copy; OpenStreetMap" } },
-      "layers": [ { "id": "background", "type": "background", "paint": { "background-color": "#1C3B45" } }, { "id": "osm", "type": "raster", "source": "osm", "paint": { "raster-opacity": 0.3 } } ]
-    };
-    
-    let mapStyle: any = styleUrl || await loadPublicBasemap(fallbackStyle);
-    updateApiBanner();
-    let transformRequestFunc: any = undefined;
-
-    if (styleUrl && accessToken) {
-        transformRequestFunc = (url: string, resourceType: string) => {
-            if (resourceType === 'Style' || resourceType === 'Source' || resourceType === 'Sprite' || resourceType === 'Glyphs' || resourceType === 'Tile') {
-                const separator = url.includes('?') ? '&' : '?';
-                return { url: `${url}${separator}access_token=${accessToken}` };
-            }
-             return { url };
-        };
+    const generation=++mapGeneration;
+    uiContainer.dataset.mapReady='false';
+    practiceButton.disabled=true;demoButton.disabled=true;
+    if (new URLSearchParams(location.search).get('map')==='simple' && generation===1) { startSchematic(); return; }
+    const styleUrl=readMapSetting('mapStyleUrl');
+    const accessToken=readMapSetting('mapAccessToken');
+    let mapStyle:any=styleUrl || await loadPublicBasemap(null);
+    if(generation!==mapGeneration) return;
+    if(!mapStyle) { startSchematic(); return; }
+    let transformRequest:any;
+    if(styleUrl&&accessToken) {
+        try {
+            const origin=new URL(styleUrl,location.href).origin;
+            transformRequest=(url:string)=>{
+                const target=new URL(url,location.href);
+                if(target.origin!==origin||!['http:','https:'].includes(target.protocol)) return {url};
+                target.searchParams.set('access_token',accessToken);
+                return {url:target.href};
+            };
+        } catch {}
     }
-
-    const mapOptions: any = {
-        container: 'map', style: mapStyle, center: [100.5018, 13.7563], zoom: 11,
-        pitch: styleUrl ? 45 : 0, antialias: true, transformRequest: transformRequestFunc,
-    };
-    
-    uiContainer.dataset.mapReady = 'false';
-    try { map = new maplibregl.Map(mapOptions); }
-    catch { showMapUnavailable(); return; }
-
-    const initializeLayers = () => {
-        if (map.getSource('lines')) return;
-        setupMapLayers();
-        handleLayerToggle();
-        updateDrawingUIState();
-        practiceButton.disabled = false;
-        uiContainer.dataset.mapReady = 'true';
-    };
-    // Game overlays do not depend on the basemap's tile downloads.
-    map.on('style.load', initializeLayers);
-    map.on('load', initializeLayers);
-    
-    let labelsDisabled = false;
-    map.on('error', async (e: any) => {
-      if (!styleUrl && preferredBasemapLoaded && !labelsDisabled && /\/fonts\//i.test(e.error?.message ?? '')) {
-          labelsDisabled = true;
-          // A missing font can prevent the vector worker from drawing the entire tile.
-          // Keep the real road and water layers rather than falling back to an empty map.
-          const { glyphs, sprite, ...base } = mapStyle;
-          const layers = base.layers.filter(layer => layer.type !== 'symbol');
-          uiContainer.dataset.mapReady = 'false';
-          map.setStyle({ ...base, layers }, { diff: false });
-          return;
-      }
-      if (localStorage.getItem('mapStyleUrl') && e.error && e.error.message.toLowerCase().includes('failed')) {
-          localStorage.removeItem('mapStyleUrl');
-          localStorage.removeItem('mapAccessToken');
-          await reloadMap('Failed to load custom style. Reverting to fallback map. Please check your URL and token.');
-      } else if (e.error?.message) {
-          if (!document.getElementById('map-tiles-notice') && ['osm','openmaptiles'].includes(e.sourceId)) {
-              showBanner('Map tiles could not be loaded. Track building and planning still work.', 'map-tiles-notice', 'api-banner', 0);
-          }
-          console.warn('A map resource could not be loaded.');
-      }
+    try { map=new maplibregl.Map({container:'map',style:mapStyle,center:[100.5018,13.7563],zoom:11,
+        pitch:styleUrl?45:0,antialias:false,transformRequest}); }
+    catch { startSchematic(); return; }
+    const instance=map;
+    uiContainer.dataset.mapMode='street';mapModeButton.textContent='Simple map';mapModeButton.disabled=false;
+    updateApiBanner();
+    const current=()=>map===instance&&generation===mapGeneration;
+    const ready=()=>{if(current())initializeLayers();};
+    instance.on('style.load',ready);instance.on('load',ready);
+    instance.on('click',onMapClick);instance.on('mousemove',onMapMouseMove);
+    instance.on('webglcontextlost',()=>{if(current())startSchematic();});
+    let labelsDisabled=false, tileErrors=0, sourceLoaded=false;
+    instance.on('sourcedata',(e:any)=>{
+        if(current()&&e.sourceId==='openmaptiles'&&e.tile?.state==='loaded')sourceLoaded=true;
     });
-
-    map.on('click', onMapClick);
-    map.on('mousemove', onMapMouseMove);
+    instance.on('error',(e:any)=>{
+        if(!current())return;
+        const message=String(e.error?.message??'');
+        if(!styleUrl&&!labelsDisabled&&/fonts|glyph/i.test(message)){
+            labelsDisabled=true;
+            const {glyphs,sprite,...base}=mapStyle;
+            mapStyle={...base,layers:base.layers.filter((l:any)=>l.type!=='symbol')};
+            instance.setStyle(mapStyle,{diff:false});return;
+        }
+        if(e.sourceId==='openmaptiles' && ++tileErrors>=2) startSchematic();
+    });
+    setTimeout(()=>{
+        if(current()&&(uiContainer.dataset.mapReady!=='true'||(!styleUrl&&!sourceLoaded&&tileErrors>0))) startSchematic();
+    },7500);
 }
 
 function initSimulationWorker() {
@@ -1611,6 +1670,7 @@ function initSimulationWorker() {
                 storeLayout();
             }
 
+            trains.features = trainData.features;
             updateDataSource('trains', trainData);
             trainsCountDisplay.textContent = String(trainData.features.length);
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;

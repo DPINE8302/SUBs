@@ -12,3 +12,5 @@ The consolidated game uses the MapLibre-based edition as its engine, brings over
 Node 22: `npm ci`, `npm run dev` to play locally, `npm test` for unit tests, and `npm run build` to create the static build.
 
 **Service control:** Choose Analyze, then select a line. Change its assigned fleet from one to eight trains while the simulation is running or paused. Crew cost is charged per dispatched train per game hour, in addition to station and distance costs. Trains marked for withdrawal finish carrying passengers and leave at a terminal. Spacing is a simplified estimate, not a live timetable.
+
+**If the street map is unavailable:** the game switches to a local schematic map with the same tracks, stops, simulation and save. Select **Simple map** at any time, or use `?map=simple` on the play URL to open it directly. **Play demo route** starts an actual three-station line on an empty network; it never replaces an existing network.

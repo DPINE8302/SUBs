@@ -538,3 +538,14 @@ button,input,select { font-family: var(--font-text); }
 .fleet-metrics { display:grid; grid-template-columns:1fr 1fr; gap:8px; border-top:1px solid #325757; margin:9px 0 0; padding:8px 0 0; font-size:.74rem; }
 .fleet-metrics dt { color:#b8d0cc; }
 .fleet-metrics dd { margin:3px 0 0; font-weight:750; color:#e9fff8; font-variant-numeric:tabular-nums; }
+
+.map-buttons { display:flex; align-items:center; gap:6px; }
+#map-mode { pointer-events:auto; border:1px solid #4b6570; border-radius:10px; padding:6px 10px; min-height:44px; color:#e8f6f3; background:#102129; font-size:.76rem; font-weight:700; white-space:nowrap; }
+.demo-button { border:1px solid #73bfa8; background:#174d43; border-radius:10px; color:#e9fff7; min-height:44px; font-weight:720; }
+.demo-button[hidden] { display:none; }
+.schematic-canvas { position:absolute; inset:0; height:100%; width:100%; touch-action:none; }
+.schematic-marker { position:absolute; transform:translate(-50%,-50%); touch-action:manipulation; }
+.schematic-zoom { position:absolute; top:66px; left:10px; display:grid; gap:3px; z-index:2; }
+.schematic-zoom button { background:#132b34; color:#e4f6ef; border:1px solid #53727b; border-radius:9px; font-size:1.15rem; width:44px; height:44px; }
+@media(min-width:701px){.schematic-zoom { left:auto;right:350px;}}
+.schematic-zoom button:focus-visible,#map-mode:focus-visible { outline:2px solid #89f0d1; outline-offset:2px; }
