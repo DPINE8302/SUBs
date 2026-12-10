@@ -6,19 +6,23 @@ type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; prop
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
 type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>;
+type CorridorContext=Record<'arterials'|'canals',number[][][]>;
+const ARL_CONTEXT_URL=new URL('./assets/bangkok-arl-context.json.gz',import.meta.url);
+let corridorLoad:Promise<CorridorContext|null>|undefined;
 const ATLAS_URL=new URL('./assets/bangkok-atlas.json.gz',import.meta.url);
 let atlasLoad:Promise<Atlas|null>|undefined;
-function localAtlas(){
-    return atlasLoad??=fetch(ATLAS_URL).then(async r=>{
+function loadGzipJson<T>(url:URL):Promise<T|null>{
+    return fetch(url).then(async r=>{
         if(!r.ok)return null;
         const bytes=new Uint8Array(await r.arrayBuffer());
         // Some servers set Content-Encoding and Fetch has already inflated the response.
-        if(bytes[0]!==0x1f||bytes[1]!==0x8b)return JSON.parse(new TextDecoder().decode(bytes)) as Atlas;
+        if(bytes[0]!==0x1f||bytes[1]!==0x8b)return JSON.parse(new TextDecoder().decode(bytes)) as T;
         if(typeof DecompressionStream==='undefined')return null;
         const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-        return await new Response(stream).json() as Atlas;
+        return await new Response(stream).json() as T;
     }).catch(()=>null);
 }
+function localAtlas(){return atlasLoad??=loadGzipJson<Atlas>(ATLAS_URL);}
 const HOME:Geo=[100.5018,13.7563];
 const RIVER:Geo[]=[[100.482,13.858],[100.488,13.829],[100.500,13.809],[100.516,13.796],[100.510,13.782],[100.493,13.771],[100.489,13.754],[100.499,13.741],[100.515,13.729],[100.520,13.709],[100.511,13.687],[100.528,13.669],[100.550,13.677],[100.574,13.690],[100.586,13.677]];
 const LABELS:[string,Geo][]=[['NONTHABURI',[100.520,13.832]],['BANGKOK NOI',[100.460,13.775]],['OLD TOWN',[100.507,13.766]],['SIAM',[100.536,13.752]],['THON BURI',[100.460,13.722]],['SATHON',[100.538,13.714]],['CHATUCHAK',[100.553,13.810]]];
@@ -36,6 +40,7 @@ export class SchematicMap {
     private labelLayer:HTMLDivElement;
     private credit:HTMLAnchorElement;
     private atlas:Atlas|null=null;
+    private corridor:CorridorContext|null=null;
     private atlasLayer=document.createElement('canvas');
     private atlasKey='';
     private buildingLayer=document.createElement('canvas');
@@ -77,6 +82,14 @@ export class SchematicMap {
             this.atlas=atlas;this.credit.hidden=false;
             host.dataset.atlasReady='true';this.draw();
         });
+
+        if(new URLSearchParams(location.search).get('challenge')==='arl2018'){
+            corridorLoad??=loadGzipJson<CorridorContext>(ARL_CONTEXT_URL);
+            void corridorLoad.then(context=>{
+                if(this.removed||!context)return;
+                this.corridor=context;this.atlasKey='';host.dataset.corridorReady='true';this.draw();
+            });
+        }
 
         this.zoom=document.createElement('div');
         this.zoom.className='schematic-zoom';
@@ -190,9 +203,9 @@ export class SchematicMap {
             const ctx=this.atlasLayer.getContext('2d');
             if(!ctx)return;
             ctx.setTransform(dpr,0,0,dpr,0,0);ctx.lineJoin='round';ctx.lineCap='round';
-            const apply=(kind:keyof Atlas,paint:string,width=0)=>{
+            const apply=(paths:number[][][],paint:string,width=0)=>{
                 ctx.beginPath();
-                for(const path of this.atlas![kind]){
+                for(const path of paths){
                     path.forEach(([dx,dy],i)=>{
                         const p=this.project([100.45+dx/1e5,13.7+dy/1e5]);
                         if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);
@@ -202,10 +215,15 @@ export class SchematicMap {
                 if(width){ctx.strokeStyle=paint;ctx.lineWidth=width;ctx.stroke();}
                 else{ctx.fillStyle=paint;ctx.fill();}
             };
-            apply('park','#dbe5c5');
-            if(this.scale>3300)apply('minor','#e4d9c3',.76);
-            apply('road','#dfd1b8',1.85);apply('road','#fff9ea',.91);
-            apply('water','#a0c6d1');
+            apply(this.atlas.park,'#dbe5c5');
+            if(this.corridor){
+                apply(this.corridor.canals,'#b0cfd4',1.05);
+                apply(this.corridor.arterials,'#dfd1b8',1.85);
+                apply(this.corridor.arterials,'#fff9ea',.91);
+            }
+            if(this.scale>3300)apply(this.atlas.minor,'#e4d9c3',.76);
+            apply(this.atlas.road,'#dfd1b8',1.85);apply(this.atlas.road,'#fff9ea',.91);
+            apply(this.atlas.water,'#a0c6d1');
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
     }
@@ -321,7 +339,7 @@ export class SchematicMap {
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){
-        this.removed=true;this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;
+        this.removed=true;this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
         this.canvas.remove();this.zoom.remove();this.labelLayer.remove();this.credit.remove();for(const el of this.markers.keys())el.remove();
     }
 }

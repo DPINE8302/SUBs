@@ -48,3 +48,9 @@ Sandbox now samples density-weighted local catchment trips near the player's own
 Sandbox operating cashflow now shows a separate modeled public-service contract: game $2.40 per completed trip, regardless of fare policy. This is paid only after arrival and apportioned once by ridden distance among line accounts. Fare receipts remain distinct; Rush Hour is unaffected. A seeded custom corridor fixture shows that switching fare can make operating income exceed measured costs, and disconnected rails cannot earn service payments.
 
 Central Sandbox now draws origins and destinations from actual tagged OSM properties, not random grid cells, with mapped pedestrian access used when scoring local rail choices. Buildings and named roads are a bounded reference; service outside coverage is not backed by the new model. Exact operator trip records and citywide road traffic are not in this release.
+
+### Functional parity workstreams
+- Routing: use the same timetable-aware planner for player queries and simulated riders; prove the first available departure, transfer wait and no-service cases. Full range-RAPTOR parity is not claimed.
+- Economics: show fares, service support, operations and capital separately. Validate runs against the same simulated time window before changing the financial scale.
+- Geography: distinguish mapped geometry, observed counts and generated travel behavior. Use footprint and water coverage in construction decisions; do not infer absence from missing mapping.
+- Operations and desktop: reserve track space before releasing competing trains and measure what the operator actually sees in a running scenario, not just project file counts.

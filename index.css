@@ -841,3 +841,20 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 
 .blue-corridor-card .blue-corridor-error { font-weight:650 }
 .blue-corridor-error:empty { margin:0 }
+
+.historic-arl-card{display:grid;gap:9px;padding:12px;border:1px solid #afbfac;border-radius:12px;background:#edf0e5;color:#183833}
+#map-inspector .historic-arl-card h3,.historic-arl-card p{margin:0;line-height:1.4}
+.historic-arl-card .arl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.arl-grid div{display:grid;gap:3px;padding:6px 7px;background:#faf6e9;border:1px solid #c7cebe;border-radius:7px}
+.arl-grid strong{font-variant-numeric:tabular-nums}
+.arl-links{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#006250}
+#ui-container[data-experience="arl"] [data-map-tool],#ui-container[data-experience="arl"] .map-actions,
+#ui-container[data-experience="arl"] #construction-panel>.tool-grid,
+#ui-container[data-experience="arl"] #construction-panel>.blue-corridor-card,
+#ui-container[data-experience="arl"] #construction-panel>.demo-button,
+#ui-container[data-experience="arl"] #construction-panel>#construction-options,
+#ui-container[data-experience="arl"] #construction-panel>.scenario-management{display:none}
+@media(min-width:701px){
+ body:has(#ui-container[data-experience="arl"][data-inspector="construction"][data-panel="open"]) .schematic-zoom{left:auto;right:14px;}
+}
+#ui-container[data-experience="arl"] .arl-links a{color:inherit;text-underline-offset:.15em}

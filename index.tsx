@@ -1,3 +1,5 @@
+import {ARL_START,emptyArlScore,type ArlScore} from './arl-cohort';
+import {arlCorridorLayout,ARL_BASE_BUDGET} from './arl-corridor';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, type LineAccount } from './line-accounts';
 import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
 import type { WalkJourney } from './walk-routing';
@@ -97,6 +99,9 @@ let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string} | null = null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
+const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
+let arlState:ArlScore=emptyArlScore();
+let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
 let rushCompared=false;
@@ -342,7 +347,7 @@ function startDemo(express=false) {
 }
 
 function canStartBlueCorridor() {
-    return !RUSH_MODE && !lines.features.length && !stations.features.length && mode==='none';
+    return !RUSH_MODE && !ARL_MODE && !lines.features.length && !stations.features.length && mode==='none';
 }
 
 function startBlueCorridor() {
@@ -567,6 +572,7 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
 
 function setMode(newMode: Mode) {
     if (!map) return;
+    if(ARL_MODE&&['place-station','draw-track','delete'].includes(newMode))return;
     
     if (hoveredStationId) {
         map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: false });
@@ -711,17 +717,19 @@ function addPlaybackControls(hud:HTMLElement){
 }
 
 function setPlaying(play: boolean) {
-    if (play && RUSH_MODE && rushState.done) return;
+    if (play && ((RUSH_MODE&&rushState.done)||(ARL_MODE&&arlState.done))) return;
     if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
         setLeftPanelMode('construction');
         if (modeHint) modeHint.textContent = 'Connect two stations first, or tap Play demo route to try a working line.';
         return;
     }
     isPlaying = play;
-    if(play&&!(panelOpen&&leftPanelMode==='route-details'&&!RUSH_MODE&&matchMedia('(min-width:1100px)').matches))showPanel(false);
+    const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
+    if(play&&!keepReplayOpen&&!(panelOpen&&leftPanelMode==='route-details'&&!RUSH_MODE&&matchMedia('(min-width:1100px)').matches))showPanel(false);
     else if(RUSH_MODE&&!rushState.done&&leftPanelMode==='construction')showPanel(true);
     renderFirstService();
     renderRush();
+    renderArl();
     if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
     playBtn.style.display = isPlaying ? 'none' : 'block';
     pauseBtn.style.display = isPlaying ? 'block' : 'none';
@@ -1121,6 +1129,7 @@ function handleExportScenario() {
 }
 
 function handleImportScenario() {
+    if(ARL_MODE)return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -1252,8 +1261,65 @@ function prepareRush(replay=false){
     }else updateSimulationNetwork(false);
     storeLayout();renderRush();
 }
+function renderArl(){
+    if(!arlCard)return;
+    const entries:Record<string,number>={released:arlState.released,arrived:arlState.arrived,
+        waiting:arlState.waiting,onboard:arlState.onboard,unserved:arlState.unserved};
+    for(const [key,n] of Object.entries(entries)){
+        const el=arlCard.querySelector(`[data-arl-${key}]`)!;
+        const value=formatNumber(n);if(el.textContent!==value)el.textContent=value;
+    }
+    const button=arlCard.querySelector<HTMLButtonElement>('[data-arl-run]')!;
+    button.textContent=arlState.done?'Replay same morning':isPlaying?'Pause replay':'Run observed morning';
+    const indicator=arlCard.querySelector('[data-arl-stage]')!;
+    indicator.textContent=arlState.done?'REPLAY COMPLETE':isPlaying?'RUNNING':'READY';
+}
+function prepareArl(){
+    if(isPlaying)setPlaying(false);
+    const existing=lines.features[0];
+    const fleet=fleetSize(existing?.properties.fleet);
+    const interval=existing?departureInterval(existing.properties.interval):360;
+    arlState=emptyArlScore();completedSessionTrips=0;
+    simulationProgress={simTime:ARL_START,budget:ARL_BASE_BUDGET};
+    updateProgressDisplay();
+    simulationWorker.postMessage({type:'SET_ARL',payload:{enabled:true}});
+    simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
+    loadScenario(arlCorridorLayout(fleet,interval),true);
+    storeLayout();renderArl();
+}
+function createArlPanel(){
+    const box=document.createElement('section');
+    box.className='historic-arl-card';
+    box.innerHTML=`<div class="mission-kicker">HISTORICAL REPLAY · 1 FEB 2018</div>
+      <h3>Airport Rail Link</h3>
+      <p>Replay 5,647 observed origin-to-destination trips between the eight ARL stations. Departures within 07:00–08:00, trains and costs are simulated. The mapped alignment uses the 2026 OSM snapshot.</p>
+      <div class="arl-grid">
+        <div><small>Released / 5,647</small><strong data-arl-released>0</strong></div>
+        <div><small>Reached destination</small><strong data-arl-arrived>0</strong></div>
+        <div><small>Waiting</small><strong data-arl-waiting>0</strong></div>
+        <div><small>On board</small><strong data-arl-onboard>0</strong></div>
+        <div><small>No rail connection</small><strong data-arl-unserved>0</strong></div>
+        <div><small>At 08:45 report ends</small><strong data-arl-stage>READY</strong></div>
+      </div>
+      <p class="mode-hint">Use Service → choose Line 1 to change trains or departures, then replay the exact same cohort.</p>
+      <button type="button" class="demo-button" data-arl-run>Run observed morning</button>
+      <div class="arl-links"><a href="./">Back to Sandbox</a>
+        <a href="https://doi.org/10.3390/su13042178" target="_blank" rel="noopener noreferrer">Observed trip source</a></div>`;
+    arlCard=box;
+    box.querySelector<HTMLButtonElement>('[data-arl-run]')!.onclick=()=>{
+        if(arlState.done)prepareArl();
+        setPlaying(!isPlaying);
+    };
+    constructionPanel.prepend(box);
+    uiContainer.dataset.experience='arl';
+}
 function renderRushEntry(){
+    if(ARL_MODE){createArlPanel();return;}
     if(!RUSH_MODE){
+        const historical=document.createElement('a');historical.className='rush-entry';
+        historical.textContent='Play Airport Rail Link · real 2018 trips';
+        historical.href='?challenge=arl2018';
+        constructionPanel.appendChild(historical);
         const link=document.createElement('a');
         link.className='rush-entry';link.textContent='Play Rush Hour challenge';
         link.href='?challenge=rush&map=simple';
@@ -1369,7 +1435,7 @@ function renderRouteDetailsPanel() {
                 <div class="line-account-net"><span>Line contribution</span><strong data-line-net>$0.00</strong></div>
                 <dl>
                   <div><dt>Ticket revenue</dt><dd data-line-revenue>$0.00</dd></div>
-                  ${RUSH_MODE?'':'<div><dt>Service contract</dt><dd data-line-support>$0.00</dd></div>'}
+                   ${RUSH_MODE||ARL_MODE?'':'<div><dt>Service contract</dt><dd data-line-support>$0.00</dd></div>'}
                   <div><dt>Train running</dt><dd data-line-movement>$0.00</dd></div>
                   <div><dt>Train crew</dt><dd data-line-crew>$0.00</dd></div>
                   <div><dt>Paid trips using line</dt><dd data-line-paid>0</dd></div>
@@ -1377,7 +1443,7 @@ function renderRouteDetailsPanel() {
                 <p>Shared station costs are counted in the network total, not charged twice.</p>
             </section>`:''}
             <div class="ledger-inline">Available budget <strong data-ledger-budget>${formatCurrency(simulationProgress.budget)}</strong></div>
-            ${RUSH_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
+            ${RUSH_MODE||ARL_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
             <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
             <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div>
             <p class="mode-hint" data-local-demand>Station catchment trips start once service is running.</p></div>`}
@@ -1386,11 +1452,11 @@ function renderRouteDetailsPanel() {
               <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
               <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts+servicePayments-operatingSpend,true)}</strong></div>
             </div>
-            ${RUSH_MODE?'':`<div class="ledger-inline"><span>Service contract income</span><strong data-service-payments>${formatLedger(servicePayments)}</strong></div>
+            ${RUSH_MODE||ARL_MODE?'':`<div class="ledger-inline"><span>Service contract income</span><strong data-service-payments>${formatLedger(servicePayments)}</strong></div>
             <p class="mode-hint">The city pays ${formatLedger(SANDBOX_SERVICE_PAYMENT)} per completed Sandbox trip. It does not pay for empty trains or waiting riders.</p>`}
             <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
-            ${RUSH_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
-            ${RUSH_MODE?'':`<div class="fare-policy-card">
+            ${RUSH_MODE||ARL_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
+            ${RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
               <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
                 ${FARE_PLANS.map(({cents,name})=>`<option value="${cents}"${cents===fareCents(simulationProgress.fareCents)?' selected':''}>${name} · ${formatLedger(cents/100)}</option>`).join('')}
               </select></label>
@@ -1455,7 +1521,7 @@ function renderRouteDetailsPanel() {
         const netText=container.querySelector<HTMLElement>('[data-line-net]');
         if(netText)netText.dataset.sign=net<0?'negative':net>0?'positive':'neutral';
     }
-    if(!RUSH_MODE){
+    if(!RUSH_MODE&&!ARL_MODE){
         renderFareComparison(container);
         const catchment=catchmentDemand;
         const note=catchment.attempts?
@@ -1485,6 +1551,7 @@ function renderRouteDetailsPanel() {
     };
     const len = line.geometry.coordinates.reduce((sum,p,i,pts) => i === 0 ? 0 : sum + turfDistance(pts[i-1],p),0);
     const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
+    expressAction.hidden=ARL_MODE;
     expressAction.disabled=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
     setText('[data-service-pattern]',line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
@@ -1675,7 +1742,7 @@ function renderUI() {
     constructionPanel.className = 'panel-content';
     leftPanelContainer.appendChild(constructionPanel);
     
-    constructionPanel.innerHTML = RUSH_MODE?'':`<h3>Construction</h3>`;
+    constructionPanel.innerHTML = RUSH_MODE||ARL_MODE?'':`<h3>Construction</h3>`;
     renderRushEntry();
     if(!RUSH_MODE)constructionPanel.insertAdjacentHTML('beforeend','<div class="ledger-inline">Available budget <strong data-ledger-budget>'+formatCurrency(simulationProgress.budget)+'</strong></div>');
     missionMarkup = document.createElement('div');
@@ -1683,7 +1750,7 @@ function renderUI() {
     missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p>';
     practiceButton = missionMarkup.querySelector('button');
     practiceButton.addEventListener('click', togglePracticeSites);
-    if(!RUSH_MODE)constructionPanel.appendChild(missionMarkup);
+    if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(missionMarkup);
     demoButton = document.createElement('button');
     demoButton.className = 'demo-button';
     demoButton.type = 'button';
@@ -1704,7 +1771,7 @@ function renderUI() {
     blueCorridorButton=blueCorridorCard.querySelector('button')!;
     blueCorridorError=blueCorridorCard.querySelector('[role=alert]')!;
     blueCorridorButton.onclick=startBlueCorridor;
-    if(!RUSH_MODE)constructionPanel.appendChild(blueCorridorCard);
+    if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(blueCorridorCard);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -2163,6 +2230,12 @@ function initializeLayers() {
     practiceButton.disabled = false;
     demoButton.disabled = false;expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
+    if(ARL_MODE&&lines.features.length){
+        const bounds=new maplibregl.LngLatBounds();
+        for(const point of lines.features[0].geometry.coordinates)bounds.extend(point as [number,number]);
+        const phone=matchMedia('(max-width:700px)').matches;
+        map.fitBounds(bounds,{padding:phone?{top:95,bottom:380,left:24,right:28}:{top:95,bottom:110,left:355,right:72},duration:0});
+    }
     if(RUSH_MODE){
         const bounds=new maplibregl.LngLatBounds(CORRIDOR[0].coords as [number,number], CORRIDOR[2].coords as [number,number]);
         const phone=matchMedia('(max-width:700px)').matches;
@@ -2330,6 +2403,10 @@ function initSimulationWorker() {
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
             simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents });
             updateProgressDisplay();
+            if(ARL_MODE&&payload.arl){
+                arlState=payload.arl;renderArl();
+                if(arlState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}
+            }
             if(RUSH_MODE&&payload.rush){
                 rushState=payload.rush;
                 if(rushState.done&&isPlaying){recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');}
@@ -2486,7 +2563,8 @@ async function main() {
     if(RUSH_MODE){
         if(lines.features.length||stations.features.length)prepareRush(true);
         else prepareRush();
-    }else {offerEditionMigration();addProgressReset();}
+    }else if(ARL_MODE){prepareArl();setLeftPanelMode('construction');}
+    else {offerEditionMigration();addProgressReset();}
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

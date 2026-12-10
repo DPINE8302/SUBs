@@ -3,9 +3,10 @@ import { normalizeFunding, type CityFunding } from './city-funding.ts';
 import { departureInterval, fleetSize } from './service-fleet.ts';
 export const SANDBOX_DRAFT_KEY='subway-builder.layout.v1';
 export const RUSH_DRAFT_KEY='bangkok-transit.rush.v1';
+export const ARL_DRAFT_KEY='bangkok-transit.arl2018.v1';
 export const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
-export const DRAFT_KEY = typeof location!=='undefined' && new URLSearchParams(location.search).get('challenge')==='rush'
-    ? RUSH_DRAFT_KEY : SANDBOX_DRAFT_KEY;
+const currentChallenge=typeof location!=='undefined'?new URLSearchParams(location.search).get('challenge'):null;
+export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;
@@ -119,7 +120,7 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
 }
 
 export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
-    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY];
+    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY,ARL_DRAFT_KEY];
     let resetAt=now;
     for(const key of draftKeys){
         try{resetAt=Math.max(resetAt,(parseDraft(storage.getItem(key))?.savedAt??0)+1);}catch{}

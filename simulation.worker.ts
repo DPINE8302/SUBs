@@ -1,3 +1,5 @@
+import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
+import arlSource from './assets/arl-2018-02-01-0700.json' with {type:'json'};
 import {prepareBuildingCatchments, sampleBuildingTrip, type PlacePack} from './real-places';
 import { buildStationCatchments, sampleCatchmentTrip, LOCAL_TRIP_SHARE, type CatchmentStop } from './station-catchments';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
@@ -168,6 +170,10 @@ let localCatchments:ReturnType<typeof buildStationCatchments>=[];
 let catchmentAttempts=0;
 let catchmentRail=0;
 let rushEnabled=false;
+let arlEnabled=false;
+let arlReplay:ReturnType<typeof makeArlReplay>|null=null;
+let arlScore=emptyArlScore();
+const historicalStationId=(code:string)=>arlSource.stationCodes.indexOf(code)+1;
 let rush=emptyRush();
 let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
@@ -284,7 +290,7 @@ self.onmessage = (e) => {
             sendCheckpoint('restored');
             break;
         case 'SET_FARE':
-            if(!rushEnabled){
+            if(!rushEnabled&&!arlEnabled){
                 sandboxFare=fareCents(payload?.cents);
                 sendCheckpoint('fare');
             }
@@ -305,6 +311,16 @@ self.onmessage = (e) => {
             publishServiceState();
             break;
         }
+        case 'SET_ARL':
+            arlEnabled=payload?.enabled===true;
+            if(arlEnabled){
+                rushEnabled=false;
+                arlReplay=makeArlReplay(arlSource);arlScore=emptyArlScore();
+                totalRidership=0;transfersDelivered=0;fareReceipts=0;servicePayments=0;operatingSpend=0;
+                stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
+                totalPassengerWaitTime=0;completedTrips=0;clearJourneyCache();
+            }
+            break;
         case 'SET_RUSH':
             rushEnabled=payload.enabled===true;
             if(rushEnabled&&pace!==1){
@@ -426,7 +442,7 @@ function arrangeFleet(line: SimLine) {
         const timed=line.interval>0;
         trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:timed?line.stationDistances[at].distance:distance,
             speed:0,direction:timed&&at!==0?-1:1,state:timed?'dwelling':'moving',dwellTimeRemaining:0,
-            currentStationIndex:timed?at:-1,passengers:[],capacity:TRAIN_CAPACITY,retiring:false });
+            currentStationIndex:timed?at:-1,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false });
 
     }
 }
@@ -473,13 +489,21 @@ function simulationTick() {
         lastDayRollover = simTime;
     }
 
-    if(rushEnabled)spawnRush();else spawnPassengers(currentHour);
+    if(arlEnabled)spawnArl();else if(rushEnabled)spawnRush();else spawnPassengers(currentHour);
     updateTrains();
     clockServicesTime=-1;
     updateEconomics();
     for (let i = trains.length - 1; i >= 0; i--) if (trains[i].retired) trains.splice(i,1);
     checkForIncidents();
 
+    if(arlEnabled){
+        arlScore.waiting=Object.values(stationQueues).reduce((n,q)=>n+q.length,0);
+        arlScore.onboard=trains.reduce((n,t)=>n+t.passengers.length,0);
+        if(simTime>=ARL_DRAIN_END){
+            arlScore.done=true;
+            if(simulationInterval!==null){self.clearInterval(simulationInterval);simulationInterval=null;}
+        }
+    }
     if(rushEnabled&&simTime>=RUSH_END&&!rush.done){
         rush.done=true;rush.passed=rushPass(rush,budget);
         if(simulationInterval){self.clearInterval(simulationInterval);simulationInterval=null;}
@@ -514,6 +538,7 @@ function simulationTick() {
             totalRidership,
             transfersDelivered,
             rush:rushEnabled?{...rush}:undefined,
+            arl:arlEnabled?{...arlScore}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
             catchmentDemand:rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
@@ -655,8 +680,9 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             completedTrips++;
             totalRidership++;
             if(rushEnabled)rush.arrived++;
+            if(arlEnabled)arlScore.arrived++;
             if(p.currentLegIndex>1) transfersDelivered++;
-            if(!rushEnabled){
+            if(!rushEnabled&&!arlEnabled){
                 const credit=fundArrival(funding,p.currentLegIndex>1);
                 funding=credit.funding;budget+=credit.award;
             }
@@ -688,7 +714,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 if(!counted.has(lineId))service.paidTrips++;
                 counted.add(lineId);
             }
-            const support=rushEnabled?0:SANDBOX_SERVICE_PAYMENT;
+            const support=rushEnabled||arlEnabled?0:SANDBOX_SERVICE_PAYMENT;
             if(support)for(const {lineId,amount} of ticketShares(support,legs))account(lineId).support+=amount;
             totalRevenue+=fare+support;
             fareReceipts+=fare;
@@ -755,6 +781,19 @@ function sampleDemandPoint() {
     return DEMAND_GRID!.features[low];
 }
 
+function spawnArl(){
+    if(!arlReplay||simTime<=ARL_START||arlScore.done)return;
+    for(const cohort of arlReplay.advanceTo(simTime-TICK_SECONDS))for(const observed of cohort.trips){
+        arlScore.released++;
+        const originId=historicalStationId(observed.origin),destId=historicalStationId(observed.destination);
+        const itinerary=simStations[originId]&&simStations[destId]?findRoute(originId,destId):null;
+        if(!itinerary?.legs.length){arlScore.unserved++;continue;}
+        const rider:Passenger={id:nextPassengerId++,originStationId:originId,destinationStationId:destId,
+            route:itinerary,currentLegIndex:0,spawnTime:simTime,readyAt:simTime,quotedFareCents:DEFAULT_FARE_CENTS};
+        allPassengers[rider.id]=rider;
+        stationQueues[originId].push(rider);
+    }
+}
 function spawnRush(){
     if(simTime<RUSH_START||simTime>RUSH_DEMAND_END||rush.done)return;
     for(let i=0;i<4;i++){

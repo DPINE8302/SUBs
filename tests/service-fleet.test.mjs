@@ -18,6 +18,9 @@ import * as rushService from '../rush-hour.ts';
 import * as sandbox from '../sandbox-demand.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {blueCorridorLayout, BLUE_CORRIDOR_COST, BLUE_CORRIDOR_INTERVAL} from '../blue-corridor.ts';
+import * as arl from '../arl-cohort.ts';
+import arlSource from '../assets/arl-2018-02-01-0700.json' with {type:'json'};
+import {arlCorridorLayout} from '../arl-corridor.ts';
 const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
 const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1}}];
@@ -27,7 +30,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -301,4 +304,47 @@ test('the mapped MRT corridor is one timed local service serving all six station
     const events=w.last('TICK').services[1].recent;
     assert.ok(events.some(d=>d.stationId===1)&&events.some(d=>d.stationId===6));
     assert.ok(events.every(d=>d.at%BLUE_CORRIDOR_INTERVAL===0));
+});
+
+test('historical replay preserves each measured station pair and releases it once',()=>{
+    const replay=arl.makeArlReplay(arlSource), matrix=Array.from({length:8},()=>Array(8).fill(0));
+    assert.deepEqual(replay.advanceTo(arl.ARL_START-1),[]);
+    const first=replay.advanceTo(arl.ARL_START);
+    assert.equal(first.length,1);
+    assert.deepEqual(replay.advanceTo(arl.ARL_START),[]);
+    const cohorts=[...first,...replay.advanceTo(arl.ARL_END)];
+    assert.equal(cohorts.length,300);
+    const trips=cohorts.flatMap(c=>c.trips);
+    assert.equal(new Set(trips.map(t=>t.id)).size,5647);
+    for(const {origin,destination} of trips)matrix[8-Number(origin.slice(1))][8-Number(destination.slice(1))]++;
+    assert.deepEqual(matrix,arlSource.trips);
+    replay.reset(); assert.deepEqual(replay.advanceTo(arl.ARL_START),first);
+});
+
+test('historical replay boards real station pairs, conserves trips, and responds to fleets without subsidy',()=>{
+    const run=(fleet,interval)=>{
+        const w=harness();
+        w.send('SET_ARL',{enabled:true});
+        w.send('RESTORE_PROGRESS',{simTime:arl.ARL_START,budget:100e6});
+        w.send('UPDATE_NETWORK',{...arlCorridorLayout(fleet,interval),revision:2});
+        assert.equal(w.inspectLines().lines[1].stationDistances.length,8);
+        w.send('START');
+        for(let i=0;i<(arl.ARL_DRAIN_END-arl.ARL_START)/12;i++){
+            w.tick();
+            const s=w.last('TICK').arl;
+            assert.equal(s.released,s.arrived+s.waiting+s.onboard+s.unserved);
+        }
+        const result=w.last('TICK');
+        assert.equal(result.arl.released,5647);
+        assert.equal(result.arl.done,true);
+        assert.equal(result.arl.unserved,0);
+        assert.equal(result.simTime,arl.ARL_DRAIN_END);
+        assert.equal(result.servicePayments,0);
+        assert.ok(Math.abs(result.fareReceipts-1.2*result.arl.arrived)<0.001);
+        return result.arl;
+    };
+    const limited=run(2,360),strong=run(10,240);
+    assert.ok(strong.arrived>limited.arrived,JSON.stringify({limited,strong}));
+    assert.ok(strong.arrived>3500,JSON.stringify(strong));
+    assert.equal(strong.waiting,0);
 });
