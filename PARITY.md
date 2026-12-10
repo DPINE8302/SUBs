@@ -20,3 +20,5 @@ The 390×844 and 320×640 touch walkthrough checks the real map surface with the
 ## Journey access and earnings
 
 Sandbox riders and the journey planner now compare up to four nearby served stops at each end (within 1.8 km), rather than rejecting the trip when the nearest stop is disconnected. The comparison includes both walks, expected wait and transfers. Sandbox riders walk to the platform before being counted as waiting. Rush Hour keeps the original fixed corridor and scoring for comparable repeats. Service control now shows ticket receipts, operating costs and operating net immediately; capital spending is separate. This does not yet make ticket revenue fund construction or implement an individual timetable.
+
+Sandbox city contracts pay one-time capital grants for 30 completed rides ($25M), 25 transfers ($50M), and 500 completed rides ($100M). These are progress incentives, not fare revenue. Actual arrivals advance them; saved progress prevents double payment on reload. They do not apply to Rush Hour.

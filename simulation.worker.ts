@@ -1,3 +1,4 @@
+import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { servedStops } from './shared-service';
@@ -94,6 +95,7 @@ let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
 let operatingSpend = 0;
+let funding=normalizeFunding(null);
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 let rushEnabled=false;
 let rush=emptyRush();
@@ -169,7 +171,7 @@ function getPointAlongLine(line: SimLine, distance: number): number[] | null {
 
 
 function sendCheckpoint(reason: 'pause' | 'build' | 'restored') {
-    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget } } });
+    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, funding: rushEnabled?undefined:funding } } });
 }
 
 // --- ON MESSAGE HANDLER ---
@@ -195,6 +197,7 @@ self.onmessage = (e) => {
                 lastDayRollover = Math.floor(simTime / 86400) * 86400;
             }
             if (Number.isFinite(payload?.budget)) budget = payload.budget;
+            funding=normalizeFunding(payload?.funding);
             sendCheckpoint('restored');
             break;
         case 'UPDATE_NETWORK':
@@ -417,6 +420,7 @@ function simulationTick() {
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
             fareReceipts,
             operatingSpend,
+            funding:rushEnabled?undefined:funding,
             budget,
             cashflowPerHour,
             avgWaitTime: completedTrips > 0 ? totalPassengerWaitTime / completedTrips : 0,
@@ -546,6 +550,10 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             totalRidership++;
             if(rushEnabled)rush.arrived++;
             if(p.currentLegIndex>1) transfersDelivered++;
+            if(!rushEnabled){
+                const credit=fundArrival(funding,p.currentLegIndex>1);
+                funding=credit.funding;budget+=credit.award;
+            }
             delete allPassengers[p.id];
 
             // Update ridership stats

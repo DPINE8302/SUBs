@@ -47,3 +47,17 @@ test('unknown versions fail without removing the stored draft', () => {
     assert.throws(()=>loadDraft(storage),/not supported/);
     assert.deepEqual(JSON.parse(storage.getItem(DRAFT_KEY)),original);
 });
+
+test('earned funding milestones can be restored without paying for them a second time',async()=>{
+    const {fundArrival, fundingEarned, normalizeFunding}=await import('../city-funding.ts');
+    const {normalizeProgress}=await import('../scenario-storage.ts');
+    const first=fundArrival({arrivals:29,transfers:0},false);
+    assert.equal(first.award,25_000_000);
+    const progress=normalizeProgress(JSON.parse(JSON.stringify({simTime:5,budget:25e6,funding:first.funding})));
+    assert.equal(fundingEarned(progress.funding),25_000_000);
+    const next=fundArrival(progress.funding,false);
+    assert.equal(next.award,0);
+    const transfer=fundArrival({arrivals:51,transfers:24},true);
+    assert.equal(transfer.award,50_000_000);
+    assert.deepEqual(normalizeFunding({arrivals:Infinity,transfers:-1}),{arrivals:0,transfers:0});
+});

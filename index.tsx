@@ -1,3 +1,4 @@
+import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
 import {CORRIDOR,emptyRush,finishedRun,rushDifference,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore,type RushRun} from './rush-hour';
 
@@ -235,14 +236,15 @@ function updateProgressDisplay() {
     const hour = Math.floor((simTime % 86400) / 3600);
     const minute = Math.floor((simTime % 3600) / 60);
     timeDisplay.textContent = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-    timeDisplay.title='Simulation day '+day;
+    timeDisplay.title='Day '+day+' · 1 real second = 2 game minutes';
     budgetDisplay.textContent=formatCurrency(budget);
+    updateFundingDisplay();
     for(const item of document.querySelectorAll('[data-ledger-budget]'))
         if(item.textContent!==budgetDisplay.textContent)item.textContent=budgetDisplay.textContent;
 }
 function payForConstruction(cost: number) {
     simulationProgress = normalizeProgress({
-        simTime: simulationProgress.simTime,
+        ...simulationProgress,
         budget: simulationProgress.budget - cost
     });
     updateProgressDisplay();
@@ -1241,6 +1243,17 @@ function changeInterval(line:Feature<LineString>,value:number){
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
+function updateFundingDisplay(){
+    const target=document.querySelector('[data-city-funding]');
+    if(!target)return;
+    const funding=normalizeFunding(simulationProgress.funding);
+    const earned=fundingEarned(funding);
+    const next=CITY_CONTRACTS.find(c=>funding[c.metric]<c.target);
+    const text=next
+        ? (earned?formatCurrency(earned)+' earned · ':'')+formatCurrency(next.award)+' at '+next.target+' '+next.metric+' · '+funding[next.metric]+'/'+next.target
+        : formatCurrency(earned)+' earned · All contracts complete';
+    if(target.textContent!==text)target.textContent=text;
+}
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
@@ -1259,7 +1272,8 @@ function renderRouteDetailsPanel() {
               <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
               <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts-operatingSpend,true)}</strong></div>
             </div>
-            <p class="mode-hint">Fares arrive when riders reach their stop. Operating net excludes construction; the capital budget pays for new tracks.</p>
+            <p class="mode-hint">Fares arrive when riders reach their stop. Operating net excludes construction.</p>
+            ${RUSH_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
             <div class="list-item"><span>Completed transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
@@ -1306,6 +1320,7 @@ function renderRouteDetailsPanel() {
             if(label)label.textContent=total?percent.toFixed(0)+'%':'—';
         }
     }
+    updateFundingDisplay();
     if (!line) return;
     const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
     const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
@@ -2110,14 +2125,15 @@ function initSimulationWorker() {
             const netText=document.querySelector('[data-operating-net]');
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
             if(netText)netText.textContent=formatLedger(fareReceipts-operatingSpend,true);
-            simulationProgress = normalizeProgress({ simTime, budget });
+            const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
+            simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding });
             updateProgressDisplay();
             if(RUSH_MODE&&payload.rush){
                 rushState=payload.rush;
                 if(rushState.done&&isPlaying){recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');}
                 renderRush();
             }
-            if (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000) {
+            if (newGrant || (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000)) {
                 storeLayout();
             }
 

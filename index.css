@@ -758,3 +758,8 @@ font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Hel
 .atlas-credit {position:absolute;right:6px;bottom:calc(58px + env(safe-area-inset-bottom));z-index:5;padding:2px 4px;border-radius:3px;background:#fff9efeb;color:#29464d;font:650 .56rem Arial,sans-serif;pointer-events:auto}
 .atlas-credit[hidden]{display:none}
 body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
+
+/* Pocket-size service ledger. Show capital funding separately from the farebox. */
+#map-inspector .city-funding-card {display:grid;gap:4px;align-items:start}
+#map-inspector .city-funding-card small {color:#465b54;font-size:.75rem;line-height:1.35}
+#map-inspector .city-funding-card strong {font-variant-numeric:tabular-nums}
