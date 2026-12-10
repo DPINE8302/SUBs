@@ -1,6 +1,7 @@
 
 
-declare const maplibregl: any;
+import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 
 // --- CONSTANTS ---
 const SNAP_THRESHOLD = 15; // pixels
@@ -1214,20 +1215,11 @@ async function reloadMap(errorMessage?: string) {
 }
 
 async function initMap() {
-    let workerUrl: string | undefined;
-    try {
-        const workerSource = await fetch('https://unpkg.com/maplibre-gl@4.1.3/dist/maplibre-gl-worker.js').then(r => r.text());
-        const workerBlob = new Blob([workerSource], { type: 'application/javascript' });
-        workerUrl = URL.createObjectURL(workerBlob);
-    } catch (error) {
-        console.warn('MapLibre worker failed to load.', error);
-    }
-
     const styleUrl = localStorage.getItem('mapStyleUrl');
     const accessToken = localStorage.getItem('mapAccessToken');
 
     const fallbackStyle = {
-      "version": 8, "sources": { "osm": { "type": "raster", "tiles": [ "https://a.tile.openstreetmap.org/{z}/{x}/{y}.png" ], "tileSize": 256, "attribution": "&copy; OpenStreetMap" } },
+      "version": 8, "sources": { "osm": { "type": "raster", "tiles": [ "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ], "tileSize": 256, "attribution": "&copy; OpenStreetMap" } },
       "layers": [ { "id": "background", "type": "background", "paint": { "background-color": "#1C3B45" } }, { "id": "osm", "type": "raster", "source": "osm", "paint": { "raster-opacity": 0.3 } } ]
     };
     
@@ -1249,13 +1241,10 @@ async function initMap() {
         pitch: styleUrl ? 45 : 0, antialias: true, transformRequest: transformRequestFunc,
     };
     
-    if (workerUrl) mapOptions.workerUrl = workerUrl;
-
     map = new maplibregl.Map(mapOptions);
 
     map.on('load', () => {
         setupMapLayers();
-        if (workerUrl) URL.revokeObjectURL(workerUrl);
     });
     
     map.on('error', async (e: any) => {
@@ -1274,7 +1263,7 @@ async function initMap() {
 }
 
 function initSimulationWorker() {
-    simulationWorker = new Worker('./simulation.worker.ts', { type: 'module' });
+    simulationWorker = new Worker(new URL('./simulation.worker.ts', import.meta.url), { type: 'module' });
 
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
@@ -1324,23 +1313,10 @@ function initSimulationWorker() {
     };
 }
 
-function registerServiceWorker() {
-    if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/sw.js').then(registration => {
-                console.log('ServiceWorker registration successful with scope: ', registration.scope);
-            }, err => {
-                console.log('ServiceWorker registration failed: ', err);
-            });
-        });
-    }
-}
-
 async function main() {
     renderUI();
     initSimulationWorker();
     await initMap();
-    registerServiceWorker();
 }
 
 main();

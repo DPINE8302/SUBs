@@ -1,20 +1,13 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Subway Builder
 
-# Run and deploy your AI Studio app
+An interactive map for drawing subway tracks, placing stations and testing passenger journeys.
 
-This contains everything you need to run your app locally.
+## Run locally
 
-View your app in AI Studio: https://ai.studio/apps/drive/1P1kR9W9qCMG8fPf_nGpyFarmdinbYYBm
+Use Node.js 22 or later. Run `npm ci`, then `npm run dev`. Run `npm run build` for a static site in `dist/`.
 
-## Run Locally
+The default map uses OpenStreetMap tiles and requires internet. No Gemini or Mapbox key is needed to start; map settings accept your own optional custom map style. The simulator runs in a bundled browser worker.
 
-**Prerequisites:**  Node.js
+## GitHub Pages
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Set the repository’s Pages source to **GitHub Actions**. The included workflow builds and uploads only `dist/`.
