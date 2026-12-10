@@ -300,7 +300,7 @@ self.onmessage = (e) => {
             break;
         case 'UPDATE_NETWORK':
             fareComparison=emptyFareComparison();
-            updateNetwork(payload.lines, payload.stations);
+            updateNetwork(payload.lines, payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
             revision = payload.revision;
             if (payload.persist !== false) sendCheckpoint('build');
             break;
@@ -379,10 +379,13 @@ self.onmessage = (e) => {
 };
 
 // --- NETWORK & INITIALIZATION ---
-function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[]) {
+function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false) {
     clearJourneyCache();
-    Object.keys(allPassengers).forEach(id => delete allPassengers[id]);
-    // Reset
+    const oldLines=additive?{...simLines}:null;
+    const oldQueues=additive?{...stationQueues}:null;
+    // Topology is rebuilt first; runtime state is kept only if every existing
+    // boarding/stopping geometry and shared-track family stays valid.
+
     Object.keys(simLines).forEach(id => delete simLines[id]);
     Object.keys(simStations).forEach(id => delete simStations[id]);
     Object.keys(stationQueues).forEach(id => delete stationQueues[id]);
@@ -424,9 +427,27 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         simLines[id] = { id, coords: lineCoords, length: lineLength, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
-    trains.length = 0;
-    terminalDispatcher.configure(rushEnabled?[]:Object.values(simLines));
-    Object.values(simLines).forEach(arrangeFleet);
+    const keep=oldLines&&oldQueues&&Object.keys(oldLines).every(key=>{
+        const before=oldLines[key],after=simLines[key];
+        return after&&before.sharedWith===after.sharedWith&&before.interval===after.interval&&
+            before.targetFleet===after.targetFleet&&before.coords.length===after.coords.length&&
+            before.coords.every(([x,y],i)=>x===after.coords[i][0]&&y===after.coords[i][1])&&
+            before.stationDistances.length===after.stationDistances.length&&
+            before.stationDistances.every((stop,i)=>stop.id===after.stationDistances[i].id&&stop.index===after.stationDistances[i].index);
+    })&&Object.keys(oldQueues).every(key=>key in simStations)&&Object.values(simLines).every(line=>
+        oldLines[line.id]||line.sharedWith===undefined);
+    if(keep){
+        for(const key of Object.keys(oldLines))simLines[key].service=oldLines[key].service;
+        for(const key of Object.keys(oldQueues))stationQueues[key]=oldQueues[key];
+        // New services here are independent; existing reservations and held
+        // terminal queues stay valid, including during a live network edit.
+        Object.values(simLines).filter(line=>!oldLines[line.id]).forEach(arrangeFleet);
+    }else{
+        Object.keys(allPassengers).forEach(id=>delete allPassengers[id]);
+        trains.length=0;
+        terminalDispatcher.configure(rushEnabled?[]:Object.values(simLines));
+        Object.values(simLines).forEach(arrangeFleet);
+    }
     const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
     // Rebuild only when tracks or stations change, never for each passenger.
     localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));

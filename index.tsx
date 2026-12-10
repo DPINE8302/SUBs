@@ -427,7 +427,7 @@ function renderFirstService() {
     if (mode === 'none') updateDrawingUIState();
 }
 
-function updateSimulationNetwork(persist = true) {
+function updateSimulationNetwork(persist = true, additive = false) {
     estimateFare=emptyFareComparison();
     catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
     simulationRevision++;
@@ -437,7 +437,7 @@ function updateSimulationNetwork(persist = true) {
             lines: lines.features,
             stations: stations.features,
             revision: simulationRevision,
-            persist,
+            persist, additive,
         }
     });
     if (persist) storeLayout();
@@ -672,7 +672,7 @@ function handleFinishLineClick() {
     updateDataSource('lines', lines);
     nextLineId++;
     
-    updateSimulationNetwork();
+    updateSimulationNetwork(true,true);
     setMode('none');
 }
 
@@ -981,7 +981,7 @@ function onMapClick(e: any) {
         stations.features.push(newStation);
         updateDataSource('stations', stations);
         nextStationId++;
-        updateSimulationNetwork();
+        updateSimulationNetwork(true,true);
     } else if (mode === 'delete') {
         const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
         if (features.length === 0) return;

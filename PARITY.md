@@ -56,3 +56,5 @@ Central Sandbox now draws origins and destinations from actual tagged OSM proper
 - Operations and desktop: reserve track space before releasing competing trains and measure what the operator actually sees in a running scenario, not just project file counts.
 
 The full user-supplied acceptance checklist is tracked in [ACCEPTANCE.md](ACCEPTANCE.md); passing tests in this project does not establish parity with the reference game.
+
+Additive Sandbox construction preserves trains, shared terminal reservations, onboard passengers and station queues when the existing service geometry is unchanged. New paths are available to newly planned trips. Removing or editing a served stop/pattern still rebuilds the affected simulation; this is not a full save-state migration.

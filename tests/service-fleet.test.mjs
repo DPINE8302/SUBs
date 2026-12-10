@@ -31,7 +31,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -394,4 +394,42 @@ test('shared automatic local and express start from terminal sidings instead of 
   assert.equal(t.services[2].recent.length,2);
   assert.ok(t.services[2].recent.every(d=>d.at>12));
   assert.equal(t.services[2].missed,0);
+});
+
+test('an unrelated live construction keeps waiting riders, onboard riders and existing trains',()=>{
+    const w=harness();
+    const chain=[[100.5018,13.7445],[100.5155,13.7384],[100.5292,13.7324]];
+    const stops=chain.map((coordinates,i)=>({type:'Feature',id:i+1,properties:{id:i+1,name:'Transfer '+i},geometry:{type:'Point',coordinates}}));
+    const tracks=[0,1].map(i=>({type:'Feature',id:i+1,properties:{id:i+1,fleet:2,interval:180},geometry:{type:'LineString',coordinates:chain.slice(i,i+2)}}));
+    w.send('UPDATE_NETWORK',{stations:stops,lines:tracks,revision:2});
+    w.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+    w.send('GET_DEMAND_GRID');w.send('START');
+    for(let i=0;i<260;i++){
+        const state=w.inspectLines();
+        if(state.trains.some(t=>t.passengers.length)&&Object.values(state.queues).some(q=>q.length))break;
+        w.tick();
+    }
+    const state=w.inspectLines(),prior=w.last('TICK');
+    const onboard=state.trains.flatMap(t=>Array.from(t.passengers,p=>p.id));
+    const queued=Object.values(state.queues).flatMap(q=>Array.from(q,p=>p.id));
+    const before=new Map([...state.trains].map(t=>[t.id,{point:t.distanceAlongLine,riders:Array.from(t.passengers,p=>p.id)}]));
+    assert.ok(onboard.length&&queued.length);
+    const extra=[{id:9,properties:{id:9,name:'Unrelated work'},geometry:{type:'Point',coordinates:[100.609,13.791]},type:'Feature'}];
+    const blueprint={id:7,properties:{id:7,fleet:2},geometry:{type:'LineString',coordinates:[[100.607,13.791],[100.609,13.791]]},type:'Feature'};
+    w.send('UPDATE_NETWORK',{stations:[...stops,...extra],lines:[...tracks,blueprint],revision:3,additive:true});
+    const after=w.inspectLines();
+    assert.ok(after.stations[9]&&after.lines[7]);
+    assert.equal(after.trains.length,before.size);
+    for(const tr of after.trains){
+        assert.equal(tr.distanceAlongLine,before.get(tr.id)?.point);
+        assert.deepEqual(Array.from(tr.passengers,p=>p.id),before.get(tr.id).riders);
+    }
+    assert.deepEqual(Object.values(after.queues).flatMap(q=>Array.from(q,p=>p.id)),queued);
+    assert.deepEqual(Object.keys(after.passengers).map(Number).sort((a,b)=>a-b),[...queued,...onboard].sort((a,b)=>a-b));
+    for(let i=0;i<260;i++)w.tick();
+    assert.ok(w.last('TICK').totalRidership>prior.totalRidership);
+    assert.ok(Math.abs(w.last('TICK').fareReceipts-w.last('TICK').totalRidership*1.2)<1e-7);
+    // A different topology (stop removed) is not treated as an unrelated add.
+    w.send('UPDATE_NETWORK',{stations:[stops[0],stops[2],...extra],lines:[...tracks,blueprint],revision:4,additive:true});
+    assert.equal(Object.keys(w.inspectLines().passengers).length,0);
 });
