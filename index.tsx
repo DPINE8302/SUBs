@@ -858,8 +858,25 @@ function setSelectedLine(lineId: number | string | null) {
 let driveResult:DriveRoute|null|undefined;
 let drivePending=false;
 let driveVisible=false;
+let fullWalk:WalkJourney|null|undefined;
+let fullWalkPending=false;
+let fullWalkVisible=false;
+function mapFullWalk(){
+    const path=fullWalk?.state==='routed'?fullWalk.coords:[];
+    updateDataSource('journey-full-walk',{type:'FeatureCollection',features:fullWalkVisible&&path.length>1?
+        [{type:'Feature',geometry:{type:'LineString',coordinates:path},properties:{}}]:[]});
+}
+function requestFullWalk(){
+    if(!journeyOrigin||!journeyDestination||fullWalkPending)return;
+    fullWalkPending=true;
+    simulationWorker.postMessage({type:'PLAN_FULL_WALK',payload:{request:journeyRequest,
+        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates}});
+    renderJourneyPlannerPanel();
+}
+
 function clearDrive(){
     driveResult=undefined;drivePending=false;driveVisible=false;
+    fullWalk=undefined;fullWalkPending=false;fullWalkVisible=false;mapFullWalk();
     updateDataSource('journey-road',{type:'FeatureCollection',features:[]});
 }
 function mapDrivingRoute(){
@@ -1830,15 +1847,25 @@ function renderJourneyPlannerPanel() {
             <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
-    if(hasBoth&&journeyResult&&!RUSH_MODE&&!NYC_MODE){
+    if(hasBoth&&journeyResult&&!RUSH_MODE){
         let carInfo='';
         if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
             <p>Modeled drive time between the nearest mapped road points. No live traffic or parking.</p>
             <button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`;
-        else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the central road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':'The local road graph could not be loaded.'}</p>`;
+        else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the local road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':'The local road graph could not be loaded.'}</p>`;
         else carInfo=`<button type="button" data-compare-driving ${drivePending?'disabled':''}>${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
-        resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · CENTRAL BANGKOK</small>${carInfo}</section>`;
+        resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · ${CITY.name.toUpperCase()}</small>${carInfo}</section>`;
+    }
+    if(hasBoth&&journeyResult&&NYC_MODE){
+        let walkInfo='';
+        if(fullWalk?.state==='routed')walkInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(fullWalk.meters/WALK_SPEED_MPS)}</strong>
+            <span>${(fullWalk.meters/1000).toFixed(2)} km on mapped paths</span></div>
+            <p>Estimated walking time. Only mapped connected paths are drawn.</p>
+            <button type="button" data-toggle-fullwalk aria-pressed="${fullWalkVisible}">${fullWalkVisible?'Hide walking route':'Show walking route'}</button>`;
+        else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':'The walking graph could not be loaded.'}</p>`;
+        else walkInfo=`<button type="button" data-compare-walk ${fullWalkPending?'disabled':''}>${fullWalkPending?'Finding mapped walking route…':'Compare walking'}</button>`;
+        resultHtml+=`<section class="car-plan walk-plan" aria-label="Mapped walking comparison"><small>WALKING · NEW YORK</small>${walkInfo}</section>`;
     }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
     container.innerHTML=`
@@ -1853,6 +1880,12 @@ function renderJourneyPlannerPanel() {
     document.getElementById('clear-journey-btn').onclick=clearJourney;
     const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');
     if(compare)compare.onclick=requestDrive;
+    const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');
+    if(walking)walking.onclick=requestFullWalk;
+    const walkToggle=container.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]');
+    if(walkToggle)walkToggle.onclick=()=>{fullWalkVisible=!fullWalkVisible;mapFullWalk();renderJourneyPlannerPanel();
+        container.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]')?.focus({preventScroll:true});};
+
     const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');
     if(toggle)toggle.onclick=()=>{driveVisible=!driveVisible;mapDrivingRoute();renderJourneyPlannerPanel();
         container.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});};
@@ -2304,6 +2337,7 @@ function setupMapLayers() {
     map.addSource('journey-route', { type: 'geojson', data: emptyFc });
     map.addSource('journey-walk', { type: 'geojson', data: emptyFc });
     map.addSource('journey-road',{type:'geojson',data:emptyFc});
+    map.addSource('journey-full-walk',{type:'geojson',data:emptyFc});
     map.addSource('station-ridership-labels', { type: 'geojson', data: emptyFc });
 
     simulationWorker.postMessage({ type: 'GET_DEMAND_GRID' });
@@ -2413,6 +2447,7 @@ function setupMapLayers() {
         paint: { 'line-color': ['coalesce',['get','color'],'#397979'], 'line-width': 7 }
     });
     map.addLayer({id:'journey-road',type:'line',source:'journey-road',paint:{'line-color':'#935522','line-width':4,'line-dasharray':[2,1]}});
+    map.addLayer({id:'journey-full-walk',type:'line',source:'journey-full-walk',paint:{'line-color':'#3f744a','line-width':4,'line-dasharray':[1,1.4]}});
     map.addLayer({id:'journey-walk',type:'line',source:'journey-walk',
         paint:{'line-color':'#213543','line-width':4,'line-dasharray':[0.7,1.2]}});
     map.addLayer({
@@ -2669,6 +2704,13 @@ function initSimulationWorker() {
             renderJourneyPlannerPanel();
             if (payload.route) {
                 showJourneyOnMap(payload.route,payload.walkAccess??[]);
+            }
+        } else if(type==='FULL_WALK_RESULT'){
+            if(payload.request!==journeyRequest)return;
+            fullWalk=payload.walk;fullWalkPending=false;
+            if(leftPanelMode==='journey-planner'){
+                renderJourneyPlannerPanel();
+                journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]')?.focus({preventScroll:true});
             }
         } else if(type==='DRIVE_PLAN_RESULT'){
             if(payload.request!==journeyRequest)return;

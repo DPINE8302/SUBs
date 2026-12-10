@@ -2,11 +2,11 @@
 // only at a shared OSM node. Costs are a model, not observed traffic.
 type Point=readonly number[];
 type Coord=[number,number];
-export type DrivePack=[{format:number;bounds:[number,number,number,number]},number[],number[],number[]];
+export type DrivePack=[{format:number;bounds:[number,number,number,number];longitudeMeters?:number},number[],number[],number[]];
 export type DriveRoute={state:'routed';seconds:number;meters:number;coords:Coord[];snapMeters:[number,number]}
     | {state:'uncovered'|'disconnected';seconds:null;meters:null;coords:[];snapMeters:null};
 const CELL=.001;
-const metric=(a:Point,b:Point)=>Math.hypot((a[0]-b[0])*108_000,(a[1]-b[1])*110_600);
+const metric=(a:Point,b:Point,longitudeMeters=108_000)=>Math.hypot((a[0]-b[0])*longitudeMeters,(a[1]-b[1])*110_600);
 type Edge={from:number;to:number;way:number;meters:number;seconds:number};
 type Restriction={only:Set<number>;no:Set<number>;noUTurn:Set<number>};
 class Heap {
@@ -33,6 +33,7 @@ class Heap {
 }
 export class DriveGraph {
     private bounds:DrivePack[0]['bounds'];
+    private longitudeMeters:number;
     private vertices:Coord[];
     private bins=new Map<string,number[]>();
     private links:Edge[]=[];
@@ -42,7 +43,7 @@ export class DriveGraph {
     constructor([meta,coords,segments,turns]:DrivePack){
         if(meta.format!==1||meta.bounds.length!==4||!meta.bounds.every(Number.isFinite)||
             coords.length%2||segments.length%5||turns.length%4)throw new Error('Invalid road pack structure');
-        this.bounds=meta.bounds;
+        this.bounds=meta.bounds;this.longitudeMeters=meta.longitudeMeters??108000;
         this.vertices=Array.from({length:coords.length/2},(_,i)=>{
             const x=coords[2*i],y=coords[2*i+1];
             if(!Number.isInteger(x)||!Number.isInteger(y))throw new Error('Invalid road node');
@@ -60,7 +61,7 @@ export class DriveGraph {
             if(!this.vertices[u]||!this.vertices[v]||!Number.isInteger(w)||w<0||
                 !(forward===0||forward>=5&&forward<=130)||!(reverse===0||reverse>=5&&reverse<=130))
                 throw new Error('Invalid road edge');
-            const d=Math.max(.01,metric(this.vertices[u],this.vertices[v]));
+            const d=Math.max(.01,metric(this.vertices[u],this.vertices[v],this.longitudeMeters));
             add(u,v,w,forward,d);add(v,u,w,reverse,d);
         }
         this.vertices.forEach(([lon,lat],i)=>{
@@ -85,7 +86,7 @@ export class DriveGraph {
         if(!(p[0]>=west&&p[0]<=east&&p[1]>=south&&p[1]<=north))return null;
         let d=150,best=-1;const x=Math.floor(p[0]/CELL),y=Math.floor(p[1]/CELL);
         for(let u=x-2;u<=x+2;u++)for(let v=y-2;v<=y+2;v++)for(const i of this.bins.get(this.key(u,v))??[]){
-            const dist=metric(p,this.vertices[i]);if(dist<d){d=dist;best=i;}
+            const dist=metric(p,this.vertices[i],this.longitudeMeters);if(dist<d){d=dist;best=i;}
         }
         return best<0?null:{id:best,d};
     }
@@ -99,7 +100,7 @@ export class DriveGraph {
         const best=new Float64Array(this.links.length).fill(Infinity);
         const previous=new Int32Array(this.links.length).fill(-1);
         const queue=new Heap();
-        const heuristic=(node:number)=>metric(this.vertices[node],this.vertices[b.id])*3.6/130;
+        const heuristic=(node:number)=>metric(this.vertices[node],this.vertices[b.id],this.longitudeMeters)*3.6/130;
         const assign=(edge:number,time:number,parent:number)=>{
             if(time>=best[edge])return;
             best[edge]=time;previous[edge]=parent;queue.add(edge,time+heuristic(this.links[edge].to));

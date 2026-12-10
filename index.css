@@ -892,3 +892,5 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .metro-city-links a[aria-current]{background:#12674f;color:#fff;border-color:#12674f}
 .subway-title small{color:#426259;font-size:.59em;margin-inline-start:4px;font-weight:650;letter-spacing:0}
 html[data-city=new-york] #map-inspector :is(.practice-options,.first-service,.express-demo){display:none}
+.walk-plan{background:#edf1e2;border-color:#bbc6a9;color:#35503d}
+.walk-plan button{border-color:#a8baa0;background:#f9faef;color:#35503d}

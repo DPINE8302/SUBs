@@ -1,0 +1,23 @@
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DriveGraph} from '../drive-routing.ts';
+import {WalkGraph,localMeters,decodeWalkBytes} from '../walk-routing.ts';
+const read=(f)=>JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/'+f,import.meta.url))));
+test('NYC-only drive and foot graphs follow different connected waterways crossings without a straight line',()=>{
+ const a=[-73.986,40.7181],b=[-73.9606,40.7116];
+ const walkPack=decodeWalkBytes(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-walk.pack.gz',import.meta.url)))),carPack=read('nyc-drive.json.gz');
+ const walkGraph=new WalkGraph(walkPack),carGraph=new DriveGraph(carPack);
+ const foot=walkGraph.plan(a,[b],false,8000)[0],car=carGraph.plan(a,b);
+ assert.equal(foot.state,'routed');assert.equal(car.state,'routed');
+ const beeline=localMeters(a,b,84100);
+ assert.ok(foot.meters>beeline&&Math.abs(foot.meters-2466.38)<1);
+ assert.ok(car.meters>foot.meters&&Math.abs(car.meters-3536.58)<1);
+ assert.ok(foot.coords.length>=40&&car.coords.length>=95);
+ assert.equal(walkGraph.plan([100.5,13.7],[b])[0].state,'uncovered');
+ assert.equal(carGraph.plan(a,[100.5,13.7]).state,'uncovered');
+ assert.equal(carPack[0].vertices,61641);assert.equal(carPack[0].turnRules,968);
+ assert.equal(walkPack[1].length/2,190518);assert.equal(walkPack[2].length/3,244914);
+ assert.equal(walkPack[0].sha256,carPack[0].sha256);
+});

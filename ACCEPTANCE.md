@@ -7,7 +7,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 |---|---|---|---|
 | G1 | Real streets and buildings load | Verified locally | Central Bangkok OSM atlas, ARL overview and NYC OTI streets/water rendered on desktop/mobile; NYC footprint geometry remains unavailable. |
 | G2 | Population and employment totals match source | Partial | All BMA district population records reconcile; NYC’s LODES pilot uses exact in-scope primary-job counts. Neither is a fully matched population/employment system yet. |
-| G3 | Car and pedestrian trips use valid networks | Partial | Journey Planner verifies connected OSM walking and driving routes; aggregate rider choice still uses modeled car times, and complex turn restrictions or areas beyond the pack remain incomplete. |
+| G3 | Car and pedestrian trips use valid networks | Partial | Journey Planner verifies connected walking and driving routes in both pilot cities; aggregate rider choice and complex turn restrictions or areas beyond the pack remain incomplete. |
 | G4 | OD commute distribution matches observations | Partial | Exact ARL 2018 8×8 matrix and NYC pilot LODES job pair weights. Citywide OD and calibration against trips and mode share are missing. |
 | C1 | Committed construction price matches quote | Verified locally | Placed polyline price equals saved cost and post-build cash on browser reload. |
 | C2 | Gradients and curves reject invalid projects | Open | No speed/grade-aware 3D geometric validator. |

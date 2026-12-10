@@ -7,7 +7,7 @@ import {prepareBuildingCatchments, sampleBuildingTrip, type PlacePack} from './r
 import { buildStationCatchments, sampleCatchmentTrip, LOCAL_TRIP_SHARE, type CatchmentStop } from './station-catchments';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
 import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from './fare-policy';
-import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
+import {WalkGraph,decodeWalkBytes,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import {CAREER_RULES,careerFareCents,postCareerCash,openCareerClock,restoreCareerClock,settleCareer,type CareerClock} from './career-finance';
@@ -116,9 +116,10 @@ function loadNycData(){
     }).catch(()=>{nycDemandState='unavailable';self.postMessage({type:'NYC_DATA_STATE',payload:{state:'unavailable'}});});
 }
 const DRIVE_URL=new URL('./assets/bangkok-drive.json.gz',import.meta.url);
+const NYC_DRIVE_URL=new URL('./assets/cities/NYC/nyc-drive.json.gz',import.meta.url);
 let driveLoad:Promise<DriveGraph|null>|undefined;
 function loadDrivingData(){
-    return driveLoad??=self.fetch(DRIVE_URL).then(async r=>{
+    return driveLoad??=self.fetch(nycEnabled?NYC_DRIVE_URL:DRIVE_URL).then(async r=>{
         if(!r.ok)return null;
         const bytes=new Uint8Array(await r.arrayBuffer());
         return new DriveGraph((bytes[0]===31&&bytes[1]===139
@@ -165,15 +166,16 @@ function refreshBuildingAccess(){
     placedAccess=prepareBuildingCatchments(places,placesGraph,served.map(station=>({id:station.id,coords:station.coords as [number,number]})));
 }
 const WALK_URL=new URL('./assets/bangkok-walk.json.gz',import.meta.url);
+const NYC_WALK_URL=new URL('./assets/cities/NYC/nyc-walk.pack.gz',import.meta.url);
 let walkingData:Promise<WalkGraph|null>|undefined;
 function loadWalkingData(){
-    return walkingData??=self.fetch(WALK_URL).then(async response=>{
+    return walkingData??=self.fetch(nycEnabled?NYC_WALK_URL:WALK_URL).then(async response=>{
         if(!response.ok)return null;
         const bytes=new Uint8Array(await response.arrayBuffer());
-        const data=bytes[0]===31&&bytes[1]===139
-            ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
-            : JSON.parse(new TextDecoder().decode(bytes));
-        return new WalkGraph(data as WalkData);
+        const raw=bytes[0]===31&&bytes[1]===139
+            ?new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+            :bytes;
+        return new WalkGraph(decodeWalkBytes(raw));
     }).catch(()=>null);
 }
 // --- STATE ---
@@ -420,7 +422,6 @@ self.onmessage = (e) => {
             }
             break;
         case 'PLAN_JOURNEY':
-            if(nycEnabled){handlePlanJourney(payload.origin,payload.destination,payload.request);break;}
             if(typeof self.fetch==='function'){
                 const plannedRevision=revision;
                 void loadWalkingData().then(graph=>{
@@ -428,6 +429,12 @@ self.onmessage = (e) => {
                     else self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request:payload.request,reason:'The network changed. Plan this trip again.'}});
                 });
             }else handlePlanJourney(payload.origin, payload.destination, payload.request);
+            break;
+        case 'PLAN_FULL_WALK':
+            if(typeof self.fetch==='function')void loadWalkingData().then(graph=>{
+                const walk=graph?.plan(payload.origin,[payload.destination],false,8000)[0]??null;
+                self.postMessage({type:'FULL_WALK_RESULT',payload:{request:payload.request,walk}});
+            });
             break;
         case 'PLAN_DRIVE':
             if(typeof self.fetch==='function')void loadDrivingData().then(graph=>{
