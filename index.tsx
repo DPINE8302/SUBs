@@ -192,7 +192,7 @@ function updateProgressDisplay() {
     const day = Math.floor(simTime / 86400) + 1;
     const hour = Math.floor((simTime % 86400) / 3600);
     const minute = Math.floor((simTime % 3600) / 60);
-    timeDisplay.textContent = `⏱️ Day ${day}, ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    timeDisplay.textContent = `Day ${day}, ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     budgetDisplay.textContent = formatCurrency(budget);
 }
 function payForConstruction(cost: number) {
@@ -1267,12 +1267,12 @@ function renderUI() {
     const hud = document.createElement('div');
     hud.className = 'hud';
     hud.innerHTML = `
-        <span id="budget-display">💰<span class="value">$5.00B</span></span>
-        <span id="cashflow-display">📈<span class="value">+$0/hr</span></span>
-        <span id="ridership-display">👥<span class="value">0</span></span>
-        <span id="wait-time-display">⏳<span class="value">0s</span></span>
-        <span>🚄<span class="value" id="trains-count">0</span></span>
-        <span id="time-display">⏱️ Day 1, 00:00</span>
+        <span id="budget-display"><small>Budget</small><span class="value">$5.00B</span></span>
+        <span id="cashflow-display"><small>Last hour</small><span class="value">+$0/hr</span></span>
+        <span id="ridership-display"><small>Arrivals</small><span class="value">0</span></span>
+        <span id="wait-time-display" title="Average time from appearing at a station to arriving at the destination"><small>Trip time</small><span class="value">0s</span></span>
+        <span><small>Trains</small><span class="value" id="trains-count">0</span></span>
+        <span id="time-display">Day 1, 00:00</span>
         <div class="play-controls">
             <button id="play-btn" type="button">Run</button>
             <button id="pause-btn" type="button" style="display: none;">Pause</button>
@@ -1566,7 +1566,7 @@ function initSimulationWorker() {
             completedSessionTrips = totalRidership;
             renderFirstService();
             cashflowDisplay.textContent = `${formatCashflow(cashflowPerHour)}`;
-            waitTimeDisplay.textContent = `${Math.round(avgWaitTime)}s`;
+            waitTimeDisplay.textContent = formatTime(avgWaitTime);
 
             stationRidership = dailyStationRidership;
             lineRidership = dailyLineRidership;
