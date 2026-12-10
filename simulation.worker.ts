@@ -1,3 +1,4 @@
+import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import { normalizeFunding, fundArrival } from './city-funding';
@@ -80,6 +81,18 @@ let TOTAL_DEMAND = 0;
 const demandCumulative: number[] = [];
 
 
+const WALK_URL=new URL('./assets/bangkok-walk.json.gz',import.meta.url);
+let walkingData:Promise<WalkGraph|null>|undefined;
+function loadWalkingData(){
+    return walkingData??=self.fetch(WALK_URL).then(async response=>{
+        if(!response.ok)return null;
+        const bytes=new Uint8Array(await response.arrayBuffer());
+        const data=bytes[0]===31&&bytes[1]===139
+            ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+            : JSON.parse(new TextDecoder().decode(bytes));
+        return new WalkGraph(data as WalkData);
+    }).catch(()=>null);
+}
 // --- STATE ---
 let simulationInterval: number | null = null;
 let pace:PlaybackSpeed=1;
@@ -263,7 +276,13 @@ self.onmessage = (e) => {
             self.postMessage({ type: 'DEMAND_GRID_DATA', payload: DEMAND_GRID });
             break;
         case 'PLAN_JOURNEY':
-            handlePlanJourney(payload.origin, payload.destination, payload.request);
+            if(typeof self.fetch==='function'){
+                const plannedRevision=revision;
+                void loadWalkingData().then(graph=>{
+                    if(revision===plannedRevision)handlePlanJourney(payload.origin,payload.destination,payload.request,graph);
+                    else self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request:payload.request,reason:'The network changed. Plan this trip again.'}});
+                });
+            }else handlePlanJourney(payload.origin, payload.destination, payload.request);
             break;
         case 'GET_DEMAND_DETAILS':
             handleGetDemandDetails(payload.coords,payload.sampleCoords);
@@ -694,9 +713,9 @@ function nearbyServedStops(coords:number[]):AccessStop[]{
     return candidates.sort((a,b)=>a.meters-b.meters).slice(0,4);
 }
 
-function accessibleRail(from:number[],to:number[],lastTick=simTime){
+function accessibleRail(from:number[],to:number[],lastTick=simTime,access?:AccessStop[],egress?:AccessStop[]){
     const withClock=!rushEnabled&&Object.values(simLines).some(line=>line.interval>0);
-    return findAccessibleJourney(nearbyServedStops(from),nearbyServedStops(to),(a,b,walkIn)=>{
+    return findAccessibleJourney(access??nearbyServedStops(from),egress??nearbyServedStops(to),(a,b,walkIn)=>{
         if(!withClock)return findRoute(a,b);
         const ready=lastTick+Math.max(1,Math.ceil((simTime+walkIn-lastTick)/TICK_SECONDS))*TICK_SECONDS;
         const route=findRoute(a,b,ready,lastTick);
@@ -801,15 +820,30 @@ function generateIncident() {
 
 // --- JOURNEY PLANNER & ANALYTICS ---
 
-function handlePlanJourney(originCoords:number[],destCoords:number[],request:number) {
+function handlePlanJourney(originCoords:number[],destCoords:number[],request:number,graph:WalkGraph|null=null) {
     const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...result}});
-    const trip=accessibleRail(originCoords,destCoords);
+    const gather=(point:number[],reverse:boolean)=>{
+        const candidates=nearbyServedStops(point);
+        const walks=graph?.plan(point,candidates.map(c=>simStations[c.id].coords),reverse);
+        const routes=new Map<string|number,WalkJourney>();
+        const stops=candidates.flatMap((stop,i)=>{
+            const walk:WalkJourney=stop.meters<1?{state:'routed',meters:0,coords:[]}
+                :walks?.[i]??{state:'uncovered',meters:stop.meters,coords:[]};
+            if(walk.state==='disconnected')return [];
+            routes.set(stop.id,walk);
+            return [{...stop,meters:walk.state==='routed'?walk.meters:stop.meters}];
+        });
+        return {stops,routes};
+    };
+    const access=gather(originCoords,false),egress=gather(destCoords,true);
+    const trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops);
     if(!trip){
         reply({reason:'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.'});
         return;
     }
     const {route}=trip;
     reply({
+        walkAccess:[access.routes.get(trip.origin),egress.routes.get(trip.destination)],
         walkToStationTime:trip.walkIn,
         walkFromStationTime:trip.walkOut,
         route:{...route,legs:route.legs.map(leg=>{

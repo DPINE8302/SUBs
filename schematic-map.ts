@@ -252,7 +252,9 @@ export class SchematicMap {
                     if(l.id==='lines-glow'){ctx.globalAlpha=.21;line(f.geometry.coordinates,color,state.selected?13:9);ctx.globalAlpha=1;}
                     else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
                     else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
-                    else line(f.geometry.coordinates,l.id==='journey-route'?'#eef9fa':'#6ad0ff',3,[4,4]);
+                    else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
+                    else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
+                    else line(f.geometry.coordinates,'#6ad0ff',3,[4,4]);
                     continue;
                 }
                 const p=this.project(f.geometry.coordinates);

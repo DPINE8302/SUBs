@@ -1,3 +1,4 @@
+import type { WalkJourney } from './walk-routing';
 import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
@@ -83,13 +84,12 @@ let hoveredStationId: number | string | null = null;
 let lastStationQueues: { [key: string]: number } = {};
 let selectedLineId: number | string | null = null;
 let selectedDemandPointCoords: number[] | null = null;
-let journeyAnimationId: number;
 
 
 // Journey Planner State
 let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
-let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;route?:JourneyRoute;reason?:string} | null = null;
+let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string} | null = null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
@@ -701,8 +701,8 @@ function clearJourney() {
     journeyDestination = null;
     journeyResult = null;
     journeyRequest++;
-    cancelAnimationFrame(journeyAnimationId);
     updateDataSource('journey-points', { type: 'FeatureCollection', features: [] });
+    updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route', { type: 'FeatureCollection', features: [] });
     renderJourneyPlannerPanel();
 }
@@ -711,7 +711,7 @@ function planJourney() {
     if (!journeyOrigin || !journeyDestination) return;
 
     journeyResult=null;
-    cancelAnimationFrame(journeyAnimationId);
+    updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
     simulationWorker.postMessage({
         type: 'PLAN_JOURNEY',
@@ -723,39 +723,16 @@ function planJourney() {
     });
 }
 
-function animateRouteDrawing(fullCoordinates: number[][]) {
-    cancelAnimationFrame(journeyAnimationId);
-    const startTime = performance.now();
-    const duration = 600; // ms
-    const totalPoints = fullCoordinates.length;
-
-    const draw = (currentTime: number) => {
-        const elapsedTime = currentTime - startTime;
-        const progress = Math.min(elapsedTime / duration, 1);
-        const pointsToShow = Math.ceil(totalPoints * progress);
-        const currentCoords = fullCoordinates.slice(0, pointsToShow);
-        
-        // Ensure line has at least two points to be valid
-        if (currentCoords.length < 2 && fullCoordinates.length >= 2) {
-             currentCoords.push(fullCoordinates[1]);
-        }
-        
-        if (currentCoords.length >= 2) {
-            updateDataSource('journey-route', {
-                type: 'FeatureCollection',
-                features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: currentCoords } }]
-            });
-        }
-
-        if (progress < 1) {
-            journeyAnimationId = requestAnimationFrame(draw);
-        }
-    };
-    journeyAnimationId = requestAnimationFrame(draw);
+function showJourneyOnMap(route:JourneyRoute,walks:WalkJourney[]){
+    const valid=(coords:number[][])=>coords.length>=2;
+    const line=(coords:number[][],properties:Record<string,unknown>):Feature<LineString>=>({type:'Feature',geometry:{type:'LineString',coordinates:coords},properties});
+    updateDataSource('journey-route',{type:'FeatureCollection',features:route.legs.filter(l=>valid(l.coords)).map(l=>{
+        const color=lines.features.find(f=>f.id===l.lineId)?.properties.color;
+        return line(l.coords,{color:typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)?color:'#397979'});
+    })});
+    updateDataSource('journey-walk',{type:'FeatureCollection',features:walks.filter(w=>w.state==='routed'&&valid(w.coords)).map(w=>line(w.coords,{}))});
 }
 
-
-// --- MAP EVENT HANDLERS ---
 function nearestBuildStation(point: {x: number; y: number}) {
     let nearest: Feature<Point> | undefined;
     let distance = (matchMedia('(pointer: coarse)').matches ? 25 : SNAP_THRESHOLD) ** 2;
@@ -1494,12 +1471,16 @@ function renderJourneyPlannerPanel() {
         const {route}=journeyResult;
         const walking=(journeyResult.walkToStationTime??0)+(journeyResult.walkFromStationTime??0)+route.transferTime;
         const changes=Math.max(0,route.legs.length-1);
+        const walks=journeyResult.walkAccess??[];
+        const mapped=walks.some(w=>w.state==='routed'&&w.meters>0);
+        const estimated=walks.some(w=>w.state==='uncovered');
         const stationName=(id:string|number)=>escapeHtml(stations.features.find(f=>f.id===id)?.properties.name??'Station '+id);
         resultHtml=`
           <div class="journey-result" data-transfers="${changes}">
             <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+walking)}</strong>
                 <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
             <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Wait ${formatJourneyTime(route.waitTime)}</span><span>Walk ${formatJourneyTime(walking)}</span></div>
+            ${mapped||estimated?`<p class="mode-hint" data-walk-status>${mapped?'Dotted lines: mapped walks on <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. ':''}${estimated?'Some walking distances are straight-line estimates outside mapped coverage.':''}</p>`:''}
             <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
                 const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
                 const badge=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)?color:'#83bfd4';
@@ -1914,6 +1895,7 @@ function setupMapLayers() {
     map.addSource('demand-grid', { type: 'geojson', data: emptyFc });
     map.addSource('journey-points', { type: 'geojson', data: emptyFc });
     map.addSource('journey-route', { type: 'geojson', data: emptyFc });
+    map.addSource('journey-walk', { type: 'geojson', data: emptyFc });
     map.addSource('station-ridership-labels', { type: 'geojson', data: emptyFc });
 
     simulationWorker.postMessage({ type: 'GET_DEMAND_GRID' });
@@ -2018,8 +2000,10 @@ function setupMapLayers() {
     map.addLayer({
         id: 'journey-route', type: 'line', source: 'journey-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#FFFFFF', 'line-width': 6, 'line-dasharray': [0.5, 1.5] }
+        paint: { 'line-color': ['coalesce',['get','color'],'#397979'], 'line-width': 7 }
     });
+    map.addLayer({id:'journey-walk',type:'line',source:'journey-walk',
+        paint:{'line-color':'#213543','line-width':4,'line-dasharray':[0.7,1.2]}});
     map.addLayer({
         id: 'journey-points', type: 'circle', source: 'journey-points',
         paint: { 'circle-radius': 8, 'circle-stroke-width': 2, 'circle-stroke-color': '#fff',
@@ -2240,9 +2224,7 @@ function initSimulationWorker() {
             journeyResult = payload;
             renderJourneyPlannerPanel();
             if (payload.route) {
-                // FIX: Use the strongly-typed JourneyLeg to access coords, removing the need for `any`.
-                const allCoords = payload.route.legs.flatMap((leg: JourneyLeg) => leg.coords);
-                animateRouteDrawing(allCoords);
+                showJourneyOnMap(payload.route,payload.walkAccess??[]);
             }
         } else if (type === 'DEMAND_DETAILS_RESULT') {
             renderDemandDetailsPanel(payload);

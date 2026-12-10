@@ -36,3 +36,5 @@ The local atlas also recognizes when the host/browser already inflated the gzip 
 Full progress reset is per browser: Build & saves → Reset all game progress. It clears Sandbox, Rush Hour and older Bangkok Transit saves without retaining a backup. Only brand-new checkpoints remain, to prevent autosave in older tabs from resurrecting erased progress. The reset link only opens the confirmation.
 
 Sandbox demand now uses official 2025 BMA registered-Thai district population density for the central demand grid. District information is available through Layers → Demand. See [Bangkok data sources](BANGKOK-DATA.md) for the all-50-district join, provenance and demand model limits.
+
+Journey Plan now uses attributed OSM walking topology for covered central-Bangkok station access and exit, not decorative tile positions. A real Chao Phraya bridge route and no connection between visually crossing graph edges are tested. Uncovered estimates are labeled and not painted as mapped walks. Bulk passenger walking and real-world rail route data remain separate work.
