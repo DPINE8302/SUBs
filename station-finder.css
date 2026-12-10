@@ -1,0 +1,27 @@
+.station-find-trigger,.sf-pick,.sf-plan{display:none}
+@media(min-width:1100px){
+ .station-find-trigger{display:inline-flex;align-items:center;gap:.7rem;margin-right:auto;padding:6px 9px 6px 13px;min-height:36px;background:#fffaf0;border:1px solid #aeb9af;color:#253b39;border-radius:20px;pointer-events:auto;font:650 .82rem system-ui;cursor:pointer}
+ .station-find-trigger:disabled{opacity:.55;cursor:not-allowed}
+ .station-find-trigger kbd{font:600 .66rem system-ui;background:#e9eee4;border:1px solid #c5d0c4;border-radius:5px;padding:2px 5px}
+ #map-inspector .sf-pick,#map-inspector .sf-plan{display:inline-flex;justify-content:center;align-items:center;min-height:36px;border:1px solid #a5baaa;border-radius:8px;padding:6px 10px;background:#f4f7ef;color:#164939;font:680 .76rem system-ui;cursor:pointer}
+ #map-inspector .sf-pick{flex:none;width:auto}
+ #map-inspector .sf-plan{margin-top:9px}
+}
+.station-finder{box-sizing:border-box;width:min(450px,92vw);max-height:80dvh;padding:20px;background:#fcfaf3;color:#1d322c;border:1px solid #99aa9e;border-radius:16px;box-shadow:0 20px 80px #192e3429;font:500 .9rem system-ui}
+.station-finder::backdrop{background:#12292554}
+.sf-heading,.station-finder footer{display:flex;align-items:center;justify-content:space-between}
+.sf-heading small{color:#386450;font-size:.65rem;letter-spacing:.12em;font-weight:750}
+.sf-heading h2{margin:2px 0;font-size:1.45rem;letter-spacing:-.045em}
+.sf-close{width:36px;height:36px;border-radius:50%;font-size:1.3rem;background:#edf1e7;color:#284138;border:1px solid #bdcbbf;cursor:pointer}
+#station-finder-input{box-sizing:border-box;width:100%;height:44px;margin:14px 0 8px;padding:8px 12px;border-radius:8px;border:1px solid #819889;background:#fffdf8;color:#192d2b;font:500 1rem system-ui}
+#station-finder-input:focus-visible{outline:2px solid #326f5a;outline-offset:1px}
+#station-finder-list{max-height:min(32dvh,280px);overflow:auto;overscroll-behavior:contain}
+#station-finder-list [role=option]{padding:8px 12px;border:1px solid transparent;border-radius:7px;line-height:1.4;cursor:pointer}
+#station-finder-list [aria-selected=true]{border-color:#c1d7c4;background:#e0eee1;color:#144935;font-weight:700}
+#station-finder-list [role=option]:hover{background:#edf2e8}
+.sf-status{margin:8px 0;color:#426052;font-size:.78rem}
+.station-finder footer{gap:12px;justify-content:start;border-top:1px solid #d7ded1;margin-top:12px;padding-top:10px;color:#4b5e54;font-size:.71rem}
+/* The atlas zoom controls otherwise cover tab labels and trip endpoints. */
+@media(min-width:1100px){
+ body:has(#ui-container[data-panel="open"]:not([data-inspector="route-details"])) .schematic-zoom{left:auto;right:14px}
+}

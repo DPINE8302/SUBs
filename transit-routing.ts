@@ -7,113 +7,130 @@ export type Ride = {lineId:StopId; fromStationId:StopId; toStationId:StopId; fro
 export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number};
 export const TRANSFER_SECONDS=45;
 
-// Each edge is a whole boarding-to-alighting ride. A stop can therefore be
-// finalized without retaining a train identity in the search state. Frequencies
-// model expected waits rather than promising exact departure times.
-export function findFastestJourney(origin:StopId, destination:StopId, linesByStop:(id:StopId)=>Iterable<ServiceLine>):Itinerary|null {
-    if(origin===destination) return {legs:[],totalTime:0,rideTime:0,waitTime:0,transferTime:0};
-    const pending = new Map<StopId,number>([[origin,0]]);
-    const best = new Map<StopId,number>([[origin,0]]);
-    const previous = new Map<StopId,Ride>();
-    while(pending.size) {
-        let current:StopId=origin,bestCost=Infinity;
-        for(const [id,cost] of pending) if(cost<bestCost){current=id;bestCost=cost;}
-        pending.delete(current);
-        if(current===destination){
-            const legs:Ride[]=[];
-            while(current!==origin){
-                const ride=previous.get(current);
-                if(!ride)return null;
-                legs.unshift(ride);current=ride.fromStationId;
-            }
-            const rideTime=legs.reduce((n,l)=>n+l.rideTime,0);
-            const waitTime=legs.reduce((n,l)=>n+l.waitTime,0);
-            const transferTime=legs.reduce((n,l)=>n+l.transferTime,0);
-            return {legs,totalTime:rideTime+waitTime+transferTime,rideTime,waitTime,transferTime};
-        }
-        for(const line of linesByStop(current)){
-            const stops=line.stationDistances;
-            const i=stops.findIndex(s=>s.id===current);
-            if(i<0||stops.length<2||line.length<=0)continue;
-            const waitTime=Math.max(estimatedHeadway(line.length,stops.length,line.targetFleet),line.interval??0)/2;
-            const transferTime=current===origin?0:TRANSFER_SECONDS;
-            for(let j=0;j<stops.length;j++){
-                if(j===i||stops[j].id===current)continue;
-                const rideTime=Math.abs(stops[j].distance-stops[i].distance)/SERVICE_SPEED+Math.max(0,Math.abs(j-i)-1)*SERVICE_DWELL;
-                const candidate=bestCost+rideTime+1.37*waitTime+1.39*transferTime;
-                const to=stops[j].id;
-                if(candidate>=(best.get(to)??Infinity))continue;
-                best.set(to,candidate);pending.set(to,candidate);
-                previous.set(to,{lineId:line.id,fromStationId:current,toStationId:to,
-                    fromIndex:stops[i].index??i,toIndex:stops[j].index??j,rideTime,waitTime,transferTime});
-            }
-        }
-    }
-    return null;
-}
+export const MAX_TRANSFERS=4;
+const freshJourney=():Itinerary=>({legs:[],totalTime:0,rideTime:0,waitTime:0,transferTime:0});
 
 // Shared terminal slot clock. The departure fires on the first simulation
 // tick crossing the slot, and a platform cannot catch an already processed tick.
 export function nextTerminalBoarding(ready:number,interval:number,lastTick:number,tick:number){
-    const nextTickIndex=Math.max(1,Math.ceil((ready-lastTick)/tick));
+    const nextTickIndex=Math.max(1,Math.ceil((ready-lastTick)/tick-1e-11));
     const earliest=lastTick+nextTickIndex*tick;
-    // Select the first scheduled slot crossing at or after that eligible tick.
     const slot=(Math.floor((earliest-tick)/interval)+1)*interval;
     return lastTick+Math.ceil((slot-lastTick)/tick)*tick;
 }
 export type JourneyClock={ready:number;lastTick:number;tick:number};
+type LinesByStop=(id:StopId)=>Iterable<ServiceLine>;
+type Label={cost:number;previous?:Label;ride?:Ride};
+type Board={parent:Label;index:number;costOffset:number;wait:number;transfer:number;scheduled?:number};
 
-// Earliest arrival search: every boarding edge is FIFO. A later arrival at
-// a stop cannot reach the next departure earlier. The unweighted clock here
-// is intentional; minimizing perceived-time cost would need multiple labels.
-export function findClockJourney(origin:StopId,destination:StopId,
-    linesByStop:(id:StopId)=>Iterable<ServiceLine>,clock:JourneyClock):Itinerary|null {
-    if(origin===destination)return {legs:[],totalTime:0,rideTime:0,waitTime:0,transferTime:0};
-    const pending=new Map<StopId,number>([[origin,clock.ready]]);
-    const arrival=new Map(pending);
-    const previous=new Map<StopId,Ride>();
-    while(pending.size){
-        let current:StopId=origin,at=Infinity;
-        for(const [id,time] of pending)if(time<at){current=id;at=time;}
-        pending.delete(current);
-        if(current===destination){
-            const legs:Ride[]=[];
-            while(current!==origin){
-                const leg=previous.get(current);
-                if(!leg)return null;
-                legs.unshift(leg);current=leg.fromStationId;
+// One round per boarding; one scan in each direction of each marked service.
+// Stop order must be railway order with nondecreasing distances (as emitted by
+// the network builder). Whole rides retain original geometry indices, including
+// express skip-stops. FIFO time labels are safe for clock queries. Frequency
+// queries use generalized cost, which is additive when waits are time-invariant.
+// Adapted from the idea of route rounds in Delling, Pajor & Werneck, ALENEX 2012.
+function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock|null,limit:number):Label[]{
+    if(!Number.isInteger(limit)||limit<0||limit>MAX_TRANSFERS)throw new RangeError('Transfer limit must be 0 to 4');
+    if(clock&&(!Number.isFinite(clock.ready)||!Number.isFinite(clock.lastTick)||!Number.isFinite(clock.tick)||clock.tick<=0))
+        throw new RangeError('Invalid journey clock');
+    const start:Label={cost:0};
+    if(origin===destination)return [start];
+    const best=new Map<StopId,number>([[origin,0]]);
+    let marked=new Map<StopId,Label>([[origin,start]]);
+    const frontier:Label[]=[];
+    for(let round=0;round<=limit&&marked.size;round++){
+        const affected=new Map<StopId,ServiceLine>();
+        for(const id of marked.keys())for(const l of linesByStop(id))affected.set(l.id,l);
+        const next=new Map<StopId,Label>();
+        const transfer=round?TRANSFER_SECONDS:0;
+        for(const line of affected.values()){
+            const stops=line.stationDistances,n=stops.length,interval=line.interval??0;
+            if(n<2||line.length<=0)continue;
+            const nominal=estimatedHeadway(line.length,n,line.targetFleet);
+            const estimatedWait=Math.max(interval,nominal)/2;
+            for(const dir of [1,-1]){
+                let board:Board|undefined;
+                for(let i=dir===1?0:n-1;i>=0&&i<n;i+=dir){
+                    const stop=stops[i],offset=dir*(stop.distance/SERVICE_SPEED+i*SERVICE_DWELL);
+                    // Alight before considering boarding here: a zero-distance
+                    // interchange cannot be manufactured by boarding the same stop.
+                    if(board){
+                        const cost=board.costOffset+offset-SERVICE_DWELL;
+                        if(cost+1e-7<(best.get(stop.id)??Infinity)){
+                            const from=stops[board.index];
+                            const ride:Ride={lineId:line.id,fromStationId:from.id,toStationId:stop.id,
+                                fromIndex:from.index??board.index,toIndex:stop.index??i,
+                                rideTime:Math.abs(stop.distance-from.distance)/SERVICE_SPEED+(Math.abs(i-board.index)-1)*SERVICE_DWELL,
+                                waitTime:board.wait,transferTime:board.transfer,scheduledBoarding:board.scheduled};
+                            best.set(stop.id,cost);next.set(stop.id,{cost,previous:board.parent,ride});
+                        }
+                    }
+                    const parent=marked.get(stop.id);
+                    if(!parent||stop.id===destination||i+dir<0||i+dir>=n)continue;
+                    let wait=estimatedWait,scheduled:number|undefined;
+                    if(clock&&interval>0&&(i===0||i===n-1)){
+                        const ready=clock.ready+parent.cost+transfer;
+                        const slot=nextTerminalBoarding(ready,interval,clock.lastTick,clock.tick);
+                        if(nominal<=interval&&line.terminalReady?.[i===0?0:1]!==false){
+                            scheduled=slot;wait=slot-ready;
+                        }else{
+                            // Even if no train is ready, it cannot leave before
+                            // the next legal slot. Its later actual slot is unknown.
+                            wait=nextTerminalBoarding(ready+estimatedWait,interval,clock.lastTick,clock.tick)-ready;
+                        }
+                    }
+                    const costOffset=parent.cost+(clock?transfer+wait:1.39*transfer+1.37*wait)-offset;
+                    if(!board||costOffset<board.costOffset)board={parent,index:i,costOffset,wait,transfer,scheduled};
+                }
             }
-            return {legs,totalTime:at-clock.ready,
-                rideTime:legs.reduce((n,l)=>n+l.rideTime,0),
-                waitTime:legs.reduce((n,l)=>n+l.waitTime,0),
-                transferTime:legs.reduce((n,l)=>n+l.transferTime,0)};
         }
-        const transferTime=current===origin?0:TRANSFER_SECONDS;
-        const ready=at+transferTime;
-        for(const line of linesByStop(current)){
-            const stops=line.stationDistances,i=stops.findIndex(s=>s.id===current);
-            if(i<0||stops.length<2||line.length<=0)continue;
-            const nominal=estimatedHeadway(line.length,stops.length,line.targetFleet);
-            const interval=line.interval??0;
-            // We only publish timed forecasts at dispatched termini. For an
-            // under-fleeted service or intermediate boardings, retain an estimate.
-            const terminal=i===0?0:i===stops.length-1?1:-1;
-            const timed=interval>0&&nominal<=interval&&
-                (terminal===0||terminal===1)&&line.terminalReady?.[terminal]!==false;
-            const scheduledBoarding=timed?nextTerminalBoarding(ready,interval,clock.lastTick,clock.tick):undefined;
-            const waitTime=scheduledBoarding===undefined?Math.max(nominal,interval)/2:scheduledBoarding-ready;
-            for(let j=0;j<stops.length;j++){
-                if(j===i||stops[j].id===current)continue;
-                const rideTime=Math.abs(stops[j].distance-stops[i].distance)/SERVICE_SPEED+Math.max(0,Math.abs(j-i)-1)*SERVICE_DWELL;
-                const to=stops[j].id,next=ready+waitTime+rideTime;
-                if(next>=(arrival.get(to)??Infinity))continue;
-                arrival.set(to,next);pending.set(to,next);
-                previous.set(to,{lineId:line.id,fromStationId:current,toStationId:to,
-                    fromIndex:stops[i].index??i,toIndex:stops[j].index??j,rideTime,waitTime,transferTime,scheduledBoarding});
-            }
+        const improvement=next.get(destination);
+        if(improvement)frontier.push(improvement);
+        next.delete(destination);
+        marked=next;
+    }
+    return frontier;
+}
+function itinerary(label:Label):Itinerary{
+    const result=freshJourney();
+    for(let p:Label|undefined=label;p?.ride;p=p.previous){
+        const l=p.ride;
+        result.legs.push(l);result.rideTime+=l.rideTime;result.waitTime+=l.waitTime;result.transferTime+=l.transferTime;
+    }
+    result.legs.reverse();result.totalTime=result.rideTime+result.waitTime+result.transferTime;
+    return result;
+}
+function fastest(labels:Label[]):Itinerary|null{
+    return labels.length?itinerary(labels[labels.length-1]):null;
+}
+export function findFastestJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,maxTransfers=MAX_TRANSFERS):Itinerary|null{
+    return fastest(scanRounds(origin,destination,linesByStop,null,maxTransfers));
+}
+export function findClockJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock,maxTransfers=MAX_TRANSFERS):Itinerary|null{
+    return fastest(scanRounds(origin,destination,linesByStop,clock,maxTransfers));
+}
+
+// For a flexible departure, return the Pareto set over the supplied instants:
+// leave no earlier, arrive no later and take no more boardings. Exact for these
+// instants and this service model; not a claim of a published Bangkok timetable
+// or a continuous all-departures rRAPTOR profile. Use the single query for a
+// passenger who has already reached the platform.
+export type DepartureOption={departAt:number;arriveAt:number;route:Itinerary};
+export function findClockRange(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock,
+    offsets:readonly number[],maxTransfers=MAX_TRANSFERS):DepartureOption[]{
+    const times=Array.from(new Set([0,...offsets])).sort((a,b)=>b-a);
+    if(times.length>24||times.some(d=>!Number.isFinite(d)||d<0||d>1800))
+        throw new RangeError('At most 24 instants in a 30-minute departure window');
+    const result:DepartureOption[]=[];
+    for(const d of times){
+        const departAt=clock.ready+d;
+        for(const label of scanRounds(origin,destination,linesByStop,{...clock,ready:departAt},maxTransfers)){
+            const route=itinerary(label),arriveAt=departAt+route.totalTime;
+            if(!result.some(o=>o.route.legs.length<=route.legs.length&&o.arriveAt<=arriveAt+1e-7))
+                result.push({departAt,arriveAt,route});
         }
     }
-    return null;
+    return result;
 }
 
 // Keep the same rail-access decision in the planner and Sandbox. The nearest

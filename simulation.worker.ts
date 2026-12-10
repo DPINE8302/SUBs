@@ -10,6 +10,7 @@ import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECOND
 import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
+import { SharedTerminalDispatcher } from './terminal-signals';
 import { servedStops } from './shared-service';
 import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
@@ -33,6 +34,7 @@ interface SimLine {
     id: number | string;
     coords: number[][];
     length: number;
+    sharedWith?:number|string;
     targetFleet: number;
     interval:number;
     service:LineService;
@@ -107,8 +109,8 @@ function loadPlaces(){
         generateMappedDemand();
         refreshBuildingAccess();
         self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
-        self.postMessage({type:'PLACEMAP_DATA',payload:{footprints:data.footprints??[],roads:data.roads??[]}});
-    }).catch(()=>{placesState='unavailable';});
+        self.postMessage({type:'PLACEMAP_DATA',payload:{bbox:data.meta.bbox,footprints:data.footprints??[],roads:data.roads??[]}});
+    }).catch(()=>{placesState='unavailable';self.postMessage({type:'PLACEMAP_UNAVAILABLE'});});
 }
 function generateMappedDemand(){
     const cohort=places!.homes;
@@ -143,6 +145,7 @@ let pace:PlaybackSpeed=1;
 let simTime = 0; // seconds
 let revision = 0;
 const trains: Train[] = [];
+const terminalDispatcher=new SharedTerminalDispatcher();
 const simLines: { [id: number | string]: SimLine } = {};
 const simStations: { [id: number | string]: SimStation } = {};
 const stationQueues: { [stationId: string | number]: Passenger[] } = {};
@@ -418,10 +421,11 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
 
         const stops=servedStops(stationDistances,Number.isInteger(f.properties.sharedWith));
         stops.forEach(stop=>simStations[stop.id].lines.add(id));
-        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
+        simLines[id] = { id, coords: lineCoords, length: lineLength, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
     trains.length = 0;
+    terminalDispatcher.configure(rushEnabled?[]:Object.values(simLines));
     Object.values(simLines).forEach(arrangeFleet);
     const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
     // Rebuild only when tracks or stations change, never for each passenger.
@@ -439,7 +443,7 @@ function arrangeFleet(line: SimLine) {
         const distance = current.length === 0 ? (line.length / line.targetFleet) * i
             : line.stationDistances[0].distance;
         const at=i%2===0?0:line.stationDistances.length-1;
-        const timed=line.interval>0;
+        const timed=line.interval>0||terminalDispatcher.protected(line.id);
         trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:timed?line.stationDistances[at].distance:distance,
             speed:0,direction:timed&&at!==0?-1:1,state:timed?'dwelling':'moving',dwellTimeRemaining:0,
             currentStationIndex:timed?at:-1,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false });
@@ -449,11 +453,11 @@ function arrangeFleet(line: SimLine) {
 
 function serviceSnapshot() {
     const counts:Record<string,{active:number;retiring:number;headway:number|null;platformWait:number|null;
-        missed:number;recent:Departure[]}>={};
+        missed:number;recent:Departure[];signalHeld:number;signalSeconds:number}>={};
     for(const line of Object.values(simLines)){
         const s=line.service;
         counts[line.id]={active:0,retiring:0,headway:s.spacingSamples?s.spacingSum/s.spacingSamples:null,
-            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent};
+            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id)};
     }
     for(const t of trains){
         const count=counts[t.lineId];
@@ -572,6 +576,7 @@ function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number){
 }
 
 function updateTrains() {
+    const clearances=terminalDispatcher.dispatch(simTime,TICK_SECONDS,trains,id=>simLines[id]);
     let distanceTraveledThisTick = 0;
     trains.forEach(t => {
         const line = simLines[t.lineId];
@@ -585,7 +590,12 @@ function updateTrains() {
                 if(terminal!==-1){
                     if(t.retiring&&!t.passengers.length){t.retired=true;return;}
                     let boarded=0;
-                    if(line.interval>0){
+                    if(terminalDispatcher.protected(line.id)){
+                        const clearance=clearances.get(t.id);
+                        if(!clearance)return;
+                        if(clearance.slot!==null)line.service.slot[terminal]=clearance.slot;
+                        boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                    }else if(line.interval>0){
                         const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
                         if(slot===null||line.service.slot[terminal]===slot)return;
                         line.service.slot[terminal]=slot;
@@ -735,7 +745,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
         return;
     }
 
-    const boardingPassengers=line.interval>0&&terminalIndex(train,line)!==-1?0:boardPassengers(train,line,station.id);
+    const boardingPassengers=(line.interval>0||terminalDispatcher.protected(line.id))&&terminalIndex(train,line)!==-1?0:boardPassengers(train,line,station.id);
 
     // Calculate dwell time
     let dwellTime = BASE_DWELL_TIME + (alightingPassengers.length + boardingPassengers) * 0.2;
@@ -891,7 +901,9 @@ function servicesForClock(){
     const ready=new Map<string|number,[boolean,boolean]>();
     for(const train of trains){
         if(train.retiring||train.retired||train.state!=='dwelling'||train.dwellTimeRemaining>TICK_SECONDS)continue;
-        const line=simLines[train.lineId];if(!line?.interval)continue;
+        const line=simLines[train.lineId];if(!line?.interval||terminalDispatcher.protected(line.id))continue;
+        // On a shared track the other train's clearance isn't known yet. Keep
+        // the headway estimate, not a guaranteed scheduled boarding instant.
         const terminal=terminalIndex(train,line);if(terminal===-1)continue;
         const sides=ready.get(line.id)??[false,false];
         sides[terminal]=true;ready.set(line.id,sides);

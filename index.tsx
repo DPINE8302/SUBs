@@ -16,6 +16,9 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective, connectedTrackCount } from './first-service';
+import {STARTER_LOCAL_TRAINS} from './operating-lab';
+import { quoteTrack, surveyCaption, QUOTE_FORMATTER } from './construction-quote';
+import { surveyClient } from './construction-survey-client';
 import { BLUE_CORRIDOR_COST, blueCorridorLayout } from './blue-corridor';
 import { connectedStopCount } from './shared-service';
 import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
@@ -38,6 +41,9 @@ let completedSessionTrips = 0;
 let missionSignature = '';
 
 // --- CONSTANTS ---
+import {createStationFinder} from './station-finder';
+import './station-finder.css';
+
 const SNAP_THRESHOLD = 15; // pixels
 const ROUTE_COLORS = ['#007B6B', '#C44E25', '#2F66AF', '#82619F', '#747F2C', '#9F4268'];
 const DEPTH_COST_COLORS = ['#D3C0FF', '#B388FF', '#9575CD', '#7E57C2', '#673AB7', '#512DA8', '#311B92'];
@@ -79,7 +85,7 @@ let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: 
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 let stationRidership: { [key: string]: number } = {};
 let lineRidership: { [key: string]: number } = {};
-type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;
+type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;signalHeld?:number;signalSeconds?:number;
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
 let routePanelSignature = '';
@@ -142,6 +148,7 @@ let quickUndo:HTMLButtonElement;
 let selectedStationId:number|string|null=null;
 let panelOpen=false;
 let stationSignature='';
+let finder:ReturnType<typeof createStationFinder>;
 let buildTrackBtn: HTMLButtonElement, buildStationBtn: HTMLButtonElement, deleteBtn: HTMLButtonElement;
 let undoPointBtn: HTMLButtonElement;
 let drawingControls: HTMLDivElement;
@@ -203,27 +210,44 @@ function updateDataSource(sourceId: string, data: any) {
 
 
 // --- LOGIC ---
-function calculateCost(points = drawingLinePoints) {
-    if(points.length < 2) return 0;
-
-    let totalDistance = 0;
-    for (let i = 0; i < points.length - 1; i++) {
-        totalDistance += turfDistance(points[i], points[i + 1]);
-    }
-
-    const depthMultiplier = 1 + (Math.abs(elevation) / 40) * 2; // Heavier penalty for depth
-    const methodMultiplier = buildMethod === 'tbm' ? 1.8 : buildMethod === 'viaduct' ? 1.4 : 1.0;
-    const trackCountMultiplier = trackCount === 'single' ? 1.0 : (trackCount === 'parallel' ? 1.9 : 3.5);
-    const baseCostPerMeter = 5000; // Base cost in dollars per meter
-
-    const totalCost = totalDistance * baseCostPerMeter * depthMultiplier * methodMultiplier * trackCountMultiplier;
-    return totalCost;
+const constructionSurvey=surveyClient(()=>{if(mode==='draw-track'&&costDisplay)updateCostDisplay();});
+let surveyWorker:Worker|undefined;
+function initConstructionSurvey(footprints:number[][][],bbox:number[]){
+    try{
+        surveyWorker?.terminate();
+        surveyWorker=new Worker(new URL('./construction-survey.worker.ts',import.meta.url),{type:'module'});
+        const w=surveyWorker;constructionSurvey.bind(m=>w.postMessage(m));
+        w.onmessage=e=>{
+            if(e.data.type==='ready')constructionSurvey.ready();
+            else if(e.data.type==='result')constructionSurvey.receive(e.data.revision,e.data.result);
+            else if(e.data.type==='error'){w.terminate();constructionSurvey.fail();}
+        };
+        w.onerror=()=>{w.terminate();constructionSurvey.fail();};
+        w.postMessage({type:'init',footprints,bbox});
+    }catch{constructionSurvey.fail();}
 }
-
-function updateCostDisplay(points?: number[][]) {
-    const cost = calculateCost(points);
-    costDisplay.textContent = `Blueprint: ${formatCurrency(cost)}`;
-    if(mapPrice)mapPrice.textContent=formatCurrency(cost);
+function placedQuote(){
+    let meters=0;
+    for(let i=1;i<drawingLinePoints.length;i++)meters+=turfDistance(drawingLinePoints[i-1],drawingLinePoints[i]);
+    return quoteTrack(meters,buildMethod,elevation,trackCount,constructionSurvey.get());
+}
+function updateCostDisplay() {
+    if(!costDisplay)return;
+    constructionSurvey.set(drawingLinePoints);
+    const q=placedQuote(), hasLine=drawingLinePoints.length>=2, pending=hasLine&&!q.canFinish;
+    const amount=QUOTE_FORMATTER.format(q.total);
+    const over=hasLine&&!pending&&q.total>simulationProgress.budget;
+    costDisplay.textContent=pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
+    costDisplay.dataset.quoteTotal=pending?'':String(q.total);
+    costDisplay.dataset.surveyCoverage=q.coverage;costDisplay.dataset.overBudget=String(over);
+    const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
+    if(breakdown)breakdown.textContent=hasLine&&!pending?'Civil '+QUOTE_FORMATTER.format(q.civil)+' · Mapped mitigation '+QUOTE_FORMATTER.format(q.mappedMitigation):'';
+    const notes=document.querySelector<HTMLElement>('[data-site-survey]');
+    if(notes)notes.textContent=hasLine?surveyCaption(q):'Only placed points are billed. The cursor is a guide.';
+    if(mapPrice){mapPrice.textContent=pending?'Surveying…':hasLine?(over?'Over budget · ':'')+formatCurrency(q.total):'No track yet';
+        mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
+    if(finishLineBtn)finishLineBtn.disabled=!hasLine||!q.canFinish||over;
+    if(quickFinish)quickFinish.disabled=!hasLine||!q.canFinish||over;
 }
 
 function currentLayout(): Layout {
@@ -257,6 +281,10 @@ function updateProgressDisplay() {
     timeDisplay.textContent = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     timeDisplay.title='Day '+day+' · 1 real second ≈ '+gameMinutesPerRealSecond(playbackPace)+' game minutes';
     budgetDisplay.textContent=formatCurrency(budget);
+    if(mode==='draw-track'&&drawingLinePoints.length>=2&&costDisplay?.dataset.quoteTotal){
+        const over=Number(costDisplay.dataset.quoteTotal)>budget;
+        if(String(over)!==costDisplay.dataset.overBudget)updateCostDisplay();
+    }
     updateFundingDisplay();
     const farePicker=document.querySelector<HTMLSelectElement>('[data-fare-policy]');
     const activeFare=String(fareCents(simulationProgress.fareCents));
@@ -333,7 +361,7 @@ function startDemo(express=false) {
                 properties:{id:2,color:'#C44E25',cost:0,fleet:4,sharedWith:1}}
         ]:coordinates.slice(1).map((end,i)=>({
             type:'Feature',id:i+1,geometry:{type:'LineString',coordinates:[coordinates[i],end]},
-            properties:{id:i+1,color:i===0?'#007B6B':'#C44E25',cost:turfDistance(coordinates[i],end)*5000,fleet:4}
+            properties:{id:i+1,color:i===0?'#007B6B':'#C44E25',cost:turfDistance(coordinates[i],end)*5000,fleet:STARTER_LOCAL_TRAINS}
         }))
     }));
     removePracticeSites();
@@ -418,10 +446,12 @@ function updateSimulationNetwork(persist = true) {
 }
 
 function updateDrawingUIState() {
+    if(finder)finder.trigger.disabled=!map?.getSource('stations')||mode!=='none';
     if (undoPointBtn) undoPointBtn.disabled = drawingLinePoints.length < 1;
     if (finishLineBtn) finishLineBtn.disabled = drawingLinePoints.length < 2;
     if(quickUndo)quickUndo.disabled=drawingLinePoints.length<1;
     if(quickFinish)quickFinish.disabled=drawingLinePoints.length<2;
+    if(mode==='draw-track')updateCostDisplay();
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     if(!modeHint)return;
     const hints: Record<Mode, string> = {
@@ -479,12 +509,13 @@ function renderStationDetails(){
         if(leftPanelMode==='station-details')showPanel(false);
         return;
     }
-    const routes=lines.features.filter(line=>{
+    // Rebuild service membership on layout edits, not every simulation tick.
+    const sig=JSON.stringify([simulationRevision,station.id,station.properties.name]);
+    if(sig!==stationSignature){
+      const routes=lines.features.filter(line=>{
         const ids=line.geometry.coordinates.map(c=>stations.features.find(s=>s.geometry.coordinates.every((n,i)=>n===c[i]))?.id).filter(n=>n!==undefined);
         return line.properties.sharedWith&&ids.length>2?(ids[0]===station.id||ids.at(-1)===station.id):ids.includes(station.id);
     });
-    const sig=JSON.stringify([station.id,routes.map(f=>f.id)]);
-    if(sig!==stationSignature){
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
           <div><h3>${escapeHtml(station.properties.name)}</h3><small>${routes.length>1?'Interchange':'Station'}</small></div>
@@ -493,7 +524,11 @@ function renderStationDetails(){
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
             const isExpress=!!line.properties.sharedWith;
             return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(serviceName(line))}"><b>${isExpress?'E'+Number(line.properties.sharedWith):'L'+Number(line.id)}</b>${isExpress?'Express':'Local'}</button>`;
-          }).join('')||'<p class="mode-hint">No service yet</p>'}</div>`;
+          }).join('')||'<p class="mode-hint">No service yet</p>'}</div><button type="button" class="sf-plan">Plan a trip from here</button>`;
+        stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
+            setLeftPanelMode('journey-planner');journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
+            journeyDestination=null;journeyResult=null;renderJourneyPlannerPanel();finder.open('destination');
+        };
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach(button=>button.onclick=()=>{
             setLeftPanelMode('route-details');setSelectedLine(Number(button.dataset.stationService));
         });
@@ -601,6 +636,7 @@ function setMode(newMode: Mode) {
     
     if(mode !== 'draw-track') {
         drawingLinePoints = [];
+        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         updateDataSource('drawing-line', { type: 'FeatureCollection', features: [] });
     }
     updateDrawingUIState();
@@ -609,7 +645,10 @@ function setMode(newMode: Mode) {
 function handleFinishLineClick() {
     if (drawingLinePoints.length < 2) return;
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
-    const cost = calculateCost();
+    constructionSurvey.set(drawingLinePoints);
+    const q=placedQuote();
+    if(!q.canFinish){updateCostDisplay();return;}
+    const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
     payForConstruction(cost);
 
@@ -640,6 +679,7 @@ function handleFinishLineClick() {
 function handleUndoPointClick() {
     if (drawingLinePoints.length > 0) {
         drawingLinePoints.pop();
+        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
             type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
         } : { type: 'FeatureCollection', features: [] });
@@ -787,6 +827,19 @@ function planJourney() {
     });
 }
 
+function fitDesktopJourney(){
+    const route=journeyResult?.route;
+    if(!route||!map?.getSource('lines')||!matchMedia('(min-width:1100px)').matches)return;
+    const coords=route.legs.flatMap(leg=>leg.coords).concat(
+        (journeyResult.walkAccess??[]).flatMap(w=>w.coords),
+        journeyOrigin?[journeyOrigin.coordinates]:[],journeyDestination?[journeyDestination.coordinates]:[]);
+    if(!coords.length)return;
+    const b=new maplibregl.LngLatBounds();
+    for(const p of coords)b.extend([p[0],p[1]]);
+    const left=Math.ceil(leftPanelContainer.getBoundingClientRect().right+48);
+    map.fitBounds(b,{padding:{top:110,bottom:112,left,right:100},duration:0,retainPadding:false,maxZoom:15});
+}
+
 function showJourneyOnMap(route:JourneyRoute,walks:WalkJourney[]){
     const valid=(coords:number[][])=>coords.length>=2;
     const line=(coords:number[][],properties:Record<string,unknown>):Feature<LineString>=>({type:'Feature',geometry:{type:'LineString',coordinates:coords},properties});
@@ -836,12 +889,12 @@ function onMapMouseMove(e: any) {
     }
 
     if (drawingLinePoints.length > 0) {
-        const currentPoints = [...drawingLinePoints, snappedPoint];
-        updateDataSource('drawing-line', {
+        const currentPoints = [drawingLinePoints.at(-1),snappedPoint];
+        updateDataSource('drawing-guide', {
             type: 'Feature',
             geometry: { type: 'LineString', coordinates: currentPoints }
         });
-        updateCostDisplay(currentPoints);
+        // Hover shows a guide only. The price next to Finish always matches the placed vertices.
     }
 }
 
@@ -904,6 +957,7 @@ function onMapClick(e: any) {
         if (previous && turfDistance(previous, finalPoint) < 1) return;
         if (drawingLinePoints.length >= 500) { modeHint.textContent = '500 points reached. Finish this track before starting another.'; return; }
         drawingLinePoints.push(finalPoint);
+        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
             type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
         } : { type: 'FeatureCollection', features: [] });
@@ -1567,7 +1621,8 @@ function renderRouteDetailsPanel() {
     setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
     setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
     setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
-    setText('[data-slot-summary]',interval?formatNumber(running.missed??0)+' slots missed · trains wait at terminals for departures.':'Auto release at terminals; no reserved slots.');
+    const signalMessage=(running.signalSeconds||running.signalHeld)?' Shared track: '+formatNumber(running.signalHeld??0)+' held now · '+formatNumber(running.signalSeconds??0)+' train-s at signal.':'';
+    setText('[data-slot-summary]',(interval?formatNumber(running.missed??0)+' slots not dispatched on time.':'Auto release at terminals; no reserved slots.')+signalMessage);
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
     const departs=(running.recent??[]).slice().reverse();
     const rowsLog=departs.map(d=>{
@@ -1689,13 +1744,18 @@ function renderJourneyPlannerPanel() {
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
     container.innerHTML=`
         <h3>Journey Planner</h3>
-        <div class="journey-leg"><span class="leg-icon origin"></span><button id="set-origin-btn">${escapeHtml(originText)}</button></div>
-        <div class="journey-leg"><span class="leg-icon dest"></span><button id="set-dest-btn">${escapeHtml(destText)}</button></div>
+        <div class="journey-leg"><span class="leg-icon origin"></span><button id="set-origin-btn">${escapeHtml(originText)}</button><button type="button" class="sf-pick" data-pick-station="origin" aria-label="Search origin stations">Find</button></div>
+        <div class="journey-leg"><span class="leg-icon dest"></span><button id="set-dest-btn">${escapeHtml(destText)}</button><button type="button" class="sf-pick" data-pick-station="destination" aria-label="Search destination stations">Find</button></div>
         <div class="journey-actions">${example?'<button id="example-trip-btn" class="primary">Try demo trip</button>':''}<button id="clear-journey-btn">Clear</button></div>
         <div id="journey-results-container">${resultHtml}</div>`;
+    container.querySelectorAll<HTMLButtonElement>('[data-pick-station]').forEach(b=>b.onclick=()=>finder.open(b.dataset.pickStation as 'origin'|'destination'));
     document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
     document.getElementById('clear-journey-btn').onclick=clearJourney;
+    if(journeyResult?.route){
+        const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitDesktopJourney;
+        container.querySelector('.journey-result')!.append(fit);
+    }
     const demo=document.getElementById('example-trip-btn');
     if(demo)demo.onclick=()=>{
         journeyOrigin={type:'Point',coordinates:demoCoordinates[0]};
@@ -1713,6 +1773,32 @@ function renderUI() {
     masthead.className = 'subway-masthead';
     masthead.innerHTML='<div class="subway-title">Bangkok Transit</div><div class="clock-slot"></div>';
     uiContainer.appendChild(masthead);
+    finder=createStationFinder({host:masthead,
+        stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
+        canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]'),
+        select:(id,purpose)=>{
+            const stop=stations.features.find(s=>s.id===id);
+            if(!stop||!map?.getSource('stations')||mode!=='none')return;
+            if(purpose==='inspect'){
+                if(!stationsToggle.checked){stationsToggle.checked=true;handleLayerToggle();}
+                if(selectedStationId!==null&&selectedStationId!==id)map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
+                selectedStationId=id;map.setFeatureState({source:'stations',id},{selected:true});
+                setLeftPanelMode('station-details');renderStationDetails();
+                const [lng,lat]=stop.geometry.coordinates;
+                requestAnimationFrame(()=>{
+                    map.resize?.();
+                    map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
+                        padding:{top:90,bottom:95,left:345,right:45},duration:0,retainPadding:false,maxZoom:15});
+                    stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')?.focus({preventScroll:true});
+                });
+            }else{
+                const point:Point={type:'Point',coordinates:[...stop.geometry.coordinates]};
+                if(purpose==='origin')journeyOrigin=point;else journeyDestination=point;
+                planJourney();renderJourneyPlannerPanel();
+                journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-pick-station="'+(purpose==='origin'?'destination':'origin')+'"]')?.focus({preventScroll:true});
+            }
+        }});
+
     // Left Panel Container
     leftPanelContainer = document.createElement('div');
     leftPanelContainer.className = 'panel left-panel';
@@ -1829,7 +1915,9 @@ function renderUI() {
     const costContainer = document.createElement('div');
     costContainer.className = 'info-display';
     costDisplay = document.createElement('span');
+    costContainer.classList.add('construction-quote');
     costContainer.appendChild(costDisplay);
+    costContainer.insertAdjacentHTML('beforeend','<small data-site-breakdown></small><small data-site-survey></small>');
     constructionOptions.appendChild(costContainer);
     
     constructionOptions.insertAdjacentHTML('beforeend', `
@@ -1871,13 +1959,14 @@ function renderUI() {
             const slider = document.querySelector<HTMLInputElement>('#elevation-slider')!;
             slider.min = val === 'viaduct' ? '0' : '-40';
             slider.max = val === 'viaduct' ? '40' : '0';
-            elevation = val === 'viaduct' ? 12 : 0;
+            elevation = val === 'viaduct' ? 12 : val === 'tbm' ? -12 : 0;
+            if(val==='tbm')slider.max='-1';
             slider.value = String(elevation);
             document.getElementById('elevation-value').textContent = `${elevation}m`;
             updateCostDisplay();
         };
         const label = document.createElement('label');
-        label.htmlFor = `method-${val}`; label.textContent = val === 'cut-and-cover' ? 'Cut & Cover' : val === 'viaduct' ? 'Viaduct' : 'TBM';
+        label.htmlFor = `method-${val}`; label.textContent = val === 'cut-and-cover' ? 'Cut & Cover' : val === 'viaduct' ? 'Viaduct' : 'Bored tunnel';
         buildMethodContainer.appendChild(input);
         buildMethodContainer.appendChild(label);
     });
@@ -2070,7 +2159,7 @@ function renderUI() {
     renderFirstService();
     document.addEventListener('keydown', event => {
         const target = event.target as HTMLElement | null;
-        if (!map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
+        if (document.querySelector('dialog.station-finder[open]') || !map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
             target?.closest('input,select,textarea,[contenteditable]') ||
             document.querySelector('.modal-backdrop[style*="flex"]')) return;
         if (event.key === 'Escape' && mode !== 'none') { setMode('none'); return; }
@@ -2098,6 +2187,7 @@ function setupMapLayers() {
     map.addSource('lines', { type: 'geojson', data: lines });
     map.addSource('stations', { type: 'geojson', data: stations });
     map.addSource('drawing-line', { type: 'geojson', data: emptyFc });
+    map.addSource('drawing-guide',{type:'geojson',data:emptyFc});
     map.addSource('trains', { type: 'geojson', data: trains });
     map.addSource('demand-grid', { type: 'geojson', data: emptyFc });
     map.addSource('journey-points', { type: 'geojson', data: emptyFc });
@@ -2183,10 +2273,12 @@ function setupMapLayers() {
         },
         paint: { 'text-color': '#000', 'text-halo-color': '#fff', 'text-halo-width': 1.5 }
     });
+    map.addLayer({id:'drawing-guide-layer',type:'line',source:'drawing-guide',paint:{'line-color':'#5396a0','line-width':2,'line-dasharray':[2,3]}});
+    map.getCanvas().addEventListener('pointerleave',()=>{if(mode==='draw-track')updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});});
     map.addLayer({
         id: 'drawing-layer-main', type: 'line', source: 'drawing-line',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#007AFF', 'line-width': 3, 'line-dasharray': [2, 2] },
+        paint: { 'line-color': '#00766b', 'line-width': 4 },
     });
     if(map instanceof SchematicMap){
         map.addLayer({id:'trains-layer',source:'trains'});
@@ -2441,7 +2533,10 @@ function initSimulationWorker() {
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
+        } else if(type==='PLACEMAP_UNAVAILABLE'){
+            constructionSurvey.fail();
         } else if(type==='PLACEMAP_DATA'){
+            initConstructionSurvey(payload.footprints,payload.bbox);
             mappedBuildings={type:'FeatureCollection',features:payload.footprints.map((ring:number[][])=>
                 ({type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}))};
             updateDataSource('mapped-buildings',mappedBuildings);

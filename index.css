@@ -195,6 +195,11 @@ label {
     font-size: 13px;
 }
 
+.construction-quote{display:grid;gap:5px;text-align:start;font-variant-numeric:tabular-nums}
+.construction-quote>span{font-weight:650}
+.construction-quote small{color:var(--text-secondary);font:500 12px/1.42 system-ui,sans-serif}
+.construction-quote small:empty{display:none}
+
 .segmented-control {
     display: flex;
     width: 100%;
@@ -858,3 +863,14 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
  body:has(#ui-container[data-experience="arl"][data-inspector="construction"][data-panel="open"]) .schematic-zoom{left:auto;right:14px;}
 }
 #ui-container[data-experience="arl"] .arl-links a{color:inherit;text-underline-offset:.15em}
+/* Keep the working drawing options legible on the paper map, including local/offline fonts. */
+#map-inspector .construction-quote{padding:10px 12px;background:#eef3e9;border:1px solid #bdccbf;border-radius:9px;color:#173c35;font:650 14px/1.35 -apple-system,"Segoe UI",Arial,"DejaVu Sans",sans-serif}
+#map-inspector .construction-quote small{color:#435e55;font:500 12px/1.4 -apple-system,"Segoe UI",Arial,"DejaVu Sans",sans-serif}
+#construction-options>label,#construction-options .segmented-control label{color:#324a43}
+#construction-options .segmented-control input:checked+label{color:#fff;background:#14624f}
+#construction-options .drawing-controls button{background:#f1f2e9;border:1px solid #aab9ae;color:#19382f}
+#construction-options .drawing-controls button:disabled{color:#687b71;opacity:.65}
+#construction-options .drawing-controls button:last-child:not(:disabled){color:#fff;background:#006c59;border-color:#006c59}
+@media(min-width:1100px){body:has(#ui-container[data-panel="open"][data-inspector="construction"]) .schematic-zoom{left:auto;right:14px}}
+
+#map-inspector .construction-quote [data-over-budget=true]{color:#8c3c22}

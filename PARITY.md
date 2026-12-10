@@ -54,3 +54,5 @@ Central Sandbox now draws origins and destinations from actual tagged OSM proper
 - Economics: show fares, service support, operations and capital separately. Validate runs against the same simulated time window before changing the financial scale.
 - Geography: distinguish mapped geometry, observed counts and generated travel behavior. Use footprint and water coverage in construction decisions; do not infer absence from missing mapping.
 - Operations and desktop: reserve track space before releasing competing trains and measure what the operator actually sees in a running scenario, not just project file counts.
+
+The full user-supplied acceptance checklist is tracked in [ACCEPTANCE.md](ACCEPTANCE.md); passing tests in this project does not establish parity with the reference game.

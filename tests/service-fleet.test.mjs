@@ -13,6 +13,7 @@ import * as simClock from '../simulation-clock.ts';
 import * as funding from '../city-funding.ts';
 import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
+import * as signals from '../terminal-signals.ts';
 import * as shared from '../shared-service.ts';
 import * as rushService from '../rush-hour.ts';
 import * as sandbox from '../sandbox-demand.ts';
@@ -30,7 +31,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -347,4 +348,50 @@ test('historical replay boards real station pairs, conserves trips, and responds
     assert.ok(strong.arrived>limited.arrived,JSON.stringify({limited,strong}));
     assert.ok(strong.arrived>3500,JSON.stringify(strong));
     assert.equal(strong.waiting,0);
+});
+
+test('shared terminal worker dispatches one pattern first, then the other after actual outbound clearance rather than dropping its slot',()=>{
+  const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+  const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+(i+1)}}));
+  const serviceLines=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+    properties:{id,interval:120,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:serviceLines,stations:stops,revision:3});
+  w.send('PLAN_JOURNEY',{origin:a,destination:b,request:54});
+  const plan=w.last('JOURNEY_PLAN_RESULT').route;
+  assert.ok(plan?.legs.length);
+  assert.equal(plan.legs[0].scheduledBoarding,undefined,'no exact on-time boarding claims across a contested shared throat');
+  w.send('START');
+  for(let i=0;i<10;i++)w.tick();
+  const start=w.last('TICK').services;
+  assert.equal(start[1].recent.length,2);assert.equal(start[2].recent.length,0);
+  assert.equal(start[2].signalHeld,2);
+  assert.equal(start[2].missed,2);
+  let released;
+  const movements=[];
+  for(let i=0;i<7;i++){
+    w.tick();const t=w.last('TICK');
+    movements.push({at:t.simTime,held:t.services[2].signalHeld,first:t.services[2].recent[0]?.at});
+    if(t.services[2].recent.length){released=t;break;}
+  }
+  assert.ok(released,'late service must run before the next 120s slot');
+  assert.equal(released.services[2].recent.length,2);
+  const later=released.services[2].recent[0].at;
+  assert.ok(later>120&&later<240);
+  assert.equal(released.services[2].signalHeld,0);
+  assert.equal(released.services[2].signalSeconds,2*(later-120));
+  assert.equal(start[1].recent[0].at,120);
+  assert.ok(movements.some(m=>m.held===2),'a reserved train cannot depart while leader remains inside protected distance');
+});
+
+test('shared automatic local and express start from terminal sidings instead of stacking two moving trains at the same point',()=>{
+  const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+  const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+(i+1)}}));
+  const rail=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},properties:{id,interval:0,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:rail,stations:stops,revision:3});w.send('START');w.tick();
+  let t=w.last('TICK');assert.equal(t.services[1].recent.length,2);assert.equal(t.services[2].signalHeld,2);
+  for(let i=0;i<6;i++)w.tick();
+  t=w.last('TICK');
+  assert.equal(t.services[2].recent.length,2);
+  assert.ok(t.services[2].recent.every(d=>d.at>12));
+  assert.equal(t.services[2].missed,0);
 });
