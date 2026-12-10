@@ -10,3 +10,5 @@
 The consolidated game uses the MapLibre-based edition as its engine, brings over the elevated construction and touch snapping from the [second edition source](https://github.com/DPINE8302/SUBs-2.0/tree/ffdc1e34), and keeps the existing GitHub Pages URL. Mapping uses OpenFreeMap / OpenStreetMap with on-map attribution. No map account required.
 
 Node 22: `npm ci`, `npm run dev` to play locally, `npm test` for unit tests, and `npm run build` to create the static build.
+
+**Service control:** Choose Analyze, then select a line. Change its assigned fleet from one to eight trains while the simulation is running or paused. Crew cost is charged per dispatched train per game hour, in addition to station and distance costs. Trains marked for withdrawal finish carrying passengers and leave at a terminal. Spacing is a simplified estimate, not a live timetable.

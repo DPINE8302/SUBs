@@ -1,3 +1,4 @@
+import { fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL, estimatedHeadway } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
 
@@ -18,6 +19,7 @@ interface SimLine {
     id: number | string;
     coords: number[][];
     length: number;
+    targetFleet: number;
     stationDistances: { id: number | string; distance: number }[];
 }
 
@@ -41,6 +43,8 @@ interface Train {
     currentStationIndex: number;
     passengers: Passenger[];
     capacity: number;
+    retiring: boolean;
+    retired?: boolean;
 }
 
 interface Route {
@@ -118,10 +122,9 @@ const TIME_MULTIPLIER = 120;
 const TICK_SECONDS = (SIM_TICK_MS / 1000) * TIME_MULTIPLIER;
 
 const TRAIN_ACCELERATION = 0.8; // m/s^2
-const MAX_TRAIN_SPEED = 22.22; // m/s (80 km/h)
-const BASE_DWELL_TIME = 20; // seconds
+const MAX_TRAIN_SPEED = SERVICE_SPEED; // m/s (80 km/h)
+const BASE_DWELL_TIME = SERVICE_DWELL; // seconds
 const TRAIN_CAPACITY = 200;
-const TRAINS_PER_LINE = 4;
 const FARE_PER_KM = 0.15; // $ per passenger-km
 const OPEX_PER_TRAIN_KM = 5; // $
 const OPEX_PER_STATION_HOUR = 50; // $
@@ -196,6 +199,14 @@ self.onmessage = (e) => {
             revision = payload.revision;
             if (payload.persist !== false) sendCheckpoint('build');
             break;
+        case 'SET_FLEET': {
+            const line = simLines[payload.id];
+            if (!line || line.stationDistances.length < 2) break;
+            line.targetFleet = fleetSize(payload.count);
+            arrangeFleet(line);
+            publishServiceState();
+            break;
+        }
         case 'BUILD_INFRASTRUCTURE':
             budget -= payload.cost;
             break;
@@ -250,22 +261,38 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
             }
         }
 
-        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances };
+        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances, targetFleet: fleetSize(f.properties.fleet) };
     });
 
-    // Spawn/despawn trains
     trains.length = 0;
-    Object.values(simLines).forEach(line => {
-        if (line.stationDistances.length < 2) return;
-        for (let i = 0; i < TRAINS_PER_LINE; i++) {
-            trains.push({
-                id: nextTrainId++, lineId: line.id,
-                distanceAlongLine: (line.length / TRAINS_PER_LINE) * i,
-                speed: 0, direction: 1, state: 'moving', dwellTimeRemaining: 0,
-                currentStationIndex: -1, passengers: [], capacity: TRAIN_CAPACITY,
-            });
-        }
-    });
+    Object.values(simLines).forEach(arrangeFleet);
+    publishServiceState();
+}
+
+function arrangeFleet(line: SimLine) {
+    if (line.stationDistances.length < 2 || line.length <= 0) return;
+    const current = trains.filter(t => t.lineId === line.id && !t.retired);
+    current.forEach((t, i) => { t.retiring = i >= line.targetFleet; });
+    for (let i = current.length; i < line.targetFleet; i++) {
+        const distance = current.length === 0 ? (line.length / line.targetFleet) * i
+            : line.stationDistances[0].distance;
+        trains.push({ id: nextTrainId++, lineId: line.id, distanceAlongLine: distance,
+            speed:0, direction:1, state:'moving', dwellTimeRemaining:0,
+            currentStationIndex:-1, passengers:[], capacity:TRAIN_CAPACITY, retiring:false });
+    }
+}
+
+function serviceSnapshot() {
+    const counts: Record<string, {active: number; retiring: number}> = {};
+    for (const t of trains) {
+        const count = counts[t.lineId] ??= {active:0,retiring:0};
+        count.active++;
+        if (t.retiring) count.retiring++;
+    }
+    return counts;
+}
+function publishServiceState() {
+    self.postMessage({type:'SERVICE_STATE',payload:serviceSnapshot()});
 }
 
 function createDemandGrid() {
@@ -314,6 +341,7 @@ function simulationTick() {
     spawnPassengers(currentHour);
     updateTrains();
     updateEconomics();
+    for (let i = trains.length - 1; i >= 0; i--) if (trains[i].retired) trains.splice(i,1);
     checkForIncidents();
 
     // Prepare data for main thread
@@ -339,6 +367,7 @@ function simulationTick() {
             revision,
             simTime,
             stationQueues: queueSizes,
+            services: serviceSnapshot(),
             totalRidership,
             budget,
             cashflowPerHour,
@@ -464,10 +493,17 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
         }
     });
     
+    // Withdraw only after delivering everyone, at a terminal. Never strand a rider.
+    if (train.retiring && !train.passengers.length &&
+        (train.currentStationIndex === 0 || train.currentStationIndex === line.stationDistances.length - 1)) {
+        train.retired = true;
+        return;
+    }
+
     // 2. Boarding
     let boardingPassengers = 0;
     const queue = stationQueues[station.id];
-    if (queue) {
+    if (queue && !train.retiring) {
         stationQueues[station.id] = queue.filter(p => {
             if (train.passengers.length >= train.capacity) return true;
             if (!p.route) { // Passenger needs a route
@@ -572,7 +608,7 @@ function findRoute(originId: string | number, destId: string | number): Route | 
 // --- ECONOMICS & INCIDENTS ---
 
 function updateEconomics() {
-    const opexThisTick = (totalTrainKm * OPEX_PER_TRAIN_KM) + (Object.keys(simStations).length * OPEX_PER_STATION_HOUR / 3600 * TICK_SECONDS);
+    const opexThisTick = (totalTrainKm * OPEX_PER_TRAIN_KM) + (Object.keys(simStations).length * OPEX_PER_STATION_HOUR + trains.length * TRAIN_CREW_PER_HOUR) / 3600 * TICK_SECONDS;
     totalOpex += opexThisTick;
     budget -= opexThisTick;
     totalTrainKm = 0; // Reset for next tick calculation
@@ -785,7 +821,10 @@ function reconstructJourneyPath(cameFrom: Map<any, any>, currentId: any): Journe
         currentId = from;
     }
 
-    const waitTime = legs.length * 90; // Avg 1.5 min wait per transfer
+    const waitTime = legs.reduce((sum, leg) => {
+        const line = simLines[leg.lineId];
+        return sum + estimatedHeadway(line.length,line.stationDistances.length,line.targetFleet) / 2;
+    },0); // half the nominal headway for each boarding
     return {
         legs,
         rideTime,

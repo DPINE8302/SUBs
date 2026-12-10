@@ -5,6 +5,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective } from './first-service';
+import { estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
 const PRACTICE_SITES = [
@@ -59,6 +60,10 @@ let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: 
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 let stationRidership: { [key: string]: number } = {};
 let lineRidership: { [key: string]: number } = {};
+let serviceCounts: Record<string, {active: number; retiring: number}> = {};
+let routePanelSignature = '';
+let mapQueueSignature = '';
+let fleetChangeMessage = '';
 
 // UI Interaction State
 let drawingLinePoints: number[][] = [];
@@ -271,6 +276,7 @@ function updateSimulationNetwork(persist = true) {
         }
     });
     if (persist) storeLayout();
+    if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
     renderFirstService();
 }
 
@@ -319,6 +325,7 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     if (newMode !== 'route-details') {
        setSelectedLine(null);
     }
+    if (newMode === 'route-details') renderRouteDetailsPanel();
     if (newMode !== 'journey-planner') {
         clearJourney();
     }
@@ -424,6 +431,7 @@ function handleLayerToggle() {
 function setPlaying(play: boolean) {
     isPlaying = play;
     renderFirstService();
+    if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
     playBtn.style.display = isPlaying ? 'none' : 'block';
     pauseBtn.style.display = isPlaying ? 'block' : 'none';
     
@@ -441,6 +449,7 @@ function setSelectedLine(lineId: number | string | null) {
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
+    if (selectedLineId !== lineId) { fleetChangeMessage = ''; mapQueueSignature = ''; }
     selectedLineId = lineId;
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
@@ -448,6 +457,7 @@ function setSelectedLine(lineId: number | string | null) {
         if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'visible');
     } else {
         if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'none');
+        if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
     }
 }
 
@@ -880,43 +890,80 @@ function escapeHtml(text: unknown): string {
 
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
-    if (!selectedLineId) return;
     const line = lines.features.find(f => f.id === selectedLineId);
+    const lineSignature = JSON.stringify([selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length])]);
+    if (lineSignature !== routePanelSignature) {
+        routePanelSignature = lineSignature;
+        const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>Line ${Number(f.id)}</option>`).join('');
+        container.innerHTML = `
+            <h3>Service control</h3>
+            ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
+              '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
+            ${line ? `<div class="fleet-card">
+                <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
+                <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
+                <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
+                <p class="mode-hint" data-fleet-live></p>
+                <p class="mode-hint" role="status" data-fleet-message></p>
+                <dl class="fleet-metrics"><div><dt>Est. spacing</dt><dd data-headway></dd></div>
+                <div><dt>Crew / hr</dt><dd data-fleet-cost></dd></div></dl>
+            </div>
+            <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
+            <h4>Station queues</h4><div class="list-container" data-queues></div>` : ''}
+        `;
+        const picker = container.querySelector('select');
+        if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
+        for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
+            btn.onclick = () => {
+                if (!line || btn.disabled) return;
+                const count = fleetSize(line.properties.fleet) + Number(btn.dataset.fleet);
+                line.properties.fleet = count;
+                fleetChangeMessage = count < (serviceCounts[String(line.id)]?.active ?? count)
+                    ? 'Trains leave service at a terminal after everyone gets off.' : '';
+                simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
+                storeLayout();
+                renderRouteDetailsPanel();
+            };
+        }
+    }
     if (!line) return;
-
-    const stationsOnLine = stations.features.filter(s => {
-        const sCoords = JSON.stringify(s.geometry.coordinates);
-        return line.geometry.coordinates.some(lCoord => JSON.stringify(lCoord) === sCoords);
-    });
-
-    const totalRiders = stationsOnLine.reduce((sum, s) => sum + (stationRidership[s.id as string] || 0), 0);
-
-    let stationsHtml = stationsOnLine.map(s => `
-        <div class="list-item">
-            <span>🚉 ${escapeHtml(s.properties.name)}</span>
-            <span>${formatNumber(stationRidership[s.id as string] || 0)}</span>
-        </div>
-    `).join('');
-
-    container.innerHTML = `
-        <h3>Route Details</h3>
-        <div class="list-container">${stationsHtml}</div>
-        <div class="list-item total">
-            <span>Total</span>
-            <span>${formatNumber(totalRiders)}</span>
-        </div>
-    `;
-
-    updateDataSource('station-ridership-labels', {
-        type: 'FeatureCollection',
-        features: stationsOnLine.map(s => ({
-            type: 'Feature',
-            geometry: s.geometry,
-            properties: {
-                ridership: formatNumber(stationRidership[s.id as string] || 0),
-            }
-        }))
-    });
+    const stationsOnLine = stations.features.filter(station =>
+        line.geometry.coordinates.some(c => c[0] === station.geometry.coordinates[0] && c[1] === station.geometry.coordinates[1]));
+    const count = fleetSize(line.properties.fleet);
+    const running = serviceCounts[String(line.id)] ?? {active:0,retiring:0};
+    const activeLine = stationsOnLine.length >= 2;
+    const setText = (selector: string, text: string) => {
+        const element = container.querySelector(selector);
+        if (element && element.textContent !== text) element.textContent = text;
+    };
+    const len = line.geometry.coordinates.reduce((sum,p,i,pts) => i === 0 ? 0 : sum + turfDistance(pts[i-1],p),0);
+    setText('[data-fleet-target]', activeLine ? String(count) : '—');
+    setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
+        `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
+    setText('[data-fleet-message]', running.retiring ? fleetChangeMessage : '');
+    setText('[data-headway]', activeLine ? formatTime(estimatedHeadway(len,stationsOnLine.length,count)) : '—');
+    setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * TRAIN_CREW_PER_HOUR) : '—');
+    setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
+    const mapQueues = stationsOnLine.map(s => [s.id,lastStationQueues[String(s.id)] ?? 0]);
+    const mapSignature = JSON.stringify([line.id,mapQueues]);
+    if (mapSignature !== mapQueueSignature) {
+        mapQueueSignature = mapSignature;
+        updateDataSource('station-ridership-labels', {
+            type:'FeatureCollection',
+            features:stationsOnLine.map(s => ({type:'Feature',geometry:s.geometry,
+                properties:{ridership:`${lastStationQueues[String(s.id)] ?? 0} waiting`}}))
+        });
+    }
+    container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || count <= 1;
+    container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || count >= MAX_FLEET;
+    const queues = container.querySelector('[data-queues]')!;
+    const rows = stationsOnLine.map(s =>
+        `<div class="list-item"><span>${escapeHtml(s.properties.name)}</span><span>${formatNumber(lastStationQueues[String(s.id)] ?? 0)} waiting</span></div>`
+    ).join('') || '<p class="mode-hint">No connected stations yet.</p>';
+    if (queues.getAttribute('data-rendered') !== rows) {
+        queues.innerHTML = rows;
+        queues.setAttribute('data-rendered', rows);
+    }
 }
 
 function renderDemandDetailsPanel(details: any) {
@@ -1551,6 +1598,10 @@ function initSimulationWorker() {
             if (payload.reason === 'pause' || payload.reason === 'build') {
                 storeLayout();
             }
+        } else if (type === 'SERVICE_STATE') {
+            serviceCounts = payload;
+            trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
+            if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'TICK') {
             if (payload.revision !== simulationRevision) return;
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
@@ -1570,7 +1621,7 @@ function initSimulationWorker() {
 
             stationRidership = dailyStationRidership;
             lineRidership = dailyLineRidership;
-            if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
+            serviceCounts = payload.services ?? {};
             
             const allStationIds = new Set([...Object.keys(lastStationQueues), ...Object.keys(stationQueues)]);
             allStationIds.forEach(id => {
@@ -1580,6 +1631,7 @@ function initSimulationWorker() {
                 }
             });
             lastStationQueues = stationQueues;
+            if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
         } else if (type === 'DEMAND_GRID_DATA') {

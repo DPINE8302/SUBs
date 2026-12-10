@@ -526,3 +526,15 @@ button,input,select { font-family: var(--font-text); }
  .hud #cashflow-display, .hud #wait-time-display, .hud > span:has(#trains-count) { display: none; }
  .hud #time-display { font-size: .63rem; }
 }
+
+/* The line dispatcher stays put while the live queue and fleet change. */
+.fleet-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size:.8rem; }
+.fleet-picker select { min-height:44px; max-width:68%; border-radius:9px; padding:5px 8px; color:#eff9f6; background:#182c35; border:1px solid #52716f; color-scheme:dark; }
+.fleet-card { border:1px solid #3b675f; border-radius:13px; padding:11px 13px; background:#112d30; }
+.fleet-heading, .fleet-controls { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.fleet-heading strong { font-size:1.75rem; font-variant-numeric:tabular-nums; line-height:1.1; color:#f0fffb; }
+.fleet-controls button { min-width:44px; border-radius:10px; font-size:1.2rem; }
+.fleet-card [data-fleet-live], .fleet-card [data-fleet-message]:not(:empty) { margin-top:6px; }
+.fleet-metrics { display:grid; grid-template-columns:1fr 1fr; gap:8px; border-top:1px solid #325757; margin:9px 0 0; padding:8px 0 0; font-size:.74rem; }
+.fleet-metrics dt { color:#b8d0cc; }
+.fleet-metrics dd { margin:3px 0 0; font-weight:750; color:#e9fff8; font-variant-numeric:tabular-nums; }
