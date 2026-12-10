@@ -1,3 +1,4 @@
+import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 // Lightweight fallback. The same game features, hit targets and coordinates
 // drive either renderer. This map needs no WebGL or remote tiles.
@@ -28,6 +29,14 @@ const HOME:Geo=[...CITY.center];
 const NYC_LABELS:[string,Geo][]=[['LOWER MANHATTAN',[-74.002,40.719]],['UNION SQUARE',[-73.9906,40.7385]],['WILLIAMSBURG',[-73.949,40.7168]],['DOWNTOWN BROOKLYN',[-73.982,40.6985]]];
 const RIVER:Geo[]=[[100.482,13.858],[100.488,13.829],[100.500,13.809],[100.516,13.796],[100.510,13.782],[100.493,13.771],[100.489,13.754],[100.499,13.741],[100.515,13.729],[100.520,13.709],[100.511,13.687],[100.528,13.669],[100.550,13.677],[100.574,13.690],[100.586,13.677]];
 const LABELS:[string,Geo][]=[['NONTHABURI',[100.520,13.832]],['BANGKOK NOI',[100.460,13.775]],['OLD TOWN',[100.507,13.766]],['SIAM',[100.536,13.752]],['THON BURI',[100.460,13.722]],['SATHON',[100.538,13.714]],['CHATUCHAK',[100.553,13.810]]];
+const routeTints=new Map<string,string>();
+function lightRoute(color:string){
+    const hit=routeTints.get(color);if(hit)return hit;
+    const r=parseInt(color.slice(1,3),16),g=parseInt(color.slice(3,5),16),b=parseInt(color.slice(5,7),16);
+    const l=.2126*r+.7152*g+.0722*b,mix=Math.max(0,(164-l)/(255-l||1));
+    const rgb=[r,g,b].map(n=>Math.round(n+(255-n)*mix));const out='rgb('+rgb.join(',')+')';
+    if(routeTints.size>128)routeTints.clear();routeTints.set(color,out);return out;
+}
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
 function segment(point:XY,a:XY,b:XY) {
     const dx=b.x-a.x,dy=b.y-a.y;
@@ -62,7 +71,9 @@ export class SchematicMap {
     private gesture=new Map<number,XY>();
     private moved=false;
     private cancel=false;
+    private paletteChanged=()=>{this.atlasKey='';this.buildingKey='';this.draw();};
     constructor(private host: HTMLElement) {
+        window.addEventListener('metro-atlas:palette',this.paletteChanged);
         this.canvas=document.createElement('canvas');
         this.canvas.className='schematic-canvas';
         this.canvas.setAttribute('aria-label',CITY.name+' city map. Drag to pan; pinch or use zoom buttons.');
@@ -222,16 +233,17 @@ export class SchematicMap {
                 if(width){ctx.strokeStyle=paint;ctx.lineWidth=width;ctx.stroke();}
                 else{ctx.fillStyle=paint;ctx.fill();}
             };
-            apply(this.atlas.park,'#dbe5c5');
-            if(ACTIVE_CITY==='new-york')apply(this.atlas.water,'#a0c6d1');
+            const night=darkAtlas();
+            apply(this.atlas.park,night?atlasInk.park:'#dbe5c5');
+            if(ACTIVE_CITY==='new-york')apply(this.atlas.water,night?atlasInk.water:'#a0c6d1');
             if(this.corridor){
-                apply(this.corridor.canals,'#b0cfd4',1.05);
-                apply(this.corridor.arterials,'#dfd1b8',1.85);
-                apply(this.corridor.arterials,'#fff9ea',.91);
+                apply(this.corridor.canals,night?atlasInk.canal:'#b0cfd4',1.05);
+                apply(this.corridor.arterials,night?atlasInk.majorCasing:'#dfd1b8',1.85);
+                apply(this.corridor.arterials,night?atlasInk.major:'#fff9ea',.91);
             }
-            if(this.scale>3300)apply(this.atlas.minor,'#e4d9c3',.76);
-            apply(this.atlas.road,'#dfd1b8',1.85);apply(this.atlas.road,'#fff9ea',.91);
-            if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,'#a0c6d1');
+            if(this.scale>3300)apply(this.atlas.minor,night?atlasInk.minor:'#e4d9c3',.76);
+            apply(this.atlas.road,night?atlasInk.majorCasing:'#dfd1b8',1.85);apply(this.atlas.road,night?atlasInk.major:'#fff9ea',.91);
+            if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,night?atlasInk.water:'#a0c6d1');
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
     }
@@ -243,7 +255,7 @@ export class SchematicMap {
             this.buildingKey=key;this.buildingData=data;
             this.buildingLayer.width=Math.round(w*dpr);this.buildingLayer.height=Math.round(h*dpr);
             const ctx=this.buildingLayer.getContext('2d');if(!ctx)return;
-            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#b29e89a3';ctx.beginPath();
+            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=darkAtlas()?atlasInk.buildings:'#b29e89a3';ctx.beginPath();
             for(const f of this.features(layer)){
                 if(f.geometry.type!=='Polygon')continue;
                 const ring=f.geometry.coordinates[0] as Geo[];
@@ -263,9 +275,10 @@ export class SchematicMap {
         if(w<=0||h<=0)return;
         if(this.canvas.width!==Math.round(w*dpr)||this.canvas.height!==Math.round(h*dpr)){this.canvas.width=Math.round(w*dpr);this.canvas.height=Math.round(h*dpr);}
         ctx.setTransform(dpr,0,0,dpr,0,0);ctx.globalAlpha=1;
-        ctx.fillStyle='#f6f0e3';ctx.fillRect(0,0,w,h);
+        const night=darkAtlas();
+        ctx.fillStyle=night?atlasInk.land:'#f6f0e3';ctx.fillRect(0,0,w,h);
         const grid=Math.max(34,this.scale*.01);
-        const origin=this.project(HOME);ctx.beginPath();ctx.strokeStyle='#ebe3d5';ctx.lineWidth=1;
+        const origin=this.project(HOME);ctx.beginPath();ctx.strokeStyle=night?atlasInk.grid:'#ebe3d5';ctx.lineWidth=1;
         for(let x=((origin.x%grid)+grid)%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for(let y=((origin.y%grid)+grid)%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
@@ -301,16 +314,24 @@ export class SchematicMap {
             if(l.id==='mapped-buildings'){this.paintBuildings(ctx,w,h,dpr,l);continue;}
             for(const f of this.features(l)){
                 const prop=f.properties??{}, state=this.state(l,f);
+                if(l.id==='starter-preview-rail'){
+                    if(f.geometry.type==='LineString')line(f.geometry.coordinates,night?'#a2d9b1':'#34725e',2.8,[6,6]);continue;
+                }
+                if(l.id==='starter-preview-stops'){
+                    if(f.geometry.type==='Point'){const p=this.project(f.geometry.coordinates);ctx.beginPath();ctx.arc(p.x,p.y,4.1,0,Math.PI*2);ctx.fillStyle=night?'#1c322d':'#f6fbec';ctx.fill();ctx.strokeStyle=night?'#b4eac2':'#34725e';ctx.lineWidth=2;ctx.stroke();}
+                    continue;
+                }
                 if(f.geometry.type==='LineString'){
-                    const color=/^#[a-f0-9]{6}$/i.test(prop.color)?prop.color:'#60b7ec';
+                    const sourceColor=/^#[a-f0-9]{6}$/i.test(prop.color)?prop.color:'#60b7ec';
+                    const color=night?lightRoute(sourceColor):sourceColor;
                     if(l.id==='lines-glow'){ctx.globalAlpha=.21;line(f.geometry.coordinates,color,state.selected?13:9);ctx.globalAlpha=1;}
                     else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
                     else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
-                    else if(l.id==='journey-full-walk'){line(f.geometry.coordinates,'#fff7e4',7);line(f.geometry.coordinates,'#3f744a',4,[3,4]);}
-                    else if(l.id==='journey-road'){line(f.geometry.coordinates,'#fff7e4',7);line(f.geometry.coordinates,'#935522',4,[7,5]);}
+                    else if(l.id==='journey-full-walk'){line(f.geometry.coordinates,night?'#182620':'#fff7e4',7);line(f.geometry.coordinates,night?'#b3e3a8':'#3f744a',4,[3,4]);}
+                    else if(l.id==='journey-road'){line(f.geometry.coordinates,night?'#322b23':'#fff7e4',7);line(f.geometry.coordinates,night?'#edb677':'#935522',4,[7,5]);}
                     else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
-                    else if(l.id==='drawing-layer-main')line(f.geometry.coordinates,'#00766b',4);
+                    else if(l.id==='drawing-layer-main')line(f.geometry.coordinates,night?'#70e7c9':'#00766b',4);
                     else if(l.id==='drawing-guide-layer')line(f.geometry.coordinates,'#5396a0',2,[3,5]);
                     else line(f.geometry.coordinates,'#6ad0ff',3,[4,4]);
                     continue;
@@ -352,7 +373,7 @@ export class SchematicMap {
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){
-        this.removed=true;this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
+        this.removed=true;window.removeEventListener('metro-atlas:palette',this.paletteChanged);this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
         this.canvas.remove();this.zoom.remove();this.labelLayer.remove();this.credit.remove();for(const el of this.markers.keys())el.remove();
     }
 }

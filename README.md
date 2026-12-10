@@ -2,6 +2,8 @@
 
 [New York](https://dpine8302.github.io/SUBs/?city=new-york) and [Bangkok](https://dpine8302.github.io/SUBs/?city=bangkok) are separate playable cities in the same game. See the [New York data and coverage](NYC-DATA.md).
 
+The map-first Console keeps the city switch, build controls, service tools, journey planner, clock, budget and arrivals visible without opening a dashboard. The route inspector has a clickable stop strip and anchors for timetable, accounts and queues. Layers provides daylight/night paper and shareable PNG or SVG exports. It is Metro Atlas’s original UI, informed by the [Subway Builder player-facing references](https://www.subwaybuilder.com/changelog).
+
 [Play the game](https://dpine8302.github.io/SUBs/). Build and operate a subway on a Bangkok map, with a tutorial that only clears when passengers actually arrive.
 
 - Plan tracks with live cost, then build cut-and-cover, bored tunnels or viaducts. Touch near a station to connect exactly.

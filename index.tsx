@@ -1,3 +1,4 @@
+import {installAtlasConsole,attachLineWorkspaces} from './atlas-console';
 import {ACTIVE_CITY,CITY} from './city-profile';
 import {NYC_CORRIDOR_COST,NYC_OPENING_HOUR,nycCorridorLayout} from './nyc-corridor';
 import nycWater from './assets/cities/NYC/water.json' with {type:'json'};
@@ -418,6 +419,13 @@ function fitCityCorridor(){
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:150,right:125},duration:0});
 }
+function setStarterPreview(show:boolean){
+    if(!map?.getLayer('starter-preview-rail'))return;
+    // Visibility only: this source is never passed to simulation, hit tests, exports or saves.
+    for(const id of ['starter-preview-rail','starter-preview-stops']){
+        map.setLayoutProperty(id,'visibility',show?'visible':'none');
+    }
+}
 function renderCityLaunch(){
     const panel=document.createElement('section');panel.className='metro-city-card';
     panel.innerHTML='<small>METRO ATLAS · CITY NETWORKS</small><strong>'+CITY.name+'</strong>'+
@@ -526,18 +534,20 @@ function updateDrawingUIState() {
     if(mapHint)mapHint.textContent=mode==='none'?(RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
     uiContainer.dataset.tool=mode;
     uiContainer.dataset.network=lines.features.length?'yes':'no';
+    if(stations.features.length)uiContainer.dataset.hasStops='yes';else delete uiContainer.dataset.hasStops;
     uiContainer.querySelectorAll<HTMLButtonElement>('[data-dock-tool]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.dockTool===mode)));
     if(mapActions){
       mapActions.querySelectorAll<HTMLButtonElement>('[data-map-tool]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.mapTool===mode)));
       const scenario=mapActions.querySelector<HTMLElement>('[data-map-scenario]');
-      if(scenario)scenario.hidden=RUSH_MODE||!!(lines.features.length||stations.features.length)||mode!=='none';
+      if(scenario)scenario.hidden=NYC_MODE||RUSH_MODE||!!(lines.features.length||stations.features.length)||mode!=='none';
     }
 }
 
 // --- UI EVENT HANDLERS ---
 
 function showPanel(open:boolean){
-    panelOpen=open;
+    const reveal=open&&!panelOpen;panelOpen=open;
+    if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
     if(leftPanelContainer){leftPanelContainer.hidden=!open;leftPanelContainer.inert=!open;}
     if(open){
         const layers=document.getElementById('network-layers');
@@ -629,7 +639,7 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
         if(map?.getSource('stations'))map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
         selectedStationId=null;
     }
-    leftPanelMode = newMode;
+    const changedWorkspace=leftPanelMode!==newMode;leftPanelMode = newMode;
     
     constructionPanel.classList.toggle('active', leftPanelMode === 'construction');
     journeyPlannerPanel.classList.toggle('active', leftPanelMode === 'journey-planner');
@@ -637,6 +647,7 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     demandDetailsPanel.classList.toggle('active', leftPanelMode === 'demand-details');
     stationDetailsPanel.classList.toggle('active',leftPanelMode==='station-details');
     showPanel(true);
+    if(changedWorkspace)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
 
     constructionBtn.classList.toggle('active', leftPanelMode === 'construction');
     constructionBtn.setAttribute('aria-pressed', String(leftPanelMode === 'construction'));
@@ -1135,7 +1146,7 @@ function createApiConfigPanel() {
     
     apiConfigModal.innerHTML = `
         <div class="panel modal-content">
-            <h3>🔑 Map API Configuration</h3>
+            <h3>Map source settings</h3>
             <p class="modal-description">Provide a MapLibre-compatible style URL and an optional access token for high-detail map tiles.</p>
             <label for="style-url-input">Map Style URL</label>
             <input type="text" id="style-url-input" placeholder="e.g., mapbox://styles/mapbox/dark-v11">
@@ -1649,6 +1660,19 @@ function renderRouteDetailsPanel() {
         `;
         const fleetCard=container.querySelector('.fleet-card');
         if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
+        if(line){
+            const byPosition=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
+            const all=[...new Set(line.geometry.coordinates.map(c=>byPosition.get(c.join(','))).filter(Boolean))];
+            const calls=line.properties.sharedWith&&all.length>2?[all[0],all.at(-1)!]:all;
+            attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:()=>{
+                if(station.id===undefined||!map)return;
+                if(!stationsToggle.checked){stationsToggle.checked=true;handleLayerToggle();}
+                selectedStationId=station.id;map.setFeatureState({source:'stations',id:station.id},{selected:true});
+                setLeftPanelMode('station-details');renderStationDetails();
+                const [lng,lat]=station.geometry.coordinates;const phone=matchMedia('(max-width:700px)').matches;
+                requestAnimationFrame(()=>{map.resize?.();map.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});});
+            }})),line.properties.color);
+        }
         const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
         if(farePicker)farePicker.onchange=()=>simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
@@ -2119,8 +2143,8 @@ function renderUI() {
     scenarioManagement.innerHTML = `
       <h4>Scenario</h4>
       <div class="tool-grid">
-        <button id="import-btn">📥 Import</button>
-        <button id="export-btn">📤 Export</button>
+        <button id="import-btn">Import layout</button>
+        <button id="export-btn">Export layout</button>
       </div>
     `;
     draftStatus = document.createElement('p');
@@ -2297,6 +2321,7 @@ function renderUI() {
     createAboutPanel();
     updateApiBanner();
     renderMapActions();
+    installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),buildStarter:()=>NYC_MODE?demoButton.click():blueCorridorButton.click(),starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
     setLeftPanelMode('construction');
     showPanel(RUSH_MODE);
     renderJourneyPlannerPanel(); // Initial render
@@ -2324,6 +2349,12 @@ function setupMapLayers() {
     const emptyFc: FeatureCollection<any> = { type: 'FeatureCollection', features: [] };
     
     // --- SOURCES ---
+    if(!(RUSH_MODE||ARL_MODE||CAREER_MODE)){
+        const proposal=NYC_MODE?nycCorridorLayout():blueCorridorLayout();
+        map.addSource('starter-preview',{type:'geojson',data:{type:'FeatureCollection',features:[...proposal.lines,...proposal.stations]}});
+        map.addLayer({id:'starter-preview-rail',type:'line',source:'starter-preview',filter:['==',['geometry-type'],'LineString'],layout:{visibility:'none'},paint:{'line-color':'#9ad1ac','line-width':3,'line-dasharray':[2,2]}});
+        map.addLayer({id:'starter-preview-stops',type:'circle',source:'starter-preview',filter:['==',['geometry-type'],'Point'],layout:{visibility:'none'},paint:{'circle-color':'#172d29','circle-radius':4,'circle-stroke-width':2,'circle-stroke-color':'#aad7b4'}});
+    }
     map.addSource('mapped-buildings',{type:'geojson',data:emptyFc});
     map.addLayer({id:'mapped-buildings',type:'fill',source:'mapped-buildings',layout:{visibility:'none'},
         paint:{'fill-color':'#ad9783','fill-opacity':.57}});
@@ -2522,7 +2553,7 @@ function showMapUnavailable() {
     const notice = document.createElement('section');
     notice.id = 'map-unavailable';
     notice.setAttribute('aria-labelledby', 'map-unavailable-title');
-    notice.innerHTML = '<p class="map-error-kicker">SUBWAY BUILDER</p><h1 id="map-unavailable-title">The map couldn’t start.</h1><p>This simulator needs WebGL. Try a recent browser with hardware acceleration enabled, then reload.</p><button type="button">Reload map</button>';
+    notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The map couldn’t start.</h1><p>This simulator needs WebGL. Try a recent browser with hardware acceleration enabled, then reload.</p><button type="button">Reload map</button>';
     notice.querySelector('button').onclick = () => location.reload();
     uiContainer.appendChild(notice);
     for (const surface of Array.from(uiContainer.children)) {
@@ -2832,7 +2863,7 @@ async function main() {
         else prepareRush();
     }else if(ARL_MODE){prepareArl();setLeftPanelMode('construction');}
     else {if(!CAREER_MODE&&!NYC_MODE)offerEditionMigration();else if(CAREER_MODE){updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
-    if(NYC_MODE&&!lines.features.length)setLeftPanelMode('construction');
+    if(NYC_MODE&&CAREER_MODE&&!lines.features.length)setLeftPanelMode('construction');
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });
