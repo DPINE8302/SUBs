@@ -874,3 +874,12 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 @media(min-width:1100px){body:has(#ui-container[data-panel="open"][data-inspector="construction"]) .schematic-zoom{left:auto;right:14px}}
 
 #map-inspector .construction-quote [data-over-budget=true]{color:#8c3c22}
+
+.car-plan{margin-top:10px;display:grid;gap:6px;padding:10px;background:#f5ead6;border:1px solid #d7c4a1;border-radius:9px;color:#553e2f}
+.car-plan>small{font-weight:750;letter-spacing:.07em;font-size:.64rem}
+.car-plan p{margin:0;font-size:.76rem;line-height:1.4}
+.car-plan button{min-height:44px;border:1px solid #b79e7b;border-radius:8px;background:#fff9ec;color:#553e2f;font-weight:650}
+.car-plan button:disabled{opacity:.65}
+.car-plan-metric{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.car-plan-metric strong{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.car-plan-metric span{font-size:.77rem}

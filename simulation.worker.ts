@@ -1,3 +1,4 @@
+import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
 import arlSource from './assets/arl-2018-02-01-0700.json' with {type:'json'};
 import {prepareBuildingCatchments, sampleBuildingTrip, type PlacePack} from './real-places';
@@ -89,6 +90,18 @@ const HOURLY_MULTIPLIERS = [0.1, 0.1, 0.1, 0.1, 0.2, 0.5, 0.8, 1.2, 1.5, 1.2, 0.
 let TOTAL_DEMAND = 0;
 const demandCumulative: number[] = [];
 
+
+const DRIVE_URL=new URL('./assets/bangkok-drive.json.gz',import.meta.url);
+let driveLoad:Promise<DriveGraph|null>|undefined;
+function loadDrivingData(){
+    return driveLoad??=self.fetch(DRIVE_URL).then(async r=>{
+        if(!r.ok)return null;
+        const bytes=new Uint8Array(await r.arrayBuffer());
+        return new DriveGraph((bytes[0]===31&&bytes[1]===139
+            ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+            :JSON.parse(new TextDecoder().decode(bytes))) as DrivePack);
+    }).catch(()=>null);
+}
 
 const PLACES_URL=new URL('./assets/bangkok-real-places.json.gz',import.meta.url);
 let places:PlacePack|null=null;
@@ -371,6 +384,12 @@ self.onmessage = (e) => {
                     else self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request:payload.request,reason:'The network changed. Plan this trip again.'}});
                 });
             }else handlePlanJourney(payload.origin, payload.destination, payload.request);
+            break;
+        case 'PLAN_DRIVE':
+            if(typeof self.fetch==='function')void loadDrivingData().then(graph=>{
+                const road=graph?.plan(payload.origin,payload.destination)??null;
+                self.postMessage({type:'DRIVE_PLAN_RESULT',payload:{request:payload.request,road}});
+            });
             break;
         case 'GET_DEMAND_DETAILS':
             handleGetDemandDetails(payload.coords,payload.sampleCoords);

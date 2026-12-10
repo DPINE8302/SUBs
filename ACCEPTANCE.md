@@ -7,7 +7,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 |---|---|---|---|
 | G1 | Real streets and buildings load | Verified locally | Central bundled OSM atlas/footprints, ARL overview; 1440 and 390 browser. Not citywide footprint coverage. |
 | G2 | Population and employment totals match source | Partial | All 50 BMA district population records reconcile; OSM workplace anchors are not employment counts. |
-| G3 | Car and pedestrian trips use valid networks | Partial | Connected OSM walks with bridge and one-way tests; cars still have modeled direct-distance time. |
+| G3 | Car and pedestrian trips use valid networks | Partial | Journey Planner verifies connected OSM walking and driving routes; aggregate rider choice still uses modeled car times, and complex turn restrictions or areas beyond the pack remain incomplete. |
 | G4 | OD commute distribution matches observations | Partial | Exact 2018 ARL 8×8 matrix, not household commute calibration or citywide OD. |
 | C1 | Committed construction price matches quote | Verified locally | Placed polyline price equals saved cost and post-build cash on browser reload. |
 | C2 | Gradients and curves reject invalid projects | Open | No speed/grade-aware 3D geometric validator. |

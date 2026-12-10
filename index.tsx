@@ -1,3 +1,4 @@
+import type {DriveRoute} from './drive-routing';
 import {ARL_START,emptyArlScore,type ArlScore} from './arl-cohort';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from './arl-corridor';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, type LineAccount } from './line-accounts';
@@ -800,7 +801,27 @@ function setSelectedLine(lineId: number | string | null) {
     }
 }
 
+let driveResult:DriveRoute|null|undefined;
+let drivePending=false;
+let driveVisible=false;
+function clearDrive(){
+    driveResult=undefined;drivePending=false;driveVisible=false;
+    updateDataSource('journey-road',{type:'FeatureCollection',features:[]});
+}
+function mapDrivingRoute(){
+    const path=driveResult?.state==='routed'?driveResult.coords:[];
+    updateDataSource('journey-road',{type:'FeatureCollection',features:driveVisible&&path.length>1?
+        [{type:'Feature',geometry:{type:'LineString',coordinates:path},properties:{}}]:[]});
+}
+function requestDrive(){
+    if(!journeyOrigin||!journeyDestination||drivePending)return;
+    drivePending=true;
+    simulationWorker.postMessage({type:'PLAN_DRIVE',payload:{request:journeyRequest,
+        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates}});
+    renderJourneyPlannerPanel();
+}
 function clearJourney() {
+    clearDrive();
     journeyOrigin = null;
     journeyDestination = null;
     journeyResult = null;
@@ -815,6 +836,7 @@ function planJourney() {
     if (!journeyOrigin || !journeyDestination) return;
 
     journeyResult=null;
+    clearDrive();
     updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
     simulationWorker.postMessage({
@@ -1741,6 +1763,16 @@ function renderJourneyPlannerPanel() {
             <p class="mode-hint">${route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
+    if(hasBoth&&journeyResult&&!RUSH_MODE){
+        let carInfo='';
+        if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
+            <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
+            <p>Modeled drive time between the nearest mapped road points. No live traffic or parking.</p>
+            <button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`;
+        else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the central road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':'The local road graph could not be loaded.'}</p>`;
+        else carInfo=`<button type="button" data-compare-driving ${drivePending?'disabled':''}>${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
+        resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · CENTRAL BANGKOK</small>${carInfo}</section>`;
+    }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
     container.innerHTML=`
         <h3>Journey Planner</h3>
@@ -1752,6 +1784,11 @@ function renderJourneyPlannerPanel() {
     document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
     document.getElementById('clear-journey-btn').onclick=clearJourney;
+    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');
+    if(compare)compare.onclick=requestDrive;
+    const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');
+    if(toggle)toggle.onclick=()=>{driveVisible=!driveVisible;mapDrivingRoute();renderJourneyPlannerPanel();
+        container.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});};
     if(journeyResult?.route){
         const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitDesktopJourney;
         container.querySelector('.journey-result')!.append(fit);
@@ -2193,6 +2230,7 @@ function setupMapLayers() {
     map.addSource('journey-points', { type: 'geojson', data: emptyFc });
     map.addSource('journey-route', { type: 'geojson', data: emptyFc });
     map.addSource('journey-walk', { type: 'geojson', data: emptyFc });
+    map.addSource('journey-road',{type:'geojson',data:emptyFc});
     map.addSource('station-ridership-labels', { type: 'geojson', data: emptyFc });
 
     simulationWorker.postMessage({ type: 'GET_DEMAND_GRID' });
@@ -2301,6 +2339,7 @@ function setupMapLayers() {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': ['coalesce',['get','color'],'#397979'], 'line-width': 7 }
     });
+    map.addLayer({id:'journey-road',type:'line',source:'journey-road',paint:{'line-color':'#935522','line-width':4,'line-dasharray':[2,1]}});
     map.addLayer({id:'journey-walk',type:'line',source:'journey-walk',
         paint:{'line-color':'#213543','line-width':4,'line-dasharray':[0.7,1.2]}});
     map.addLayer({
@@ -2548,6 +2587,13 @@ function initSimulationWorker() {
             renderJourneyPlannerPanel();
             if (payload.route) {
                 showJourneyOnMap(payload.route,payload.walkAccess??[]);
+            }
+        } else if(type==='DRIVE_PLAN_RESULT'){
+            if(payload.request!==journeyRequest)return;
+            driveResult=payload.road;drivePending=false;
+            if(leftPanelMode==='journey-planner'){
+                renderJourneyPlannerPanel();
+                journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});
             }
         } else if (type === 'DEMAND_DETAILS_RESULT') {
             renderDemandDetailsPanel(payload);

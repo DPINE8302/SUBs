@@ -298,6 +298,7 @@ export class SchematicMap {
                     else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
                     else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
+                    else if(l.id==='journey-road'){line(f.geometry.coordinates,'#fff7e4',7);line(f.geometry.coordinates,'#935522',4,[7,5]);}
                     else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
                     else if(l.id==='drawing-layer-main')line(f.geometry.coordinates,'#00766b',4);
                     else if(l.id==='drawing-guide-layer')line(f.geometry.coordinates,'#5396a0',2,[3,5]);
