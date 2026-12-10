@@ -140,3 +140,23 @@ test('running costs appear on the first tick, reconcile to budget, and are not f
     assert.ok(t.operatingSpend>0 && t.simTime<3600);
     assert.ok(Math.abs(budget-t.budget-t.operatingSpend)<.001);
 });
+
+test('terminal planner forecast and first simulated departure agree at an off-tick restored clock',()=>{
+    const w=harness();
+    w.send('RESTORE_PROGRESS',{simTime:4,budget:5e9});
+    w.send('UPDATE_NETWORK',{lines:lines.map(l=>({...l,properties:{...l.properties,interval:120,fleet:4}})),stations,revision:2});
+    w.send('PLAN_JOURNEY',{origin:a,destination:b,request:1});
+    const forecast=w.last('JOURNEY_PLAN_RESULT').route.legs[0].scheduledBoarding;
+    assert.equal(forecast,124);
+    w.send('START');
+    for(let i=0;i<10;i++)w.tick();
+    const first=w.last('TICK').services[1].recent.find(d=>d.stationId===1);
+    assert.equal(first.at,forecast);
+});
+
+test('switching an already moving fleet to a schedule does not promise an empty terminal slot',()=>{
+    const w=harness();
+    w.send('SET_INTERVAL',{id:1,interval:120});
+    w.send('PLAN_JOURNEY',{origin:a,destination:b,request:1});
+    assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].scheduledBoarding,undefined);
+});

@@ -2,7 +2,7 @@ import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { servedStops } from './shared-service';
-import { findFastestJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type Itinerary } from './transit-routing';
+import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
@@ -101,6 +101,10 @@ let rushEnabled=false;
 let rush=emptyRush();
 let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
+const clockServices=new Map<string|number,ServiceLine>();
+let clockServicesTime=-1;
+function clearJourneyCache(){journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
+
 
 // Economic State
 let budget = 5_000_000_000;
@@ -209,7 +213,7 @@ self.onmessage = (e) => {
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
             line.targetFleet = fleetSize(payload.count);
-            journeyCache.clear();
+            clearJourneyCache();
             arrangeFleet(line);
             publishServiceState();
             break;
@@ -228,7 +232,7 @@ self.onmessage = (e) => {
             if(interval!==line.interval){
                 line.interval=interval;
                 line.service=newService();
-                journeyCache.clear();
+                clearJourneyCache();
             }
             publishServiceState();
             break;
@@ -251,7 +255,7 @@ self.onmessage = (e) => {
 
 // --- NETWORK & INITIALIZATION ---
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[]) {
-    journeyCache.clear();
+    clearJourneyCache();
     Object.keys(allPassengers).forEach(id => delete allPassengers[id]);
     // Reset
     Object.keys(simLines).forEach(id => delete simLines[id]);
@@ -379,6 +383,7 @@ function simulationTick() {
 
     if(rushEnabled)spawnRush();else spawnPassengers(currentHour);
     updateTrains();
+    clockServicesTime=-1;
     updateEconomics();
     for (let i = trains.length - 1; i >= 0; i--) if (trains[i].retired) trains.splice(i,1);
     checkForIncidents();
@@ -670,7 +675,7 @@ function spawnPassengers(hour:number){
         }
         const distance=turfDistance(from,to);
         if(distance<50)continue;
-        const trip=accessibleRail(from,to);
+        const trip=accessibleRail(from,to,simTime-TICK_SECONDS);
         const mode=sandboxMode(distance,trip?trip.walkIn+trip.walkOut:Infinity,trip?.route??null,Math.random(),hour);
         sandboxModes[mode]++;
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
@@ -690,14 +695,44 @@ function nearbyServedStops(coords:number[]):AccessStop[]{
     return candidates.sort((a,b)=>a.meters-b.meters).slice(0,4);
 }
 
-function accessibleRail(from:number[],to:number[]){
-    return findAccessibleJourney(nearbyServedStops(from),nearbyServedStops(to),findRoute);
+function accessibleRail(from:number[],to:number[],lastTick=simTime){
+    const withClock=!rushEnabled&&Object.values(simLines).some(line=>line.interval>0);
+    return findAccessibleJourney(nearbyServedStops(from),nearbyServedStops(to),(a,b,walkIn)=>{
+        if(!withClock)return findRoute(a,b);
+        const ready=lastTick+Math.max(1,Math.ceil((simTime+walkIn-lastTick)/TICK_SECONDS))*TICK_SECONDS;
+        const route=findRoute(a,b,ready,lastTick);
+        const alignment=ready-simTime-walkIn;
+        if(!route||alignment<=0||!route.legs.length)return route;
+        return {...route,totalTime:route.totalTime+alignment,waitTime:route.waitTime+alignment,
+            legs:route.legs.map((leg,i)=>i===0?{...leg,waitTime:leg.waitTime+alignment}:leg)};
+    });
 }
 
-function findRoute(originId:string|number,destId:string|number):Itinerary|null {
-    const key=JSON.stringify([originId,destId]);
+function servicesForClock(){
+    if(clockServicesTime===simTime)return clockServices;
+    clockServicesTime=simTime;
+    clockServices.clear();
+    const ready=new Map<string|number,[boolean,boolean]>();
+    for(const train of trains){
+        if(train.retiring||train.retired||train.state!=='dwelling'||train.dwellTimeRemaining>TICK_SECONDS)continue;
+        const line=simLines[train.lineId];if(!line?.interval)continue;
+        const terminal=terminalIndex(train,line);if(terminal===-1)continue;
+        const sides=ready.get(line.id)??[false,false];
+        sides[terminal]=true;ready.set(line.id,sides);
+    }
+    for(const line of Object.values(simLines)){
+        clockServices.set(line.id,{...line,terminalReady:ready.get(line.id)??[false,false]});
+    }
+    return clockServices;
+}
+
+function findRoute(originId:string|number,destId:string|number,ready?:number,lastTick=simTime):Itinerary|null {
+    const key=JSON.stringify(ready===undefined?[originId,destId]:[originId,destId,ready,lastTick]);
     if(journeyCache.has(key))return journeyCache.get(key)??null;
-    const route=findFastestJourney(originId,destId,id=>[...simStations[id].lines].map(line=>simLines[line]));
+    const clockLines=ready===undefined?null:servicesForClock();
+    const byStop=(id:string|number)=>[...simStations[id].lines].map(line=>clockLines?.get(line)??simLines[line]);
+    const route=ready===undefined?findFastestJourney(originId,destId,byStop):
+        findClockJourney(originId,destId,byStop,{ready,lastTick,tick:TICK_SECONDS});
     if(journeyCache.size>=4096)journeyCache.clear();
     journeyCache.set(key,route);
     return route;

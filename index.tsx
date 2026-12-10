@@ -40,7 +40,7 @@ type LeftPanelMode = 'construction' | 'journey-planner' | 'route-details' | 'dem
 type TrackCount = 'single' | 'parallel' | 'quad';
 type BuildMethod = 'cut-and-cover' | 'tbm' | 'viaduct';
 // FIX: Added `coords` to JourneyLeg to match the data structure sent from the worker and used for animation.
-type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; coords: number[][] };
+type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; scheduledBoarding?: number; coords: number[][] };
 type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; transferTime:number; };
 
 type Feature<T> = { type: 'Feature'; geometry: T; properties: any; id?: number | string };
@@ -1425,6 +1425,10 @@ function formatJourneyTime(seconds:number) {
     const rounded=Math.round(seconds);
     return rounded<60?`${rounded}s`:`${Math.floor(rounded/60)}m ${String(rounded%60).padStart(2,'0')}s`;
 }
+function formatBoardingClock(seconds:number) {
+    const hour=Math.floor(seconds/3600)%24,minute=Math.floor(seconds/60)%60,second=Math.floor(seconds)%60;
+    return [hour,minute,second].map(n=>String(n).padStart(2,'0')).join(':');
+}
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
     const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
@@ -1449,9 +1453,9 @@ function renderJourneyPlannerPanel() {
                 const service=lines.features.find(l=>l.id===leg.lineId);
                 return `<li><span class="itinerary-line" style="--line-color:${badge}">${service?.properties.sharedWith?'Express':'Line '+escapeHtml(leg.lineId)}</span>
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
-                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
+                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${leg.scheduledBoarding!==undefined?'Board ~'+formatBoardingClock(leg.scheduledBoarding)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
-            <p class="mode-hint">Estimated using fleet and departure intervals, not individual future departures.</p>
+            <p class="mode-hint">${route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
