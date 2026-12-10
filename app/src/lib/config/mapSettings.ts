@@ -27,7 +27,7 @@ export function loadMapSettings(): MapSettings {
 	const styleUrl = localStorage.getItem(MAPBOX_STYLE_KEY) ?? DEFAULT_MAPBOX_STYLE;
 	const tileLayer = localStorage.getItem(MAPBOX_TILE_LAYER_KEY) ?? '';
 	const settings = { token, styleUrl, tileLayer };
-	mapSettingsStore.set(settings);
+	mapSettingsStore.set({ ...settings, tileLayer: settings.tileLayer ?? "" });
 	return settings;
 }
 
@@ -40,7 +40,7 @@ export function persistMapSettings(settings: MapSettings) {
 	} else {
 		localStorage.removeItem(MAPBOX_TILE_LAYER_KEY);
 	}
-	mapSettingsStore.set(settings);
+	mapSettingsStore.set({ ...settings, tileLayer: settings.tileLayer ?? "" });
 }
 
 export function clearMapSettings() {
@@ -49,5 +49,5 @@ export function clearMapSettings() {
 	localStorage.removeItem(MAPBOX_STYLE_KEY);
 	localStorage.removeItem(MAPBOX_TILE_LAYER_KEY);
 	const settings = { ...defaults };
-	mapSettingsStore.set(settings);
+	mapSettingsStore.set({ ...settings, tileLayer: settings.tileLayer ?? "" });
 }

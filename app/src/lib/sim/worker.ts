@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 /// <reference lib="webworker" />
 
+export {};
+
 type Point = { type: 'Point'; coordinates: number[] };
 type LineString = { type: 'LineString'; coordinates: number[][] };
 type Feature<T> = { type: 'Feature'; geometry: T; properties: Record<string, any>; id?: number | string };
@@ -321,13 +323,13 @@ const getNextStation = (train: Train, line: SimLine) => {
 const findNearestStation = (coords: number[]) => {
 	let closest: SimStation | null = null;
 	let minDistance = Infinity;
-	Object.values(simStations).forEach((station) => {
+	for (const station of Object.values(simStations)) {
 		const dist = turfDistance(coords, station.coords);
 		if (dist < minDistance) {
 			minDistance = dist;
 			closest = station;
 		}
-	});
+	}
 	return closest;
 };
 
@@ -726,8 +728,8 @@ const handleInfrastructureBuild = (cost: number) => {
 };
 
 ctx.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
-	const { type, payload } = event.data;
-	switch (type) {
+	const message = event.data;
+	switch (message.type) {
 		case 'START':
 			startSimulation();
 			break;
@@ -735,24 +737,23 @@ ctx.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
 			pauseSimulation();
 			break;
 		case 'UPDATE_NETWORK':
-			updateNetwork(payload.lines, payload.stations);
+			updateNetwork(message.payload.lines, message.payload.stations);
 			break;
 		case 'BUILD_INFRASTRUCTURE':
-			handleInfrastructureBuild(payload.cost);
+			handleInfrastructureBuild(message.payload.cost);
 			break;
 		case 'PLAN_JOURNEY':
-			handlePlanJourney(payload.origin, payload.destination);
+			handlePlanJourney(message.payload.origin, message.payload.destination);
 			break;
 		case 'GET_DEMAND_GRID':
 			if (!DEMAND_GRID) createDemandGrid();
 			if (DEMAND_GRID) postMessage('DEMAND_GRID_DATA', DEMAND_GRID);
 			break;
 		case 'SET_DEMAND_GRID':
-			setDemandGrid(payload);
-			postMessage('DEMAND_GRID_DATA', payload);
+			setDemandGrid(message.payload);
 			break;
 		case 'GET_DEMAND_DETAILS':
-			handleDemandDetails(payload.coords);
+			handleDemandDetails(message.payload.coords);
 			break;
 		default:
 			// No-op

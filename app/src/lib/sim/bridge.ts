@@ -119,16 +119,11 @@ export function initSimulationBridge(): SimulationBridge {
 	worker.addEventListener('message', (event: MessageEvent<any>) => {
 		const { type, payload } = event.data;
 		switch (type) {
-			case 'WORKER_READY':
-			case 'NETWORK_READY':
-				pushNetwork();
-				worker.postMessage({ type: 'GET_DEMAND_GRID' });
-				break;
 			case 'TICK':
 				handleTick(payload);
 				break;
 			case 'DEMAND_GRID_DATA':
-				demandStore.set(payload);
+				if (!get(demandStore).features.length) demandStore.set(payload);
 				break;
 			case 'JOURNEY_PLAN_RESULT':
 				journeyRoute.set(payload.route);

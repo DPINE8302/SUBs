@@ -1,3 +1,4 @@
+import { base } from '$app/paths';
 import {
 	linesStore,
 	stationsStore,
@@ -9,8 +10,8 @@ import type { FeatureCollection } from '$lib/types';
 export async function loadDemoScenario(): Promise<void> {
 	try {
 		const [networkRes, demandRes] = await Promise.all([
-			fetch('/data/demo/network.json'),
-			fetch('/data/demo/demand_grid.json')
+			fetch(base + '/data/demo/network.json'),
+			fetch(base + '/data/demo/demand_grid.json')
 		]);
 
 		if (!networkRes.ok) throw new Error('Failed to load network.json');

@@ -51,7 +51,7 @@ $: hourlyMax = details ? Math.max(...details.hourlyDistribution, 1) : 1;
 								class="w-2 rounded-t bg-gilded/70"
 					style={`height:${value === 0 ? 2 : Math.max(4, (value / hourlyMax) * maxBarHeight)}px`}
 								title={`Hour ${(index * 2).toString().padStart(2, '0')}:00`}
-							/>
+							></div>
 						{/each}
 					</div>
 					<div class="flex justify-between text-[10px] uppercase tracking-wide text-mist mt-1">

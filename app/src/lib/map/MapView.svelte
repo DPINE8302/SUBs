@@ -8,8 +8,7 @@ import 'mapbox-gl/dist/mapbox-gl.css';
 let container: HTMLDivElement;
 let controller: MapController | null = null;
 let unsubscribe: (() => void) | null = null;
-let currentToken = '';
-let currentStyle = '';
+let currentSettings: { token: string; styleUrl: string } | null = null;
 
 onMount(() => {
 	const settings = loadMapSettings();
@@ -30,16 +29,8 @@ onDestroy(() => {
 
 function tryInit(settings: { token: string; styleUrl: string }) {
 	if (!controller) return;
-	const hasCreds = Boolean(settings.token && settings.styleUrl);
-	if (!hasCreds) {
-		mapError.set('🔑 Please add your Mapbox Access Token and Style URL in Settings to load the map.');
-		return;
-	}
-	if (settings.token === currentToken && settings.styleUrl === currentStyle) {
-		return;
-	}
-	currentToken = settings.token;
-	currentStyle = settings.styleUrl;
+	if (settings.token === currentSettings?.token && settings.styleUrl === currentSettings?.styleUrl) return;
+	currentSettings = { token: settings.token, styleUrl: settings.styleUrl };
 	mapError.set(null);
 	controller.init(settings);
 }

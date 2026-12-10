@@ -1,4 +1,4 @@
-import mapboxgl, { type LngLatLike } from 'mapbox-gl';
+import mapboxgl, { type PointLike } from 'mapbox-gl';
 import { get } from 'svelte/store';
 import {
 	DEFAULT_CENTER,
@@ -27,7 +27,7 @@ import {
 	journeyDestination,
 	journeyRoute
 } from '$lib/stores';
-import type { FeatureCollection, JourneyRoute } from '$lib/types';
+import type { FeatureCollection, JourneyRoute, StationFeature } from '$lib/types';
 import type { MapSettings } from '$lib/config/mapSettings';
 
 type MapboxMap = mapboxgl.Map;
@@ -45,6 +45,10 @@ export class MapController {
 	init(settings: MapSettings) {
 		mapboxgl.accessToken = settings.token;
 		mapError.set(null);
+		if (!settings.token && (!settings.styleUrl || settings.styleUrl.startsWith('mapbox://'))) {
+			this.instantiateFallback();
+			return;
+		}
 		const style = settings.styleUrl || DEFAULT_MAPBOX_STYLE;
 		this.instantiateMap(style, Boolean(settings.token && settings.styleUrl));
 	}
@@ -68,7 +72,7 @@ export class MapController {
 				center: DEFAULT_CENTER,
 				zoom: DEFAULT_ZOOM,
 				pitch: hasCredentials ? 45 : 0,
-				attributionControl: false,
+				attributionControl: true,
 				antialias: true
 			});
 			this.registerHandlers();
@@ -84,7 +88,7 @@ export class MapController {
 		this.destroy();
 		this.map = new mapboxgl.Map({
 			container: this.container,
-			style: FALLBACK_RASTER_STYLE as mapboxgl.Style,
+			style: FALLBACK_RASTER_STYLE,
 			center: DEFAULT_CENTER,
 			zoom: DEFAULT_ZOOM,
 			attributionControl: false
@@ -349,14 +353,14 @@ export class MapController {
 		}
 	}
 
-	private onMouseMove(event: mapboxgl.MapMouseEvent & mapboxgl.EventData) {
+	private onMouseMove(event: mapboxgl.MapMouseEvent) {
 		if (!this.map) return;
 		const currentMode = get(mode);
 		if (currentMode !== 'draw-track') {
 			this.map.getCanvas().style.cursor = '';
 			return;
 		}
-		const queryBox: [LngLatLike, LngLatLike] = [
+		const queryBox: [PointLike, PointLike] = [
 			[event.point.x - 15, event.point.y - 15],
 			[event.point.x + 15, event.point.y + 15]
 		];
@@ -386,7 +390,7 @@ export class MapController {
 		}
 	}
 
-	private onMapClick(event: mapboxgl.MapMouseEvent & mapboxgl.EventData) {
+	private onMapClick(event: mapboxgl.MapMouseEvent) {
 		if (!this.map) return;
 		const currentMode = get(mode);
 		const leftMode = get(leftPanelMode);
@@ -439,9 +443,9 @@ export class MapController {
 		}
 	}
 
-	private snapToStation(event: mapboxgl.MapMouseEvent & mapboxgl.EventData) {
+	private snapToStation(event: mapboxgl.MapMouseEvent) {
 		if (!this.map) return null;
-		const queryBox: [LngLatLike, LngLatLike] = [
+		const queryBox: [PointLike, PointLike] = [
 			[event.point.x - 15, event.point.y - 15],
 			[event.point.x + 15, event.point.y + 15]
 		];
@@ -454,7 +458,7 @@ export class MapController {
 
 	private addStation(coords: number[]) {
 		const collection = get(stationsStore);
-		const station = {
+		const station: StationFeature = {
 			type: 'Feature',
 			geometry: { type: 'Point', coordinates: coords },
 			properties: { id: this.nextStationId, name: `Station ${this.nextStationId}`, cost: STATION_BUILD_COST },
@@ -471,7 +475,7 @@ export class MapController {
 		});
 	}
 
-	private deleteFeature(event: mapboxgl.MapMouseEvent & mapboxgl.EventData) {
+	private deleteFeature(event: mapboxgl.MapMouseEvent) {
 		const features = this.map?.queryRenderedFeatures(event.point, { layers: ['lines-main', 'stations-points'] });
 		if (!features || features.length === 0) return;
 		const feature = features[0];
