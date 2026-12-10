@@ -18,16 +18,29 @@ import {
 	incidentsStore,
 	ridershipHistoryStore
 } from '$lib/stores';
-import type { HistoryPoint, IncidentRecord } from '$lib/types';
+import type { HistoryPoint, IncidentRecord, SimulationCheckpoint } from '$lib/types';
 
 type SimulationBridge = {
   worker: Worker;
   destroy: () => void;
 };
 
-export function initSimulationBridge(): SimulationBridge {
+function showClock(simTime: number) {
+	simClockStore.set({
+		day: Math.floor(simTime / 86400) + 1,
+		hour: Math.floor((simTime % 86400) / 3600),
+		minute: Math.floor((simTime % 3600) / 60)
+	});
+}
+
+export function initSimulationBridge(checkpoint: SimulationCheckpoint | null): SimulationBridge {
 	const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 	(globalThis as any).__simWorker = worker;
+	if (checkpoint) {
+		worker.postMessage({ type: 'RESTORE_CHECKPOINT', payload: checkpoint });
+		budgetStore.set(checkpoint.budget);
+		showClock(checkpoint.elapsed);
+	}
 
 	const pushNetwork = () => {
 		const lines = get(linesStore).features;
@@ -91,10 +104,7 @@ export function initSimulationBridge(): SimulationBridge {
 		stationRidershipStore.set(payload.dailyStationRidership);
 		lineRidershipStore.set(payload.dailyLineRidership);
 
-		const day = Math.floor(payload.simTime / 86400) + 1;
-		const hour = Math.floor((payload.simTime % 86400) / 3600);
-		const minute = Math.floor((payload.simTime % 3600) / 60);
-		simClockStore.set({ day, hour, minute });
+		showClock(payload.simTime);
 
 		history.push({
 			time: payload.simTime,
@@ -119,8 +129,9 @@ export function initSimulationBridge(): SimulationBridge {
 	worker.addEventListener('message', (event: MessageEvent<any>) => {
 		const { type, payload } = event.data;
 		switch (type) {
-			case 'BUDGET_UPDATED':
-				budgetStore.set(payload);
+			case 'CHECKPOINT':
+				budgetStore.set(payload.budget);
+				showClock(payload.simTime);
 				break;
 			case 'TICK':
 				handleTick(payload);

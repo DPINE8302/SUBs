@@ -57,3 +57,5 @@ export type HistoryPoint = {
 	budget: number;
 	cashflow: number;
 };
+
+export type SimulationCheckpoint = { elapsed: number; budget: number };

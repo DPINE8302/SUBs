@@ -72,6 +72,7 @@ interface Incident {
 type WorkerInboundMessage =
 	| { type: 'START' }
 	| { type: 'PAUSE' }
+	| { type: 'RESTORE_CHECKPOINT'; payload: { elapsed: number; budget: number } }
 	| { type: 'UPDATE_NETWORK'; payload: { lines: Feature<LineString>[]; stations: Feature<Point>[] } }
 	| { type: 'BUILD_INFRASTRUCTURE'; payload: { cost: number } }
 	| { type: 'PLAN_JOURNEY'; payload: { origin: number[]; destination: number[] } }
@@ -725,7 +726,7 @@ const handleDemandDetails = (coords: number[]) => {
 const handleInfrastructureBuild = (cost: number) => {
 	budget -= cost;
 	if (budget < 0) budget = Math.max(budget, -5_000_000_000);
-	postMessage('BUDGET_UPDATED', budget);
+	postMessage('CHECKPOINT', { simTime, budget });
 };
 
 ctx.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
@@ -736,6 +737,14 @@ ctx.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
 			break;
 		case 'PAUSE':
 			pauseSimulation();
+			postMessage('CHECKPOINT', { simTime, budget });
+			break;
+		case 'RESTORE_CHECKPOINT':
+			if (!running && simTime === 0) {
+				simTime = message.payload.elapsed;
+				lastDayRollover = simTime;
+				budget = message.payload.budget;
+			}
 			break;
 		case 'UPDATE_NETWORK':
 			updateNetwork(message.payload.lines, message.payload.stations);

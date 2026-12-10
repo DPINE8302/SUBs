@@ -28,10 +28,11 @@ const panels = [
 ] as const;
 
 onMount(() => {
-	const bridge = initSimulationBridge();
-	const controller = new AbortController();
+		const controller = new AbortController();
 	let stopDraft = () => {};
 	const draft = readDraft();
+	const checkpoint = draft.status === 'restored' ? draft.checkpoint : null;
+	const bridge = initSimulationBridge(checkpoint);
 	void loadDemoDemand(controller.signal);
 	async function loadNetwork() {
 		try {
@@ -41,7 +42,7 @@ onMount(() => {
 			networkReady = true;
 			if (draft.status === 'restored' || draft.status === 'empty') {
 				saveStatus = draft.status === 'restored' ? 'Network restored from this device' : 'Network changes save on this device';
-				stopDraft = trackDraft(draft.raw, (text) => { saveStatus = text; });
+				stopDraft = trackDraft(draft.raw, checkpoint, bridge.worker, (text) => { saveStatus = text; });
 			} else {
 				saveStatus = draft.status === 'incompatible' ?
 					'Saved network unreadable. The previous draft is unchanged.' :
@@ -101,7 +102,7 @@ function toggleLayers() {
 					<div class:mobile-hidden={showLayers || $leftPanelMode !== 'construction'}>
 						{#if networkReady}<ConstructionPanel />{/if}
 						<p class="save-status" role="status">{saveStatus}</p>
-						{#if networkReady}<p class="save-detail">Routes and stations are saved. The budget and clock start fresh on reload.</p>{/if}
+						{#if networkReady}<p class="save-detail">Routes, stations, budget and time are saved. Train positions and ridership start fresh.</p>{/if}
 					</div>
 					<div class="data-panel" class:mobile-hidden={showLayers}>
 						{#if $leftPanelMode === 'journey-planner'}

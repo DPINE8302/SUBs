@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { linesStore, stationsStore } from '$lib/stores';
-import type { FeatureCollection, LineFeature, StationFeature } from '$lib/types';
+import type { FeatureCollection, LineFeature, SimulationCheckpoint, StationFeature } from '$lib/types';
 
 export type Network = {
 	lines: FeatureCollection<LineFeature['geometry']>;
@@ -8,11 +8,11 @@ export type Network = {
 };
 export const draftKey = 'subway-builder-2:bangkok:network';
 export const draftLimit = 750_000;
-const version = 1;
+const version = 2;
 
 type ReadDraft =
 	| { status: 'empty'; raw: null }
-	| { status: 'restored'; raw: string; network: Network }
+	| { status: 'restored'; raw: string; network: Network; checkpoint: SimulationCheckpoint | null }
 	| { status: 'unavailable' | 'incompatible' };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -43,14 +43,23 @@ function validNetwork(data: unknown): data is Network {
 	return record(data) && validCollection(data.lines, 'LineString') && validCollection(data.stations, 'Point');
 }
 
+function validCheckpoint(value: unknown): value is SimulationCheckpoint {
+	return record(value) && typeof value.elapsed === 'number' && Number.isFinite(value.elapsed) &&
+		value.elapsed >= 0 && value.elapsed <= 3_155_760_000 &&
+		typeof value.budget === 'number' && Number.isFinite(value.budget);
+}
+
 export function readDraft(): ReadDraft {
 	try {
 		const raw = localStorage.getItem(draftKey);
 		if (raw === null) return { status: 'empty', raw };
 		if (raw.length <= draftLimit) {
 			const data: unknown = JSON.parse(raw);
-			if (record(data) && data.version === version && validNetwork(data.network))
-				return { status: 'restored', raw, network: data.network };
+			if (record(data) && validNetwork(data.network)) {
+				if (data.version === 1) return { status: 'restored', raw, network: data.network, checkpoint: null };
+				if (data.version === version && (data.checkpoint === null || validCheckpoint(data.checkpoint)))
+					return { status: 'restored', raw, network: data.network, checkpoint: data.checkpoint };
+			}
 		}
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) return { status: 'unavailable' };
@@ -58,9 +67,15 @@ export function readDraft(): ReadDraft {
 	return { status: 'incompatible' };
 }
 
-export function trackDraft(raw: string | null, onStatus: (text: string) => void) {
+export function trackDraft(
+	raw: string | null,
+	initialCheckpoint: SimulationCheckpoint | null,
+	worker: Worker,
+	onStatus: (text: string) => void
+) {
 	let baseline = raw;
 	let ready = false;
+	let checkpoint = initialCheckpoint;
 	const save = () => {
 		// Ignore the initial synchronous notifications from the two Svelte stores.
 		if (!ready) return;
@@ -70,20 +85,38 @@ export function trackDraft(raw: string | null, onStatus: (text: string) => void)
 				return;
 			}
 			const network = { lines: get(linesStore), stations: get(stationsStore) };
-			const next = JSON.stringify({ version, network });
-			if (next.length > draftLimit || !validNetwork(network)) {
+			const next = JSON.stringify({ version, network, checkpoint });
+			if (next.length > draftLimit || !validNetwork(network) || (checkpoint !== null && !validCheckpoint(checkpoint))) {
 				onStatus('This network could not be saved. The previous draft is unchanged.');
 				return;
 			}
 			localStorage.setItem(draftKey, next);
 			baseline = next;
-			onStatus('Network saved on this device');
+			onStatus('Progress saved on this device');
 		} catch {
 			onStatus('Could not save here. The previous draft is unchanged.');
 		}
 	};
 	const lines = linesStore.subscribe(save);
 	const stations = stationsStore.subscribe(save);
+	const onWorkerState = (event: MessageEvent) => {
+		const { type, payload } = event.data;
+		if (type !== 'TICK' && type !== 'CHECKPOINT') return;
+		const next = { elapsed: payload.simTime, budget: payload.budget };
+		if (!validCheckpoint(next)) return;
+		const previousMinute = checkpoint ? Math.floor(checkpoint.elapsed / 60) : -1;
+		checkpoint = next;
+		// Use the exact latest worker values for any layout save, but avoid synchronous
+		// disk writes on every 100 ms simulation frame.
+		if (type === 'CHECKPOINT' || Math.floor(next.elapsed / 60) !== previousMinute) save();
+	};
+	const flush = () => { if (checkpoint) save(); };
+	worker.addEventListener('message', onWorkerState);
+	window.addEventListener('pagehide', flush);
 	ready = true;
-	return () => { lines(); stations(); };
+	return () => {
+		lines(); stations();
+		worker.removeEventListener('message', onWorkerState);
+		window.removeEventListener('pagehide', flush);
+	};
 }
