@@ -1,0 +1,21 @@
+import type {Itinerary} from './transit-routing.ts';
+type Coordinate=number[];
+export type ModeCounts={rail:number;car:number;walk:number};
+// Stylized origin/destination anchors, intentionally not observed trip records.
+export const DISTRICT_LINKS:readonly [Coordinate,Coordinate][]=[
+    [[100.5304,13.7443],[100.5409,13.7502]],
+    [[100.5018,13.7445],[100.5292,13.7324]],
+    [[100.5292,13.7324],[100.5445,13.7258]],
+    [[100.4831,13.7245],[100.5288,13.7221]],
+    [[100.4932,13.7621],[100.5361,13.7462]],
+    [[100.5068,13.7803],[100.5412,13.7481]],
+];
+export function sandboxMode(distance:number,access:number,route:Itinerary|null,salt:number,hour:number):keyof ModeCounts {
+    const peak=(hour>=7&&hour<=9)||(hour>=16&&hour<=19);
+    const walk=distance/1.4*1.39;
+    const car=distance*1.22/(peak?8.8:13.7)+155+salt*180;
+    const rail=route?.legs.length
+        ? route.rideTime+1.37*route.waitTime+1.39*(route.transferTime+access+30)+(1-salt)*32
+        : Infinity;
+    return rail<Math.min(walk,car)?'rail':walk<car?'walk':'car';
+}

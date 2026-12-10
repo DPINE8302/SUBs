@@ -1,3 +1,4 @@
+import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { servedStops } from './shared-service';
 import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
@@ -92,6 +93,7 @@ let nextIncidentId = 1;
 let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
+let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 let rushEnabled=false;
 let rush=emptyRush();
 let rushIndex=0;
@@ -408,6 +410,7 @@ function simulationTick() {
             totalRidership,
             transfersDelivered,
             rush:rushEnabled?{...rush}:undefined,
+            sandboxModes:rushEnabled?undefined:{...sandboxModes},
             fareReceipts,
             budget,
             cashflowPerHour,
@@ -635,38 +638,38 @@ function spawnRush(){
         stationQueues[origin.id].push(passenger);
     }
 }
-function spawnPassengers(hour: number) {
-    if (!DEMAND_GRID || Object.keys(simStations).length === 0) return;
-
-    const hourlyMultiplier = HOURLY_MULTIPLIERS[hour];
-    const passengersToSpawn = Math.round((TOTAL_DEMAND / 86400) * TICK_SECONDS * hourlyMultiplier * 50); // Scaler for more traffic
-
-    for (let i = 0; i < passengersToSpawn; i++) {
-        const originPoint = sampleDemandPoint();
-        const destPoint = sampleDemandPoint();
-        if (originPoint === destPoint) continue;
-
-        const originStation = findNearestStation(originPoint.geometry.coordinates);
-        const destStation = findNearestStation(destPoint.geometry.coordinates);
-        if (!originStation || !destStation || originStation.id === destStation.id) continue;
-
-        const route=findRoute(originStation.id,destStation.id);
-        if(!route?.legs.length)continue;
-        if(stationQueues[originStation.id].length>=1500)continue;
-        const passenger: Passenger = {
-            id: nextPassengerId++,
-            originStationId: originStation.id,
-            destinationStationId: destStation.id,
-            route,
-            currentLegIndex: 0,
-            spawnTime: simTime,
-            readyAt:simTime,
-        };
-        allPassengers[passenger.id] = passenger;
-        stationQueues[originStation.id].push(passenger);
+function spawnPassengers(hour:number){
+    if(!DEMAND_GRID)return;
+    const passengersToSpawn=Math.min(84,Math.round((TOTAL_DEMAND/86400)*TICK_SECONDS*HOURLY_MULTIPLIERS[hour]*50));
+    for(let i=0;i<passengersToSpawn;i++){
+        const fromGrid=sampleDemandPoint().geometry.coordinates,toGrid=sampleDemandPoint().geometry.coordinates;
+        let from=fromGrid,to=toGrid;
+        // Include inside-neighborhood errands as well as cross-city trips.
+        const tripType=Math.random();
+        if(tripType<.14){
+            const angle=Math.random()*Math.PI*2, radius=.0012+Math.random()*.0019;
+            to=[from[0]+Math.cos(angle)*radius,from[1]+Math.sin(angle)*radius];
+        }else if(tripType<.60){
+            const pair=DISTRICT_LINKS[Math.floor(Math.random()*DISTRICT_LINKS.length)];
+            const reverse=Math.random()<.5;
+            const jitter=(c:number[])=>[c[0]+(Math.random()-.5)*.003,c[1]+(Math.random()-.5)*.003];
+            from=jitter(pair[reverse?1:0]);to=jitter(pair[reverse?0:1]);
+        }
+        const distance=turfDistance(from,to);
+        if(distance<50)continue;
+        const origin=findNearestStation(from),destination=findNearestStation(to);
+        const fromWalk=origin?turfDistance(from,origin.coords):Infinity,toWalk=destination?turfDistance(to,destination.coords):Infinity;
+        const route=origin&&destination&&origin.id!==destination.id&&Math.max(fromWalk,toWalk)<=1800?
+            findRoute(origin.id,destination.id):null;
+        const mode=sandboxMode(distance,(fromWalk+toWalk)/WALK_SPEED_MPS,route,Math.random(),hour);
+        sandboxModes[mode]++;
+        if(mode!=='rail'||!origin||!destination||!route?.legs.length||stationQueues[origin.id].length>=1500)continue;
+        const passenger:Passenger={id:nextPassengerId++,originStationId:origin.id,destinationStationId:destination.id,
+            route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime};
+        allPassengers[passenger.id]=passenger;
+        stationQueues[origin.id].push(passenger);
     }
 }
-
 function findRoute(originId:string|number,destId:string|number):Itinerary|null {
     const key=JSON.stringify([originId,destId]);
     if(journeyCache.has(key))return journeyCache.get(key)??null;

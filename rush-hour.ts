@@ -38,3 +38,16 @@ export function chooseMode(distance:number,access:number,route:Itinerary|null,sa
     const rail=route?.legs.length?route.rideTime+1.37*route.waitTime+1.39*(route.transferTime+access+40+salt*70):Infinity;
     return rail<Math.min(car,walk)?'rail':walk<car?'walk':'car';
 }
+
+export type RushRun={arrived:number; rail:number;car:number;walk:number};
+export function finishedRun(value:unknown):RushRun|null {
+    if(!value||typeof value!=='object')return null;
+    const s=value as RushRun;
+    if(![s.arrived,s.rail,s.car,s.walk].every(n=>Number.isInteger(n)&&n>=0&&n<=500)||
+        s.rail+s.car+s.walk!==500||s.arrived>s.rail)return null;
+    return {arrived:s.arrived,rail:s.rail,car:s.car,walk:s.walk};
+}
+export function rushDifference(first:RushRun,current:RushRun){
+    return {arrivals:current.arrived-first.arrived,railPoints:(current.rail-first.rail)/5,
+        avoidedCarTrips:first.car-current.car};
+}

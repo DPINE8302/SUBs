@@ -186,6 +186,25 @@ export class SchematicMap {
                 if(outline){ctx.lineWidth=2;ctx.strokeStyle=outline;ctx.stroke();}
             }
         }
+        const stationLayer=this.getLayer('stations-points');
+        if(stationLayer?.layout?.visibility!=='none'&&stationLayer){
+            const labels=this.features(stationLayer);
+            const positions:Array<{x:number;y:number;w:number}>=[];
+            ctx.font='600 10px system-ui,sans-serif';
+            for(const f of labels){
+                if(this.markers.size||labels.length>38)break;
+                const c=this.project(f.geometry.coordinates);
+                if(c.x<10||c.x>w-10||c.y<76||c.y>h-80)continue;
+                const name=String(f.properties?.name??'').slice(0,25);
+                if(!name)continue;
+                const width=ctx.measureText(name).width+10,x=clamp(c.x,width/2+4,w-width/2-4);
+                const y=c.y-16;
+                if(positions.some(p=>Math.abs(p.y-y)<15&&Math.abs(x-p.x)<(p.w+width)/2))continue;
+                positions.push({x,y,w:width});
+                ctx.strokeStyle='#102830';ctx.lineWidth=3;ctx.strokeText(name,x,y);
+                ctx.fillStyle='#f0fff9';ctx.fillText(name,x,y);
+            }
+        }
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){

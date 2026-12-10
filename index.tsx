@@ -1,4 +1,5 @@
-import {CORRIDOR,emptyRush,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore} from './rush-hour';
+import type {ModeCounts} from './sandbox-demand';
+import {CORRIDOR,emptyRush,finishedRun,rushDifference,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore,type RushRun} from './rush-hour';
 
 
 import maplibregl from 'maplibre-gl';
@@ -88,11 +89,15 @@ let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;route?:JourneyRoute;reason?:string} | null = null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 let rushState:RushScore=emptyRush();
+const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
+let rushBaseline:RushRun|null=null;
+let rushCompared=false;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
+let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
 
 // --- DOM ELEMENTS ---
@@ -972,6 +977,15 @@ function changeFleet(line:Feature<LineString>,delta:number){
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
+function recordRushResult(score:RushScore){
+    const run=finishedRun(score);
+    if(!run)return;
+    rushCompared=!!rushBaseline;
+    if(!rushBaseline){
+        rushBaseline=run;
+        try{localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));}catch{}
+    }
+}
 function renderRush(){
     if(!rushCard)return;
     const line=lines.features.find(l=>l.id===1);
@@ -985,6 +999,23 @@ function renderRush(){
     write('[data-rush-fleet]',line?String(fleetSize(line.properties.fleet)):'—');
     write('[data-rush-hint]',rushState.done?(rushState.passed?'You met the ridership, mode-share and budget targets.':'Too few commuters chose rail or arrived on time. Try more trains or shorter departures.')
         :'Reach both targets by 07:35. Each extra train costs $18M.');
+    const interval=read('[data-rush-interval]') as HTMLSelectElement;
+    interval.disabled=!line||rushState.done;
+    interval.value=String(departureInterval(line?.properties.interval));
+    const comparison=read('[data-rush-comparison]');
+    comparison.hidden=!rushState.done;
+    if(rushState.done&&rushBaseline&&rushCompared){
+        const run=finishedRun(rushState);
+        if(run){
+            const delta=rushDifference(rushBaseline,run);
+            const signed=(x:number)=>x>0?'+'+x:x<0?'−'+Math.abs(x):'0';
+            write('[data-rush-comparison-title]','Compared with first run');
+            write('[data-rush-delta]',`${signed(delta.arrivals)} arrived · ${signed(Math.round(delta.railPoints))} pp rail share · ${delta.avoidedCarTrips ? Math.abs(delta.avoidedCarTrips)+' '+(delta.avoidedCarTrips>0?'fewer':'more')+' car trips':'no change in car trips'}`);
+        }
+    }else if(rushState.done){
+        write('[data-rush-comparison-title]','First run recorded');
+        write('[data-rush-delta]','Retry the same 500 trips to compare your next plan.');
+    }
     const plus=read('[data-rush-add]') as HTMLButtonElement;
     plus.disabled=!line||rushState.done||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
     const button=read('[data-rush-run]') as HTMLButtonElement;
@@ -994,7 +1025,7 @@ function renderRush(){
     rushCard.dataset.outcome=rushState.done?(rushState.passed?'pass':'fail'):'active';
 }
 function prepareRush(replay=false){
-    rushState=emptyRush();
+    rushState=emptyRush();rushCompared=false;
     const budget=replay?simulationProgress.budget:RUSH_BUDGET;
     simulationProgress={simTime:RUSH_START,budget};
     updateProgressDisplay();
@@ -1016,27 +1047,37 @@ function renderRushEntry(){
         link.href='?challenge=rush&map=simple';
         constructionPanel.appendChild(link);return;
     }
+    uiContainer.dataset.experience='rush';
+    try{rushBaseline=finishedRun(JSON.parse(localStorage.getItem(RUSH_BASELINE_KEY)??'null'));}catch{}
     rushCard=document.createElement('section');
     rushCard.className='rush-card';
-    rushCard.innerHTML=`<div class="mission-kicker">THON BURI → SATHON · 07:00–07:35</div>
-    <h3 data-rush-title>Beat the morning rush</h3>
-    <div class="rush-metrics"><div><small>Rail arrivals</small><strong data-rush-arrivals></strong></div>
-    <div><small>Choose rail</small><strong data-rush-share></strong></div><div><small>Budget left</small><strong data-rush-budget></strong></div></div>
-    <p data-rush-hint></p>
-    <div class="rush-controls"><button type="button" data-rush-add>+ Train · <span data-rush-fleet></span></button>
-    <button type="button" data-rush-run>Run rush hour</button></div>
+    rushCard.innerHTML=`<div class="rush-heading"><div class="mission-kicker">MISSION 01 · 07:00–07:35</div>
+    <h3 data-rush-title>Beat the morning rush</h3><div class="rush-route">Thon Buri <span>→</span> Sathon</div></div>
+    <div class="rush-brief"><p data-rush-hint></p></div>
+    <div class="rush-setup">
+      <div class="rush-setup-item"><small>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M"><span data-rush-fleet></span><span aria-hidden="true">＋</span></button></div>
+      <label class="rush-setup-item"><small>Terminal departures</small><select data-rush-interval aria-label="Rush hour departure interval">${INTERVAL_OPTIONS.map(n=>`<option value="${n}">${n?`Every ${n/60} min`:'Automatic'}</option>`).join('')}</select></label>
+    </div>
+    <div class="rush-metrics"><div><small>Arrivals</small><strong data-rush-arrivals></strong></div>
+    <div><small>Rail share</small><strong data-rush-share></strong></div><div><small>Budget left</small><strong data-rush-budget></strong></div></div>
+    <button type="button" class="rush-primary" data-rush-run>Run rush hour</button>
+    <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p></div>
     <p data-rush-trips></p><div class="rush-links"><a href="?map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
     constructionPanel.appendChild(rushCard);
     rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=()=>{
         const line=lines.features.find(l=>l.id===1);
         if(line)changeFleet(line,1);
     };
+    rushCard.querySelector<HTMLSelectElement>('[data-rush-interval]')!.onchange=e=>{
+        const line=lines.features.find(l=>l.id===1);
+        if(line)changeInterval(line,Number((e.target as HTMLSelectElement).value));
+    };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
         if(rushState.done){prepareRush(true);return;}
         setPlaying(!isPlaying);
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
-        try{suppressSave=true;localStorage.removeItem(DRAFT_KEY);window.location.reload();}catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
+        try{suppressSave=true;localStorage.removeItem(DRAFT_KEY);localStorage.removeItem(RUSH_BASELINE_KEY);window.location.reload();}catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
     };
     renderRush();
 }
@@ -1064,6 +1105,13 @@ function removeExpress(line:Feature<LineString>){
     updateDataSource('lines',lines);
     updateSimulationNetwork();setSelectedLine(line.properties.sharedWith);
 }
+function changeInterval(line:Feature<LineString>,value:number){
+    const interval=departureInterval(value);
+    line.properties.interval=interval;
+    simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
+    storeLayout();renderRush();
+    if(leftPanelMode==='route-details')renderRouteDetailsPanel();
+}
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
@@ -1073,6 +1121,9 @@ function renderRouteDetailsPanel() {
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
             <h3>Service control</h3>
+            ${RUSH_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
+            <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
+            <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div></div>`}
             <div class="transfer-strip"><div><small>Trips with a transfer</small><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             <div><small>Fares this session</small><strong data-fare-receipts>$${fareReceipts.toFixed(2)}</strong></div></div>
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
@@ -1104,13 +1155,20 @@ function renderRouteDetailsPanel() {
         if(line&&expressAction)expressAction.onclick=()=>line.properties.sharedWith?removeExpress(line):createExpress(line);
         const intervalPicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
         if(intervalPicker&&line)intervalPicker.onchange=()=>{
-            const interval=departureInterval(Number(intervalPicker.value));
-            line.properties.interval=interval;
-            simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
-            storeLayout();renderRouteDetailsPanel();
+            changeInterval(line,Number(intervalPicker.value));
         };
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
             btn.onclick=()=>{if(line&&!btn.disabled)changeFleet(line,Number(btn.dataset.fleet));};
+        }
+    }
+    if(!RUSH_MODE){
+        const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
+        for(const key of ['rail','car','walk'] as const){
+            const percent=total?sandboxModes[key]/total*100:0;
+            const bar=container.querySelector<HTMLElement>(`[data-mode-bar="${key}"]`);
+            const label=container.querySelector<HTMLElement>(`[data-mode-value="${key}"]`);
+            if(bar)bar.style.width=percent.toFixed(1)+'%';
+            if(label)label.textContent=total?percent.toFixed(0)+'%':'—';
         }
     }
     if (!line) return;
@@ -1204,7 +1262,7 @@ function renderDemandDetailsPanel(details: any) {
 
     container.innerHTML = `
         <h3>Demand Point Details</h3>
-        <p class="mode-hint">Simulated travel demand, not a real ridership forecast.</p>
+        <p class="mode-hint">Synthetic district demand. Peaks show potential trips, not counted boardings.</p>
         <div class="list-item"><span>Potential trip starts per day</span><strong>${formatNumber(total)}</strong></div>
         <div class="list-item"><span>Busiest two-hour window starts</span><strong>${peak}:00</strong></div>
         ${createChartHtml(hourlyDistribution, 'Departure demand')}
@@ -1856,6 +1914,7 @@ function initSimulationWorker() {
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
             transfersDelivered=payload.transfersDelivered??0;
             fareReceipts=payload.fareReceipts??0;
+            if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);
@@ -1864,7 +1923,7 @@ function initSimulationWorker() {
             updateProgressDisplay();
             if(RUSH_MODE&&payload.rush){
                 rushState=payload.rush;
-                if(rushState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}
+                if(rushState.done&&isPlaying){recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');}
                 renderRush();
             }
             if (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000) {

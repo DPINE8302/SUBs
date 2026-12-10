@@ -7,6 +7,7 @@ import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
 import * as shared from '../shared-service.ts';
 import * as rushService from '../rush-hour.ts';
+import * as sandbox from '../sandbox-demand.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
@@ -16,7 +17,7 @@ function harness() {
     const messages=[];
     let tick;
     const self={postMessage:msg=>messages.push(msg),setInterval:fn=>(tick=fn,1),clearInterval:()=>{tick=null}};
-    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:service});
+    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});

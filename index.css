@@ -592,3 +592,36 @@ button,input,select { font-family: var(--font-text); }
 .rush-controls [data-rush-run] { background:#205a4a; }
 .rush-links a { color:#9eeacb; font-size:.74rem; }
 .rush-links button { background:transparent; color:#c5ded8;font-size:.66rem;min-height:34px; }
+
+/* A compact station-control surface, not the generic construction inspector. */
+#ui-container[data-experience="rush"] .left-panel:has(#construction-panel.active) { background:#102129; }
+.rush-card { padding:13px; background:#132f34; }
+.rush-heading .mission-kicker { color:#a9d8cb; }
+.rush-heading h3 { color:#f4fff9; letter-spacing:-.035em; font-size:clamp(1.1rem,3vw,1.55rem); }
+.rush-route { font-size:.75rem; color:#a8c8c5; }
+.rush-route span { color:#82e6be;padding:0 2px }
+.rush-brief p { line-height:1.35;color:#d6e6e2; }
+.rush-setup { display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0 }
+.rush-setup-item { display:grid;gap:2px; }
+.rush-setup-item small { color:#afcecc;font-size:.65rem }
+.rush-setup-item button,.rush-setup-item select { min-height:44px;border:1px solid #57766f;background:#0e252a;border-radius:9px;color:#effff9;padding:0 8px;font:650 .76rem system-ui,sans-serif;width:100% }
+.rush-setup-item button { display:flex;justify-content:space-between;align-items:center }
+.rush-primary { width:100%; margin:7px 0 1px;background:#9ceaCA!important;color:#0f3029!important;font-weight:800;border-radius:9px }
+.rush-metrics { border-top:1px solid #345854;padding-top:6px }
+.rush-outcome { border-top:1px solid #3c665d;margin-top:8px;padding-top:6px }
+.rush-outcome strong { font-size:.75rem;color:#a7e5cf }
+@media (max-width:700px) {
+ #ui-container[data-experience="rush"] .left-panel:has(#construction-panel.active) {height:clamp(224px,44dvh,367px)}
+}
+
+.mode-panel { background:#133037;border:1px solid #416268;border-radius:10px;padding:8px 9px }
+.mode-panel small { font-size:.56rem;letter-spacing:.055em;color:#b3d3d0;font-weight:650 }
+.mode-panel-bar { height:5px;display:flex;overflow:hidden;border-radius:10px;background:#25474a;margin:5px 0 }
+.mode-panel-bar i { height:100%;width:0;display:block }
+.mode-panel-bar [data-mode-bar="rail"] { background:#6ce1a6 }
+.mode-panel-bar [data-mode-bar="car"] { background:#edb97d }
+.mode-panel-bar [data-mode-bar="walk"] { background:#80b7ee }
+.mode-panel-labels { display:flex;justify-content:space-between;gap:4px;color:#d5e8e6;font-size:.67rem }
+.rush-card[data-outcome="pass"] .rush-setup,.rush-card[data-outcome="fail"] .rush-setup { display:none }
+#ui-container[data-experience="rush"]:has(.rush-card[data-outcome="pass"]) #play-btn,
+#ui-container[data-experience="rush"]:has(.rush-card[data-outcome="fail"]) #play-btn { visibility:hidden }
