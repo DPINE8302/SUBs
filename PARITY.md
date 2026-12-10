@@ -12,3 +12,7 @@ Bangkok Transit is independently implemented and uses its own visuals, scenarios
 | Product | One live site and repo, map-first touch controls and contextual inspectors, local saves, offline-capable map rendering, a budgeted win/lose rush-hour mission | Original game's complete feature breadth and verified behavior across comparable scenarios |
 
 Next engineering milestone: add a playable budget/operations constraint such as construction lead time, track capacity or peak-only service, then test it with the same-demand comparison. Keep old saves readable and the two-line demo working. Terminal controls are a regular-slot model; the planner still estimates waits instead of choosing individual future departures.
+
+## Visual acceptance: paper dispatch
+
+The 390×844 and 320×640 touch walkthrough checks the real map surface with the inspector closed and with Sam Yan selected. The station sheet is 119px tall; the unobscured map above it is about 79% and 72% respectively. Verify both line badges are tappable, map settings remain reachable, saved state still reloads, and the railroad overlay is not flattened into the basemap. The rendered demo legitimately has two local services, unlike the concept's example local-and-express pairing. Central Bangkok detail is bundled for reliable first load; use Street map for broader coverage. Full-corridor camera composition and wider online style parity remain separate from gameplay parity.

@@ -386,11 +386,14 @@ function simulationTick() {
     // Prepare data for main thread
     const trainFeatures = trains.map(t => {
         const coords = getPointAlongLine(simLines[t.lineId], t.distanceAlongLine);
-        const loadFactor = t.passengers.length / t.capacity;
+        const loadFactor=t.passengers.length/t.capacity;
+        const line=simLines[t.lineId],d=t.distanceAlongLine;
+        const before=getPointAlongLine(line,Math.max(0,d-14)),after=getPointAlongLine(line,Math.min(line.length,d+14));
+        const bearing=before&&after?Math.atan2(before[1]-after[1],after[0]-before[0])*180/Math.PI:0;
         return {
             type: 'Feature',
             geometry: { type: 'Point', coordinates: coords || [0,0] },
-            properties: { id: t.id, loadFactor }
+            properties: { id: t.id, loadFactor, bearing }
         };
     });
 

@@ -675,3 +675,86 @@ button,input,select { font-family: var(--font-text); }
  .bottom-left-toolbar {bottom:calc(51px + var(--hud-edge));background:#10262cf8;border-color:#476760;box-shadow:none;border-radius:14px 14px 0 0;border-bottom:0;padding:4px;}
  .hud {border-radius:0 0 14px 14px;border-top:1px solid #3e5e58;}
 }
+
+/* Paper dispatch: calm cartography below a small, reachable set of tools. */
+:root{--paper:#fcf8ee;--ink:#172b37;--muted-ink:#496169;--paper-line:#aeb8ac;--active-ink:#006d5c}
+body {background:#f6f0e3;color:var(--ink)}
+.subway-masthead {top:max(10px,env(safe-area-inset-top));left:14px;right:14px;gap:8px;align-items:center}
+.subway-title {border:0;background:#fcf8efef;color:var(--ink);font:760 clamp(.93rem,4.2vw,1.42rem) system-ui,sans-serif;letter-spacing:-.045em;padding:7px 9px;white-space:nowrap}
+.clock-slot {pointer-events:auto;display:flex;align-items:center}
+.clock-slot .hud {position:static;inset:auto;transform:none;max-width:none;display:flex;flex-wrap:nowrap;gap:0;padding:0 0 0 8px;margin:0;background:#fcf8f0;border:1px solid #718884;border-radius:99px;color:var(--ink);box-shadow:none;backdrop-filter:none}
+.clock-slot .hud>span:not(#time-display){display:none}
+.clock-slot #time-display {color:var(--ink);font:720 .85rem system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.clock-slot .play-controls{border:0;padding:0;margin:0}
+.clock-slot .play-controls button{min-width:44px;min-height:44px;padding:0;color:var(--ink)}
+.clock-slot svg {display:block;width:20px;height:20px;margin:auto}
+.transit-dock {position:absolute;bottom:0;left:0;right:0;z-index:8;pointer-events:auto;display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:3px 7px max(5px,env(safe-area-inset-bottom));background:#fbf6ea;border-top:1px solid #9dac9f;box-shadow:0 -3px 14px #3c514716}
+.transit-dock button,.transit-dock #layers-trigger {background:transparent;color:var(--ink);border:0;box-shadow:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:6px;font:700 .65rem system-ui,sans-serif;min-height:48px;padding:3px}
+.transit-dock button+button{border-left:1px solid #d6d9cd}
+.transit-dock svg{width:21px;height:21px}
+.transit-dock button[aria-pressed="true"],.transit-dock button[aria-expanded="true"]{background:#d8eee3;color:#005c4e}
+.map-actions{bottom:calc(65px + env(safe-area-inset-bottom));left:12px}
+.map-actions button,.map-actions a[data-map-scenario] {background:#fffaf0;color:var(--ink);border:1px solid #96aaa0;box-shadow:none}
+.map-actions button[data-map-finish]:not(:disabled){background:#007b6b;color:#fff;border-color:#007b6b}
+.map-actions .map-hint,.map-actions [data-map-price]{background:#fffaf0e8;color:var(--ink)}
+#ui-container[data-tool="none"][data-network="yes"] .map-hint {display:none}
+.schematic-zoom button {background:#fcf8ee;border-color:#a5b7a9;color:var(--ink)}
+.schematic-labels .district-label{color:#526763;text-shadow:0 1px 2px #fcf6e5}
+.schematic-labels .river-label{color:#305564;text-shadow:0 1px 2px #bbd1d7}
+.schematic-labels .station-label{color:#16323b;background:#fffaf0;text-shadow:none;border:1px solid #b2c2b5}
+#map-inspector,.right-panel {background:#fffdf6;color:var(--ink);border-color:var(--paper-line);box-shadow:0 9px 36px #283b2f33;backdrop-filter:none}
+.right-panel:not(.open){display:none}.right-panel.open{display:flex}
+.panel h3,#map-inspector h3 {color:var(--ink)}
+#map-inspector p,#map-inspector small {color:var(--muted-ink)}
+#map-inspector .panel-content {top:53px}
+#map-inspector .map-dismiss {background:#f0eee6;color:var(--ink);border:1px solid #c3cabe}
+.inspector-tabs {position:absolute;top:6px;left:9px;right:60px;display:flex;gap:4px}
+.inspector-tabs button,#map-inspector .tool-grid button,#map-inspector .fleet-controls button,#map-inspector select,
+#map-inspector .journey-leg button,#map-inspector .journey-actions button {background:#eef0e7;color:var(--ink);border:1px solid #acb9ac;border-radius:8px}
+.inspector-tabs button{font-size:.69rem;flex:1;white-space:nowrap;padding:3px 5px}
+.inspector-tabs button.active {color:#006451;background:#e1f1e6}
+#map-inspector .fleet-card,#map-inspector .mode-panel,#map-inspector .transfer-strip,#map-inspector .mission-card,#map-inspector .rush-card {background:#eaf1e8;border-color:#bacac0;color:var(--ink)}
+#map-inspector .fleet-heading strong,#map-inspector .fleet-metrics dd,#map-inspector .transfer-strip strong,#map-inspector .rush-metrics strong {color:#123c3b}
+#map-inspector .mission-kicker{color:#396758}
+#map-inspector .placeholder,#map-inspector .journey-result{background:#f4f2e7;color:#19343c}
+#map-inspector .journey-summary strong,#map-inspector .journey-summary span,#map-inspector .journey-breakdown{color:#174238}
+#map-inspector .rush-primary{background:#007b6b!important;color:#fff!important}
+#map-inspector .rush-entry,#map-inspector .demo-button,#map-inspector .rush-setup-item button,#map-inspector .rush-setup-item select{background:#fffaf0;color:#143d36;border:1px solid #9aaca1}
+#map-inspector .rush-links a,#map-inspector .departure-row time{color:#006250}
+#map-inspector .rush-links button,#map-inspector .journey-actions button,#map-inspector .draftStatus{color:var(--ink)}
+#map-inspector:has(#station-details-panel.active) .inspector-tabs {display:none}
+#map-inspector:has(#station-details-panel.active) .panel-content{top:12px;bottom:7px;gap:3px}
+.station-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:48px}
+.station-summary h3{margin:0;font:760 1.2rem system-ui;letter-spacing:-.035em;line-height:1.08}
+.station-summary small{font:.72rem system-ui}
+.station-summary p{margin:0;white-space:nowrap;font:700 .85rem system-ui;color:var(--ink)}
+.station-summary strong{font-size:1.1rem;color:var(--ink)}
+.station-services{flex-wrap:nowrap;overflow:auto}
+#map-inspector .station-services button{display:flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--ink);font:650 .78rem system-ui;padding:3px 5px;min-height:44px;white-space:nowrap}
+.station-services b{color:#fff;background:var(--service-color);border-radius:6px;padding:4px 7px;min-width:26px;text-shadow:0 1px 2px #0007}
+#map .maplibregl-ctrl-bottom-right{top:auto;bottom:calc(57px + env(safe-area-inset-bottom));right:5px}
+#map .maplibregl-ctrl-attrib{font-size:9px;color:#304b48}
+@media(max-width:700px){
+ #map-inspector{bottom:calc(59px + env(safe-area-inset-bottom));}
+ #map-inspector .panel-content{inset:53px 12px 10px}
+ #map-inspector:has(#station-details-panel.active){height:119px;}
+ #map-inspector:has(#station-details-panel.active) .panel-content{inset:10px 10px 6px}
+ .right-panel{top:60px;max-height:calc(75dvh - 62px)}
+}
+@media(min-width:701px){
+ .transit-dock{left:50%;right:auto;transform:translateX(-50%);width:min(440px,90vw);border:1px solid #a0afa1;border-bottom:0;border-radius:18px 18px 0 0}
+ #map-inspector:has(#station-details-panel.active){top:auto;bottom:66px;width:340px;height:119px}
+}
+.ledger-inline{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #bfcec1;border-radius:7px;color:#39575c;font-size:.76rem;background:#f0f4e9}
+.ledger-inline strong{color:#163e38;font-variant-numeric:tabular-nums}
+.right-panel label,.right-panel .layer-toggle {color:var(--ink)}
+.right-panel button {background:#f0eee6;color:var(--ink);border:1px solid #a3b5a9;border-radius:7px}
+.subway-title,.clock-slot #time-display,.transit-dock button,.transit-dock #layers-trigger,.station-summary h3,
+.station-summary small,.station-summary p,#map-inspector .station-services button,.schematic-labels,.map-actions button,.map-hint{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,"DejaVu Sans",sans-serif}
+body:has(#ui-container[data-panel="open"]) #map .maplibregl-ctrl-bottom-right{top:61px;bottom:auto}
+.subway-title,.clock-slot #time-display,.transit-dock button,.transit-dock #layers-trigger,.station-summary h3,
+.station-summary small,.station-summary p,#map-inspector .station-services button,.schematic-labels,.map-actions button,.map-hint{
+font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,"DejaVu Sans",sans-serif;}
+.atlas-credit {position:absolute;right:6px;bottom:calc(58px + env(safe-area-inset-bottom));z-index:5;padding:2px 4px;border-radius:3px;background:#fff9efeb;color:#29464d;font:650 .56rem Arial,sans-serif;pointer-events:auto}
+.atlas-credit[hidden]{display:none}
+body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}

@@ -5,6 +5,15 @@ type Geo = [number,number];
 type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; properties?:Record<string,any> };
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
+type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>;
+const ATLAS_URL=new URL('./assets/bangkok-atlas.json.gz',import.meta.url);
+let atlasLoad:Promise<Atlas|null>|undefined;
+function localAtlas(){
+    return atlasLoad??=fetch(ATLAS_URL).then(async r=>{
+        if(!r.ok||!r.body||typeof DecompressionStream==='undefined')return null;
+        return await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json() as Atlas;
+    }).catch(()=>null);
+}
 const HOME:Geo=[100.5018,13.7563];
 const RIVER:Geo[]=[[100.482,13.858],[100.488,13.829],[100.500,13.809],[100.516,13.796],[100.510,13.782],[100.493,13.771],[100.489,13.754],[100.499,13.741],[100.515,13.729],[100.520,13.709],[100.511,13.687],[100.528,13.669],[100.550,13.677],[100.574,13.690],[100.586,13.677]];
 const LABELS:[string,Geo][]=[['NONTHABURI',[100.520,13.832]],['BANGKOK NOI',[100.460,13.775]],['OLD TOWN',[100.507,13.766]],['SIAM',[100.536,13.752]],['THON BURI',[100.460,13.722]],['SATHON',[100.538,13.714]],['CHATUCHAK',[100.553,13.810]]];
@@ -20,6 +29,11 @@ export class SchematicMap {
     private ctx:CanvasRenderingContext2D;
     private zoom:HTMLDivElement;
     private labelLayer:HTMLDivElement;
+    private credit:HTMLAnchorElement;
+    private atlas:Atlas|null=null;
+    private atlasLayer=document.createElement('canvas');
+    private atlasKey='';
+    private removed=false;
     private labels=new Map<string,HTMLSpanElement>();
     private frame=0;
     private observer:ResizeObserver;
@@ -45,6 +59,17 @@ export class SchematicMap {
         this.labelLayer.className='schematic-labels';
         this.labelLayer.setAttribute('aria-hidden','true');
         host.append(this.labelLayer);
+        this.credit=document.createElement('a');
+        this.credit.className='atlas-credit';this.credit.href='https://www.openstreetmap.org/copyright';
+        this.credit.target='_blank';this.credit.rel='noopener noreferrer';
+        this.credit.textContent='© OpenStreetMap';this.credit.title='Map data: OpenStreetMap · tiles: OpenFreeMap and OpenMapTiles';
+        this.credit.hidden=true;host.append(this.credit);
+        void localAtlas().then(atlas=>{
+            if(this.removed||!atlas)return;
+            this.atlas=atlas;this.credit.hidden=false;
+            host.dataset.atlasReady='true';this.draw();
+        });
+
         this.zoom=document.createElement('div');
         this.zoom.className='schematic-zoom';
         for (const [symbol,label,action] of [
@@ -148,14 +173,42 @@ export class SchematicMap {
         return hits.sort((a,b)=>a.distance-b.distance);
     }
     private draw(){if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});}
+    private paintAtlas(target:CanvasRenderingContext2D,w:number,h:number,dpr:number){
+        if(!this.atlas)return;
+        const key=[w,h,dpr,this.scale,...this.center].join(':');
+        if(key!==this.atlasKey){
+            this.atlasKey=key;
+            this.atlasLayer.width=Math.round(w*dpr);this.atlasLayer.height=Math.round(h*dpr);
+            const ctx=this.atlasLayer.getContext('2d');
+            if(!ctx)return;
+            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.lineJoin='round';ctx.lineCap='round';
+            const apply=(kind:keyof Atlas,paint:string,width=0)=>{
+                ctx.beginPath();
+                for(const path of this.atlas![kind]){
+                    path.forEach(([dx,dy],i)=>{
+                        const p=this.project([100.45+dx/1e5,13.7+dy/1e5]);
+                        if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);
+                    });
+                    if(!width)ctx.closePath();
+                }
+                if(width){ctx.strokeStyle=paint;ctx.lineWidth=width;ctx.stroke();}
+                else{ctx.fillStyle=paint;ctx.fill();}
+            };
+            apply('park','#dbe5c5');
+            if(this.scale>3300)apply('minor','#e4d9c3',.76);
+            apply('road','#dfd1b8',1.85);apply('road','#fff9ea',.91);
+            apply('water','#a0c6d1');
+        }
+        target.drawImage(this.atlasLayer,0,0,w,h);
+    }
     private paint(){
         const ctx=this.ctx,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(2,window.devicePixelRatio||1);
         if(w<=0||h<=0)return;
         if(this.canvas.width!==Math.round(w*dpr)||this.canvas.height!==Math.round(h*dpr)){this.canvas.width=Math.round(w*dpr);this.canvas.height=Math.round(h*dpr);}
         ctx.setTransform(dpr,0,0,dpr,0,0);ctx.globalAlpha=1;
-        ctx.fillStyle='#142b32';ctx.fillRect(0,0,w,h);
+        ctx.fillStyle='#f6f0e3';ctx.fillRect(0,0,w,h);
         const grid=Math.max(34,this.scale*.01);
-        const origin=this.project([100.5,13.75]);ctx.beginPath();ctx.strokeStyle='#203b41';ctx.lineWidth=1;
+        const origin=this.project([100.5,13.75]);ctx.beginPath();ctx.strokeStyle='#ebe3d5';ctx.lineWidth=1;
         for(let x=((origin.x%grid)+grid)%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for(let y=((origin.y%grid)+grid)%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
@@ -163,7 +216,7 @@ export class SchematicMap {
             ctx.beginPath();coords.forEach((c,i)=>{const p=this.project(c);i?ctx.lineTo(p.x,p.y+offset):ctx.moveTo(p.x,p.y+offset);});
             ctx.setLineDash(dashes);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([]);
         };
-        line(RIVER,'#255868',clamp(this.scale*.0031,9,50));
+        if(!this.atlas)line(RIVER,'#9bbeca',clamp(this.scale*.0031,9,50));
         // Abstract corridors give orientation without pretending to be a street map.
         const spines:Geo[][]=[
           [[100.431,13.783],[100.461,13.775],[100.486,13.764],[100.512,13.759],[100.547,13.755],[100.59,13.752]],
@@ -171,7 +224,7 @@ export class SchematicMap {
           [[100.531,13.85],[100.527,13.813],[100.527,13.772],[100.536,13.738],[100.55,13.694]],
           [[100.469,13.827],[100.47,13.784],[100.476,13.749],[100.479,13.715],[100.47,13.686]],
         ];
-        for(const spine of spines){line(spine,'#254850',2.1);line(spine,'#395e61',.75);}
+        if(this.atlas)this.paintAtlas(ctx,w,h,dpr);else for(const spine of spines){line(spine,'#ded1bd',2.1);line(spine,'#fff9ee',.85);}
         const present=new Set<string>();
         const showLabel=(key:string,name:string,geo:number[],kind:string,offset=0)=>{
             const p=this.project(geo);
@@ -200,10 +253,18 @@ export class SchematicMap {
                 const p=this.project(f.geometry.coordinates);
                 if(p.x<-40||p.y<-40||p.x>w+40||p.y>h+40)continue;
                 if(l.id==='station-ridership-labels'){ctx.fillStyle='#e8f7ff';ctx.font='600 11px system-ui,sans-serif';ctx.fillText(String(prop.ridership??''),p.x,p.y+20);continue;}
-                let radius=5,fill='#122b35',outline='#ffffff';
+                let radius=4.6,fill='#fffdf5',outline='#1a3441';
                 if(l.id==='station-queues'){if(!state.queueSize)continue;radius=clamp(7+state.queueSize*.12,8,21);fill='#dfab5470';outline='';}
-                if(l.id==='stations-halo'){if(!state.hover)continue;radius=10;fill='#c6f4ff99';}
-                if(l.id==='trains-layer'){radius=6;fill=prop.loadFactor>.75?'#ee6a6f':prop.loadFactor>.25?'#ffce65':'#7ddb9d';}
+                if(l.id==='stations-halo'){if(!state.hover)continue;radius=10;fill='#7dd6bd99';}
+                if(l.id==='station-selected'){if(!state.selected)continue;radius=11;fill='#7dd6bd99';outline='#277861';}
+                if(l.id==='trains-layer'){
+                    ctx.save();ctx.translate(p.x,p.y);ctx.rotate((Number(prop.bearing)||0)*Math.PI/180);
+                    ctx.fillStyle='#fffdf6';ctx.strokeStyle='#203d48';ctx.lineWidth=1.35;
+                    ctx.beginPath();ctx.roundRect(-8,-3.8,16,7.6,2.4);ctx.fill();ctx.stroke();
+                    ctx.fillStyle=prop.loadFactor>.75?'#ba4b34':'#315c6a';
+                    for(let i=-4.5;i<=4.5;i+=4.5)ctx.fillRect(i-1.2,-1.55,2.5,3.1);
+                    ctx.restore();continue;
+                }
                 if(l.id==='demand-bubbles'){radius=clamp(prop.demand*.12,4,22);fill='#da9e6d55';outline='';}
                 if(l.id==='journey-points'){radius=7;fill=prop.type==='origin'?'#46d89c':'#ee677b';}
                 ctx.beginPath();ctx.arc(p.x,p.y,radius,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
@@ -226,7 +287,7 @@ export class SchematicMap {
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){
-        this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);
-        this.canvas.remove();this.zoom.remove();this.labelLayer.remove();for(const el of this.markers.keys())el.remove();
+        this.removed=true;this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;
+        this.canvas.remove();this.zoom.remove();this.labelLayer.remove();this.credit.remove();for(const el of this.markers.keys())el.remove();
     }
 }
