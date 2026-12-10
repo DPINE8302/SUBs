@@ -1,3 +1,4 @@
+import { emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
 import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from './fare-policy';
 import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
@@ -115,6 +116,12 @@ let fareReceipts = 0;
 let sandboxFare=DEFAULT_FARE_CENTS;
 let fareComparison=emptyFareComparison();
 let operatingSpend = 0;
+let stationOverhead=0;
+let lineAccounts:Record<string,LineAccount>=Object.create(null);
+function account(id:number|string){
+    return lineAccounts[id]??=emptyLineAccount();
+}
+
 let funding=normalizeFunding(null);
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 let rushEnabled=false;
@@ -266,7 +273,7 @@ self.onmessage = (e) => {
             }
             rush=emptyRush();
             rushIndex=0;
-            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;operatingSpend=0;dailyStationRidership={};dailyLineRidership={};
+            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;operatingSpend=0;stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
                 totalPassengerWaitTime=0;completedTrips=0;}
             break;
         case 'SET_INTERVAL': {
@@ -459,6 +466,8 @@ function simulationTick() {
             fareCents:rushEnabled?undefined:sandboxFare,
             fareComparison:rushEnabled?undefined:fareComparison,
             operatingSpend,
+            stationOverhead,
+            lineAccounts,
             funding:rushEnabled?undefined:funding,
             budget,
             cashflowPerHour,
@@ -528,7 +537,7 @@ function updateTrains() {
         }
 
         const distanceMoved = t.speed * TICK_SECONDS;
-        distanceTraveledThisTick += distanceMoved;
+        const before=t.distanceAlongLine;
         t.distanceAlongLine += distanceMoved * t.direction;
         
         // Check for arrival
@@ -544,6 +553,9 @@ function updateTrains() {
             t.distanceAlongLine = 0;
             t.direction = 1;
         }
+        const billedMeters=rushEnabled?distanceMoved:Math.abs(t.distanceAlongLine-before);
+        distanceTraveledThisTick+=billedMeters;
+        account(line.id).movement+=billedMeters/1000*OPEX_PER_TRAIN_KM;
     });
     for(const line of Object.values(simLines)){
         if(line.stationDistances.length<2)continue;
@@ -606,13 +618,21 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
 
             // Sandbox charges the quoted ticket once, on the final arrival.
             // The repeatable Rush scenario keeps its original distance-fare rules.
+            const legs=p.route.legs.map(leg=>{
+                const stops=simLines[leg.lineId].stationDistances;
+                const from=stops.find(stop=>stop.id===leg.fromStationId)?.distance??0;
+                const to=stops.find(stop=>stop.id===leg.toStationId)?.distance??0;
+                return {lineId:leg.lineId,meters:Math.abs(to-from)};
+            });
             const fare=p.quotedFareCents!==undefined?p.quotedFareCents/100:
-                p.route.legs.reduce((sum,leg)=>{
-                    const line=simLines[leg.lineId];
-                    const from=line.stationDistances.find(s=>s.id===leg.fromStationId)?.distance??0;
-                    const to=line.stationDistances.find(s=>s.id===leg.toStationId)?.distance??0;
-                    return sum+Math.abs(to-from);
-                },0)/1000*FARE_PER_KM;
+                legs.reduce((sum,leg)=>sum+leg.meters,0)/1000*FARE_PER_KM;
+            const counted=new Set<number|string>();
+            for(const {lineId,amount} of ticketShares(fare,legs)){
+                const service=account(lineId);
+                service.revenue+=amount;
+                if(!counted.has(lineId))service.paidTrips++;
+                counted.add(lineId);
+            }
             totalRevenue+=fare;fareReceipts+=fare;budget+=fare;
 
         } else {
@@ -784,7 +804,11 @@ function findRoute(originId:string|number,destId:string|number,ready?:number,las
 // --- ECONOMICS & INCIDENTS ---
 
 function updateEconomics() {
-    const opexThisTick = (totalTrainKm * OPEX_PER_TRAIN_KM) + (Object.keys(simStations).length * OPEX_PER_STATION_HOUR + trains.length * TRAIN_CREW_PER_HOUR) / 3600 * TICK_SECONDS;
+    const stationTick=Object.keys(simStations).length*OPEX_PER_STATION_HOUR/3600*TICK_SECONDS;
+    const crewTick=TRAIN_CREW_PER_HOUR/3600*TICK_SECONDS;
+    stationOverhead+=stationTick;
+    for(const train of trains)account(train.lineId).crew+=crewTick;
+    const opexThisTick=(totalTrainKm*OPEX_PER_TRAIN_KM)+stationTick+trains.length*crewTick;
     totalOpex += opexThisTick;
     operatingSpend += opexThisTick;
     budget -= opexThisTick;

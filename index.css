@@ -796,3 +796,34 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .fare-comparison table{border-collapse:collapse;width:100%;font-size:.74rem;text-align:right;font-variant-numeric:tabular-nums}
 .fare-comparison :is(td,th){padding:5px 2px;border-top:1px solid #bdc9bc}
 .fare-comparison th:first-child{text-align:left}
+
+.operations-heading{display:grid;gap:3px}
+#map-inspector .operations-heading small{font-size:.64rem;letter-spacing:.11em;font-weight:800;color:#507369}
+#map-inspector .operations-heading h3{margin:0;font-size:1rem;line-height:1.2}
+.line-account{background:#f1f3e8;border:1px solid #b5c3b8;border-radius:12px;padding:11px 12px;color:#172e30;display:grid;gap:8px}
+.line-account header,.line-account-net,.line-account dl div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.line-account header span{font-size:.57rem;letter-spacing:.07em;font-weight:800;color:#48635c;white-space:nowrap}
+.line-account-net{border-block:1px solid #c6d2c1;padding:6px 0;font-size:.81rem}
+.line-account-net strong{font-size:1.04rem;font-variant-numeric:tabular-nums}
+[data-line-net][data-sign="negative"]{color:#8c3c22}
+[data-line-net][data-sign="positive"]{color:#006951}
+.line-account dl{margin:0;display:grid;gap:4px;font-size:.76rem}
+.line-account dd{margin:0;font-variant-numeric:tabular-nums;font-weight:700}
+.line-account p{margin:0;font-size:.69rem;line-height:1.35}
+@media(min-width:1100px){
+ :root{--desktop-ops-width:clamp(338px,26vw,408px)}
+ body:has(#ui-container:not([data-experience="rush"])[data-panel="open"][data-inspector="route-details"]) #map{width:calc(100% - var(--desktop-ops-width) - 22px)}
+ #ui-container:not([data-experience="rush"])[data-panel="open"][data-inspector="route-details"] #map-inspector{left:auto;right:12px;top:70px;bottom:16px;height:auto;width:var(--desktop-ops-width)}
+ #ui-container:not([data-experience="rush"])[data-panel="open"][data-inspector="route-details"] .transit-dock{left:calc((100% - var(--desktop-ops-width) - 22px)/2);bottom:14px;border-bottom:1px solid #a0afa1;border-radius:18px}
+ .schematic-zoom{right:auto;left:14px;top:70px}
+ #map-inspector .operations-heading h3{font-size:1.28rem;letter-spacing:-.035em}
+ #map-inspector .line-account{padding:14px 15px}
+ #map-inspector .line-account dl{font-size:.83rem}
+}
+#map-inspector .fleet-picker,#map-inspector .mode-panel-labels,#map-inspector .mode-panel-labels b{color:#304d45}
+#map-inspector .mode-panel-labels b{font-weight:800}
+#map-inspector .fleet-picker select{min-height:44px}
+#map-inspector .fleet-metrics dt,#map-inspector .departure-log summary{color:#36564d}
+#map-inspector .fleet-card .express-control{color:#134737;background:#f5f5e9;border-color:#a3b8a9}
+#map-inspector .fleet-card .express-control:disabled{color:#51645b;background:#e9eee3;opacity:1}
+#map-inspector .fleet-card .departure-log{border-color:#b9cbbd}

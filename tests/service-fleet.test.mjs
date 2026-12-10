@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as accounts from '../line-accounts.ts';
 import * as bma from '../bangkok-population.ts';
 import * as walk from '../walk-routing.ts';
 import * as farePolicy from '../fare-policy.ts';
@@ -23,7 +24,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc,{self,URL,Math:math,exports:{},require:(name)=>name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc,{self,URL,Math:math,exports:{},require:(name)=>name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -224,4 +225,27 @@ test('an explicit Sandbox fare persists on a checkpoint and Rush rejects fare ch
     w.send('START');w.tick();
     assert.equal(w.last('TICK').fareCents,undefined);
     assert.equal(w.last('TICK').fareComparison,undefined);
+});
+
+test('all line accounts and shared stations reconcile with the whole-network ledger and tickets across transfers',()=>{
+    const w=harness();
+    const chain=[[100.5018,13.7445],[100.5155,13.7384],[100.5292,13.7324]];
+    const stops=chain.map((coordinates,i)=>({type:'Feature',id:i+1,properties:{id:i+1,name:'Interchange '+i},geometry:{type:'Point',coordinates}}));
+    const tracks=[0,1].map(i=>({type:'Feature',id:i+1,properties:{id:i+1,fleet:4},geometry:{type:'LineString',coordinates:chain.slice(i,i+2)}}));
+    w.send('UPDATE_NETWORK',{stations:stops,lines:tracks,revision:2});
+    w.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+    w.send('GET_DEMAND_GRID');w.send('START');
+    for(let i=0;i<400;i++)w.tick();
+    const t=w.last('TICK'),accountList=Object.values(t.lineAccounts);
+    assert.ok(t.transfersDelivered>0);
+    assert.ok(t.lineAccounts[1].revenue>0&&t.lineAccounts[2].revenue>0);
+    assert.ok(Math.abs(accountList.reduce((sum,a)=>sum+a.revenue,0)-t.fareReceipts)<1e-7);
+    assert.ok(Math.abs(accountList.reduce((sum,a)=>sum+a.movement+a.crew,t.stationOverhead)-t.operatingSpend)<1e-7);
+    assert.ok(Math.abs(t.fareReceipts-1.2*t.totalRidership)<1e-7);
+});
+
+test('a transfer splits one ticket by boarded segment distance, not two fares',()=>{
+    const legs=[{lineId:10,meters:1500},{lineId:12,meters:500}];
+    assert.deepEqual(accounts.ticketShares(2.4,legs).map(x=>[x.lineId,Math.round(x.amount*100)]),[[10,180],[12,60]]);
+    assert.equal(accounts.ticketShares(2.4,legs).reduce((sum,s)=>sum+s.amount,0),2.4);
 });

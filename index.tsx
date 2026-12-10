@@ -1,3 +1,4 @@
+import { emptyLineAccount, type LineAccount } from './line-accounts';
 import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
 import type { WalkJourney } from './walk-routing';
 import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
@@ -102,6 +103,8 @@ let transfersDelivered=0;
 let fareReceipts=0;
 let estimateFare=emptyFareComparison();
 let operatingSpend=0;
+let stationOverhead=0;
+let lineAccounts:Record<string,LineAccount>={};
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
 
@@ -413,6 +416,7 @@ function showPanel(open:boolean){
         uiContainer.dataset.inspector=leftPanelMode;
         uiContainer.querySelector('#service-dock')?.setAttribute('aria-expanded',String(open&&leftPanelMode==='route-details'));
     }
+    if(matchMedia('(min-width:1100px)').matches)requestAnimationFrame(()=>map?.resize?.());
     if(constructionBtn){
         constructionBtn.setAttribute('aria-expanded',String(open&&leftPanelMode==='construction'));
         plannerBtn.setAttribute('aria-expanded',String(open&&leftPanelMode==='journey-planner'));
@@ -668,7 +672,7 @@ function setPlaying(play: boolean) {
         return;
     }
     isPlaying = play;
-    if(play)showPanel(false);
+    if(play&&!(panelOpen&&leftPanelMode==='route-details'&&!RUSH_MODE&&matchMedia('(min-width:1100px)').matches))showPanel(false);
     else if(RUSH_MODE&&!rushState.done&&leftPanelMode==='construction')showPanel(true);
     renderFirstService();
     renderRush();
@@ -1311,7 +1315,20 @@ function renderRouteDetailsPanel() {
         routePanelSignature = lineSignature;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
-            <h3>Service control</h3>
+            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>
+            ${options ? `<label class="fleet-picker route-chooser">Route <select aria-label="Choose a line"><option value="">All routes</option>${options}</select></label>` :
+              '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
+            ${line?`<section class="line-account" aria-label="Selected line accounts">
+                <header><strong>${escapeHtml(serviceName(line))}</strong><span>THIS SESSION</span></header>
+                <div class="line-account-net"><span>Line contribution</span><strong data-line-net>$0.00</strong></div>
+                <dl>
+                  <div><dt>Ticket revenue</dt><dd data-line-revenue>$0.00</dd></div>
+                  <div><dt>Train running</dt><dd data-line-movement>$0.00</dd></div>
+                  <div><dt>Train crew</dt><dd data-line-crew>$0.00</dd></div>
+                  <div><dt>Paid trips using line</dt><dd data-line-paid>0</dd></div>
+                </dl>
+                <p>Shared station costs are counted in the network total, not charged twice.</p>
+            </section>`:''}
             <div class="ledger-inline">Available budget <strong data-ledger-budget>${formatCurrency(simulationProgress.budget)}</strong></div>
             ${RUSH_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
             <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
@@ -1321,7 +1338,7 @@ function renderRouteDetailsPanel() {
               <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
               <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts-operatingSpend,true)}</strong></div>
             </div>
-            <p class="mode-hint">Fares arrive when riders reach their stop. Operating net excludes construction.</p>
+            <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
             ${RUSH_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
             ${RUSH_MODE?'':`<div class="fare-policy-card">
               <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
@@ -1334,8 +1351,6 @@ function renderRouteDetailsPanel() {
                 </table><p class="mode-hint" data-fare-samples></p>
               </details></div>`}
             <div class="list-item"><span>Completed transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
-            ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
-              '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line ? `<div class="fleet-card">
                 <p class="mode-hint" data-service-pattern></p>
                 <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
@@ -1357,6 +1372,8 @@ function renderRouteDetailsPanel() {
             <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
             <h4>Station queues</h4><div class="list-container" data-queues></div>` : ''}
         `;
+        const fleetCard=container.querySelector('.fleet-card');
+        if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
         const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
         if(farePicker)farePicker.onchange=()=>simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
@@ -1370,6 +1387,22 @@ function renderRouteDetailsPanel() {
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
             btn.onclick=()=>{if(line&&!btn.disabled)changeFleet(line,Number(btn.dataset.fleet));};
         }
+    }
+    const setAccountText=(selector:string,value:string)=>{
+        const target=container.querySelector(selector);
+        if(target&&target.textContent!==value)target.textContent=value;
+    };
+    setAccountText('[data-station-overhead]',formatLedger(stationOverhead));
+    if(line){
+        const account=lineAccounts[String(line.id)]??emptyLineAccount();
+        const net=account.revenue-account.movement-account.crew;
+        setAccountText('[data-line-revenue]',formatLedger(account.revenue));
+        setAccountText('[data-line-movement]',formatLedger(account.movement));
+        setAccountText('[data-line-crew]',formatLedger(account.crew));
+        setAccountText('[data-line-paid]',formatNumber(account.paidTrips));
+        setAccountText('[data-line-net]',formatLedger(net,true));
+        const netText=container.querySelector<HTMLElement>('[data-line-net]');
+        if(netText)netText.dataset.sign=net<0?'negative':net>0?'positive':'neutral';
     }
     if(!RUSH_MODE){
         renderFareComparison(container);
@@ -2214,6 +2247,8 @@ function initSimulationWorker() {
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);
             if(fareText)fareText.textContent=formatLedger(fareReceipts);
             operatingSpend=payload.operatingSpend??0;
+            stationOverhead=payload.stationOverhead??0;
+            lineAccounts=payload.lineAccounts??{};
             const runningText=document.querySelector('[data-running-cost]');
             const netText=document.querySelector('[data-operating-net]');
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
