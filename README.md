@@ -7,7 +7,7 @@
 - Use the Journey Planner to check connections, and Analyze to inspect ridership. On desktop: S places stations, B draws tracks, Enter builds, R runs/pauses and Esc cancels.
 - Existing layouts on this URL still load. A saved network from the second edition can be explicitly selected under **Continue an earlier network** in the same browser. The earlier edition record stays intact; switching with an existing primary layout keeps a recovery copy. Trains and passengers are reinitialized after loading.
 
-The consolidated game uses the MapLibre-based edition as its engine, brings over the elevated construction and touch snapping from the [second edition source](https://github.com/DPINE8302/SUBs-2.0/tree/ffdc1e34), and keeps the existing GitHub Pages URL. Mapping uses OpenFreeMap / OpenStreetMap with on-map attribution. No map account required.
+The consolidated game uses the MapLibre-based edition as its engine, brings over the elevated construction and touch snapping from the [second edition source](https://github.com/DPINE8302/SUBs/tree/ffdc1e34), and keeps the existing GitHub Pages URL. Mapping uses OpenFreeMap / OpenStreetMap with on-map attribution. No map account required.
 
 Node 22: `npm ci`, `npm run dev` to play locally, `npm test` for unit tests, and `npm run build` to create the static build.
 
