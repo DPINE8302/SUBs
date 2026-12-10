@@ -1,3 +1,6 @@
+import {ACTIVE_CITY,CITY} from './city-profile';
+import {NYC_CORRIDOR_COST,NYC_OPENING_HOUR,nycCorridorLayout} from './nyc-corridor';
+import nycWater from './assets/cities/NYC/water.json' with {type:'json'};
 import {createWaterSurvey,type WaterSurvey} from './water-survey';
 import bkkWater from './assets/cities/BKK/water.json' with {type:'json'};
 import type {DriveRoute} from './drive-routing';
@@ -112,6 +115,8 @@ let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string} | null = null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
+const NYC_MODE=ACTIVE_CITY==='new-york';
+let nycDemandState:'loading'|'ready'|'unavailable'='loading';
 let arlState:ArlScore=emptyArlScore();
 let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
@@ -140,7 +145,7 @@ let lastSavedTimestamp = 0;
 let lastProgressSave = 0;
 let savedMinute = -1;
 let simulationRevision = 0;
-let simulationProgress: Progress = CAREER_MODE?{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}:{...INITIAL_PROGRESS};
+let simulationProgress: Progress = CAREER_MODE?{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}:NYC_MODE?{...INITIAL_PROGRESS,simTime:NYC_OPENING_HOUR}:{...INITIAL_PROGRESS};
 let preferredBasemapLoaded = false;
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const uiContainer = document.getElementById('ui-container');
@@ -232,7 +237,7 @@ function initConstructionSurvey(footprints:number[][][],bbox:number[]){
         w.postMessage({type:'init',footprints,bbox});
     }catch{constructionSurvey.fail();}
 }
-const surveyWater=createWaterSurvey(bkkWater);
+const surveyWater=createWaterSurvey(NYC_MODE?nycWater:bkkWater);
 let waterKey='',waterResult:WaterSurvey|undefined;
 function placedQuote(){
     let meters=0;
@@ -352,6 +357,7 @@ function togglePracticeSites() {
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
 }
 function startDemo(express=false) {
+    if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
     const sites = [
         {name:'Wang Burapha',center:demoCoordinates[0]},
@@ -386,8 +392,45 @@ function startDemo(express=false) {
     renderFirstService();
 }
 
+function startNewYork(){
+    if(!NYC_MODE||!map?.getSource('lines')||lines.features.length||stations.features.length)return;
+    try{
+        const current=loadDraft(localStorage);
+        if(current&&(current.savedAt>lastSavedTimestamp||current.layout.lines.length||current.layout.stations.length)){
+            modeHint.textContent='New York already has a newer save. Refresh to load it.';return;
+        }
+    }catch{modeHint.textContent='Could not check the New York save; nothing was replaced.';return;}
+    if(nycDemandState!=='ready'){modeHint.textContent='Wait for the New York demand pack to load.';return;}
+    if(NYC_CORRIDOR_COST>simulationProgress.budget){modeHint.textContent='Not enough construction funds for this route.';return;}
+    const layout=nycCorridorLayout();
+    setPlaying(false);
+    payForConstruction(NYC_CORRIDOR_COST);
+    loadScenario(layout);
+    if(mode!=='none')setMode('none');
+    fitCityCorridor();
+    setPlaying(true);
+}
+function fitCityCorridor(){
+    if(!map||!lines.features[0]?.geometry.coordinates.length)return;
+    const b=new maplibregl.LngLatBounds();
+    for(const p of lines.features[0].geometry.coordinates) b.extend(p as [number,number]);
+    const phone=matchMedia('(max-width:700px)').matches;
+    map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:150,right:125},duration:0});
+}
+function renderCityLaunch(){
+    const panel=document.createElement('section');panel.className='metro-city-card';
+    panel.innerHTML='<small>METRO ATLAS · CITY NETWORKS</small><strong>'+CITY.name+'</strong>'+
+      '<div class="metro-city-links"><a href="?city=new-york"'+(NYC_MODE?' aria-current="page"':'')+'>New York</a>'+
+      '<a href="?city=bangkok"'+(NYC_MODE?'':' aria-current="page"')+'>Bangkok</a></div>'+
+      (NYC_MODE?'<p>Build the L corridor from 8 Av to Bedford Av. Real MTA stations and NYC commute data. Train service and individual trips are simulated.</p><p data-nyc-jobs role="status">Loading the New York commute sample…</p><a href="https://www.mta.info/developers" target="_blank" rel="noopener noreferrer">MTA source</a>':'');
+    if(NYC_MODE){
+        const price=document.createElement('small');price.textContent=formatCurrency(NYC_CORRIDOR_COST)+' MODELED BUILD COST';
+        panel.append(price,demoButton);
+    }
+    constructionPanel.prepend(panel);
+}
 function canStartBlueCorridor() {
-    return !RUSH_MODE && !ARL_MODE && !lines.features.length && !stations.features.length && mode==='none';
+    return !NYC_MODE && !RUSH_MODE && !ARL_MODE && !lines.features.length && !stations.features.length && mode==='none';
 }
 
 function startBlueCorridor() {
@@ -434,7 +477,7 @@ function renderFirstService() {
     missionMarkup.querySelector('.mission-detail').textContent = goal.detail;
     const progress = missionMarkup.querySelector('progress');
     progress.value = goal.percent;
-    practiceButton.hidden = goal.stage === 'service' || goal.stage === 'commuter' || goal.stage === 'complete';
+    practiceButton.hidden = NYC_MODE || goal.stage === 'service' || goal.stage === 'commuter' || goal.stage === 'complete';
     if (practiceButton.hidden && practiceMarkers.length) removePracticeSites();
     if (mode === 'none') updateDrawingUIState();
 }
@@ -1105,7 +1148,7 @@ function createAboutPanel() {
     
     aboutModal.innerHTML = `
         <div class="panel modal-content">
-            <h3>About Bangkok Transit</h3>
+            <h3>About Metro Atlas</h3>
             <p class="modal-description">A transit network simulation game created with TypeScript, MapLibre GL JS, and a Web Worker for the simulation logic.</p>
             <h4>Data Sources</h4>
             <ul class="modal-list">
@@ -1191,7 +1234,7 @@ function updateApiBanner() {
         const banner = document.createElement('div');
         banner.id = 'api-banner';
         banner.className = 'api-banner';
-        banner.innerHTML = `${map instanceof SchematicMap ? 'Schematic map · no live tiles required.' : preferredBasemapLoaded ? 'Bangkok map from OpenFreeMap.' : 'Loading street map…'} <a href="#" id="banner-link">Optional custom style</a>.`;
+        banner.innerHTML = `${map instanceof SchematicMap ? 'Schematic map · no live tiles required.' : preferredBasemapLoaded ? CITY.name+' map from OpenFreeMap.' : 'Loading street map…'} <a href="#" id="banner-link">Optional custom style</a>.`;
         rightPanel.appendChild(banner);
         document.getElementById('banner-link').onclick = (e) => {
             e.preventDefault();
@@ -1209,14 +1252,14 @@ function handleExportScenario() {
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(scenario, null, 2));
     const downloadAnchorNode = document.createElement('a');
     downloadAnchorNode.setAttribute("href", dataStr);
-    downloadAnchorNode.setAttribute("download", "subway_scenario.json");
+    downloadAnchorNode.setAttribute("download", 'Metro-Atlas-'+ACTIVE_CITY+'-scenario.json');
     document.body.appendChild(downloadAnchorNode);
     downloadAnchorNode.click();
     downloadAnchorNode.remove();
 }
 
 function handleImportScenario() {
-    if(ARL_MODE||CAREER_MODE)return;
+    if(ARL_MODE||CAREER_MODE||NYC_MODE)return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -1390,7 +1433,7 @@ function createArlPanel(){
       </div>
       <p class="mode-hint">Use Service → choose Line 1 to change trains or departures, then replay the exact same cohort.</p>
       <button type="button" class="demo-button" data-arl-run>Run observed morning</button>
-      <div class="arl-links"><a href="./">Back to Sandbox</a>
+      <div class="arl-links"><a href="?city=bangkok">Back to Bangkok Sandbox</a>
         <a href="https://doi.org/10.3390/su13042178" target="_blank" rel="noopener noreferrer">Observed trip source</a></div>`;
     arlCard=box;
     box.querySelector<HTMLButtonElement>('[data-arl-run]')!.onclick=()=>{
@@ -1401,6 +1444,10 @@ function createArlPanel(){
     uiContainer.dataset.experience='arl';
 }
 function renderRushEntry(){
+    if(NYC_MODE){
+        if(!CAREER_MODE){const e=document.createElement('a');e.className='rush-entry';e.href='?city=new-york&rules=career';e.textContent='Play Career · 365× operations';constructionPanel.appendChild(e);}
+        return;
+    }
     if(ARL_MODE){createArlPanel();return;}
     if(!RUSH_MODE){
         const career=document.createElement('a');career.className='rush-entry';const target=new URL(location.href);
@@ -1434,7 +1481,7 @@ function renderRushEntry(){
     <div><small>Rail share</small><strong data-rush-share></strong></div><div><small>Budget left</small><strong data-rush-budget></strong></div></div>
     <button type="button" class="rush-primary" data-rush-run>Run rush hour</button>
     <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p></div>
-    <p data-rush-trips></p><div class="rush-links"><a href="?map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
+    <p data-rush-trips></p><div class="rush-links"><a href="?city=bangkok&map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
     constructionPanel.appendChild(rushCard);
     rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=()=>{
         const line=lines.features.find(l=>l.id===1);
@@ -1521,7 +1568,7 @@ function renderRouteDetailsPanel() {
         routePanelSignature = lineSignature;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
-            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>
+            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>${NYC_MODE&&lines.features.length?'<button type="button" class="sf-plan" data-fit-city>Fit L corridor on map</button>':''}
             ${options ? `<label class="fleet-picker route-chooser">Route <select aria-label="Choose a line"><option value="">All routes</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line?`<section class="line-account" aria-label="Selected line accounts">
@@ -1620,7 +1667,7 @@ function renderRouteDetailsPanel() {
         const catchment=catchmentDemand;
         const note=catchment.attempts?
             `${formatNumber(catchment.rail)} of ${formatNumber(catchment.attempts)} trips near ${catchment.stops} served stops chose rail.`:
-            ''+(catchment.source==='unavailable'?'Mapped passenger data is unavailable.':catchment.source==='loading'?'Loading mapped buildings and walks…':'Build near mapped homes and destinations to attract riders.');
+            NYC_MODE?'New York City · weighted 2024 Census job pairs; driving and walk access are modeled.':(''+(catchment.source==='unavailable'?'Mapped passenger data is unavailable.':catchment.source==='loading'?'Loading mapped buildings and walks…':'Build near mapped homes and destinations to attract riders.'));
         setAccountText('[data-local-demand]',note);
         const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
         for(const key of ['rail','car','walk'] as const){
@@ -1631,6 +1678,8 @@ function renderRouteDetailsPanel() {
             if(label)label.textContent=total?percent.toFixed(0)+'%':'—';
         }
     }
+    const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');
+    if(fit)fit.onclick=()=>requestAnimationFrame(fitCityCorridor);
     updateFundingDisplay();
     if (!line) return;
     const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
@@ -1730,7 +1779,7 @@ function renderDemandDetailsPanel(details: any) {
         ${district?`<div class="ledger-inline district-population"><span>${POPULATION_YEAR} registered Thai residents</span>
             <strong data-resident-count>${formatNumber(district.registeredThai)}</strong></div>
             <p class="mode-hint">Official district count. <a href="${BMA_POPULATION_SOURCE}" target="_blank" rel="noopener noreferrer">BMA statistics, table 3-1</a></p>`
-            :'<p class="mode-hint">No BMA district population for this point.</p>'}
+            :NYC_MODE?'<p class="mode-hint">Census job pairs are grouped by tract. Walks and trip times are modeled.</p>':'<p class="mode-hint">No BMA district population for this point.</p>'}
         <p class="mode-hint">${total?'Trips below are modeled, not measured.':'Tap a demand circle for estimated local trips.'}</p>
         ${total?`<div class="list-item"><span>Modeled trips per day at this point</span><strong>${formatNumber(total)}</strong></div>
         <div class="list-item"><span>Busiest two-hour window starts</span><strong>${peak}:00</strong></div>
@@ -1781,7 +1830,7 @@ function renderJourneyPlannerPanel() {
             <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
-    if(hasBoth&&journeyResult&&!RUSH_MODE){
+    if(hasBoth&&journeyResult&&!RUSH_MODE&&!NYC_MODE){
         let carInfo='';
         if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
@@ -1824,9 +1873,11 @@ function renderJourneyPlannerPanel() {
 }
 
 function renderUI() {
+    document.title='Metro Atlas · '+CITY.name;
+    document.documentElement.dataset.city=ACTIVE_CITY;
     const masthead = document.createElement('header');
     masthead.className = 'subway-masthead';
-    masthead.innerHTML='<div class="subway-title">Bangkok Transit</div><div class="clock-slot"></div>';
+    masthead.innerHTML='<div class="subway-title">Metro Atlas <small>'+CITY.name+'</small></div><div class="clock-slot"></div>';
     uiContainer.appendChild(masthead);
     finder=createStationFinder({host:masthead,
         stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
@@ -1898,13 +1949,14 @@ function renderUI() {
     demoButton.textContent = 'Play demo route';
     demoButton.disabled = true;
     demoButton.onclick = ()=>startDemo();
+    if(NYC_MODE){demoButton.textContent='Build and run the L corridor';demoButton.title=formatCurrency(NYC_CORRIDOR_COST)+' modeled construction cost';}
     expressDemoButton=document.createElement('button');
     expressDemoButton.type='button';expressDemoButton.className='demo-button express-demo';
     expressDemoButton.textContent='Try express demo';expressDemoButton.disabled=true;
     expressDemoButton.onclick=()=>startDemo(true);
     const demoActions=document.createElement('div');
-    demoActions.className='demo-actions';demoActions.append(demoButton,expressDemoButton);
-    if(!RUSH_MODE)constructionPanel.appendChild(demoActions);
+    demoActions.className='demo-actions';demoActions.append(demoButton);if(!NYC_MODE)demoActions.append(expressDemoButton);
+    if(!RUSH_MODE&&!NYC_MODE)constructionPanel.appendChild(demoActions);
     blueCorridorCard=document.createElement('div');
     blueCorridorCard.className='blue-corridor-card';
     blueCorridorCard.innerHTML=`<button type="button" class="demo-button" aria-describedby="blue-corridor-note" disabled>Play MRT Blue Line corridor</button>
@@ -1912,7 +1964,8 @@ function renderUI() {
     blueCorridorButton=blueCorridorCard.querySelector('button')!;
     blueCorridorError=blueCorridorCard.querySelector('[role=alert]')!;
     blueCorridorButton.onclick=startBlueCorridor;
-    if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(blueCorridorCard);
+    if(!NYC_MODE&&!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(blueCorridorCard);
+    if(!RUSH_MODE&&!ARL_MODE)renderCityLaunch();
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -2043,6 +2096,7 @@ function renderUI() {
     scenarioManagement.appendChild(draftStatus);
     constructionPanel.appendChild(scenarioManagement);
     document.getElementById('import-btn').onclick = handleImportScenario;
+    if(NYC_MODE){const imp=document.querySelector<HTMLButtonElement>('#import-btn')!;imp.disabled=true;imp.title='Cross-city imports are not supported yet.';}
     document.getElementById('export-btn').onclick = handleExportScenario;
     window.addEventListener('storage', event => {
         if (event.key === DRAFT_KEY && event.newValue) {
@@ -2141,7 +2195,7 @@ function renderUI() {
     depthToggle = createToggle('Cost/Depth View', false, handleLayerToggle);
     demandToggle = createToggle('Demand', false, handleLayerToggle);
     buildingsToggle=createToggle('Mapped buildings',false,handleLayerToggle);
-    attachNetworkPrint(rightPanel,()=>({lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':'Sandbox'}));
+    attachNetworkPrint(rightPanel,()=>({city:ACTIVE_CITY,lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox'}));
 
     const dock=document.createElement('nav');dock.className='transit-dock';dock.setAttribute('aria-label','Map tools');
     const icon=(path:string)=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
@@ -2377,9 +2431,10 @@ function initializeLayers() {
     setupMapLayers();
     handleLayerToggle();
     updateDrawingUIState();
-    practiceButton.disabled = false;
-    demoButton.disabled = false;expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
+    practiceButton.disabled = NYC_MODE;
+    demoButton.disabled = NYC_MODE&&nycDemandState!=='ready';expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
+    if(NYC_MODE&&lines.features.length)fitCityCorridor();
     if(ARL_MODE&&lines.features.length){
         const bounds=new maplibregl.LngLatBounds();
         for(const point of lines.features[0].geometry.coordinates)bounds.extend(point as [number,number]);
@@ -2481,7 +2536,7 @@ async function initMap(preferStreet=false) {
             };
         } catch {}
     }
-    try { map=new maplibregl.Map({container:'map',style:mapStyle,center:[100.5018,13.7563],zoom:11,
+    try { map=new maplibregl.Map({container:'map',style:mapStyle,center:[...CITY.center],zoom:11,
         pitch:styleUrl?45:0,antialias:false,transformRequest}); }
     catch { startSchematic(); return; }
     const instance=map;
@@ -2515,7 +2570,9 @@ async function initMap(preferStreet=false) {
 function initSimulationWorker() {
     simulationWorker = new Worker(new URL('./simulation.worker.ts', import.meta.url), { type: 'module' });
 
+    simulationWorker.postMessage({type:'SET_CITY',payload:{city:ACTIVE_CITY}});
     if(CAREER_MODE)simulationWorker.postMessage({type:'SET_CAREER'});
+    else if(NYC_MODE)simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
         if (type === 'CHECKPOINT') {
@@ -2525,6 +2582,11 @@ function initSimulationWorker() {
             if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
                 storeLayout();
             }
+        } else if(type==='NYC_DATA_STATE'){
+            nycDemandState=payload.state;
+            if(nycDemandState==='ready'&&uiContainer.dataset.mapReady==='true')demoButton.disabled=false;
+            const status=document.querySelector('[data-nyc-jobs]');
+            if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census primary-job relationships in the corridor area. Not rail ridership.':'New York commute sample could not be loaded.';
         } else if (type === 'SERVICE_STATE') {
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
@@ -2725,7 +2787,8 @@ async function main() {
         if(lines.features.length||stations.features.length)prepareRush(true);
         else prepareRush();
     }else if(ARL_MODE){prepareArl();setLeftPanelMode('construction');}
-    else {if(!CAREER_MODE)offerEditionMigration();else{updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
+    else {if(!CAREER_MODE&&!NYC_MODE)offerEditionMigration();else if(CAREER_MODE){updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
+    if(NYC_MODE&&!lines.features.length)setLeftPanelMode('construction');
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

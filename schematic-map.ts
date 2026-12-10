@@ -1,3 +1,4 @@
+import {CITY,ACTIVE_CITY} from './city-profile';
 // Lightweight fallback. The same game features, hit targets and coordinates
 // drive either renderer. This map needs no WebGL or remote tiles.
 type XY = {x:number;y:number};
@@ -5,11 +6,11 @@ type Geo = [number,number];
 type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; properties?:Record<string,any> };
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
-type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>;
+type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>&{meta?:{originE5?:[number,number]}};
 type CorridorContext=Record<'arterials'|'canals',number[][][]>;
 const ARL_CONTEXT_URL=new URL('./assets/bangkok-arl-context.json.gz',import.meta.url);
 let corridorLoad:Promise<CorridorContext|null>|undefined;
-const ATLAS_URL=new URL('./assets/bangkok-atlas.json.gz',import.meta.url);
+const ATLAS_URL=ACTIVE_CITY==='new-york'?new URL('./assets/cities/NYC/nyc-overview.json.gz',import.meta.url):new URL('./assets/bangkok-atlas.json.gz',import.meta.url);
 let atlasLoad:Promise<Atlas|null>|undefined;
 function loadGzipJson<T>(url:URL):Promise<T|null>{
     return fetch(url).then(async r=>{
@@ -23,7 +24,8 @@ function loadGzipJson<T>(url:URL):Promise<T|null>{
     }).catch(()=>null);
 }
 function localAtlas(){return atlasLoad??=loadGzipJson<Atlas>(ATLAS_URL);}
-const HOME:Geo=[100.5018,13.7563];
+const HOME:Geo=[...CITY.center];
+const NYC_LABELS:[string,Geo][]=[['LOWER MANHATTAN',[-74.002,40.719]],['UNION SQUARE',[-73.9906,40.7385]],['WILLIAMSBURG',[-73.949,40.7168]],['DOWNTOWN BROOKLYN',[-73.982,40.6985]]];
 const RIVER:Geo[]=[[100.482,13.858],[100.488,13.829],[100.500,13.809],[100.516,13.796],[100.510,13.782],[100.493,13.771],[100.489,13.754],[100.499,13.741],[100.515,13.729],[100.520,13.709],[100.511,13.687],[100.528,13.669],[100.550,13.677],[100.574,13.690],[100.586,13.677]];
 const LABELS:[string,Geo][]=[['NONTHABURI',[100.520,13.832]],['BANGKOK NOI',[100.460,13.775]],['OLD TOWN',[100.507,13.766]],['SIAM',[100.536,13.752]],['THON BURI',[100.460,13.722]],['SATHON',[100.538,13.714]],['CHATUCHAK',[100.553,13.810]]];
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
@@ -56,14 +58,14 @@ export class SchematicMap {
     private listeners=new Map<string,Set<(event:any)=>void>>();
     private markers=new Map<HTMLElement,Geo>();
     private center:Geo=[...HOME];
-    private scale=6300;
+    private scale:number=CITY.scale;
     private gesture=new Map<number,XY>();
     private moved=false;
     private cancel=false;
     constructor(private host: HTMLElement) {
         this.canvas=document.createElement('canvas');
         this.canvas.className='schematic-canvas';
-        this.canvas.setAttribute('aria-label','Bangkok schematic map. Drag to pan; pinch or use zoom buttons.');
+        this.canvas.setAttribute('aria-label',CITY.name+' city map. Drag to pan; pinch or use zoom buttons.');
         const ctx=this.canvas.getContext('2d');
         if(!ctx) throw new Error('Canvas unavailable');
         this.ctx=ctx;
@@ -75,7 +77,11 @@ export class SchematicMap {
         this.credit=document.createElement('a');
         this.credit.className='atlas-credit';this.credit.href='https://www.openstreetmap.org/copyright';
         this.credit.target='_blank';this.credit.rel='noopener noreferrer';
-        this.credit.textContent='© OpenStreetMap';this.credit.title='Map data: OpenStreetMap · tiles: OpenFreeMap and OpenMapTiles';
+        this.credit.textContent=ACTIVE_CITY==='new-york'?'NYC Open Data':'© OpenStreetMap';
+        if(ACTIVE_CITY==='new-york'){
+            this.credit.href='https://data.cityofnewyork.us/City-Government/NYC-Street-Centerline-CSCL-/inkn-q76z/about_data';
+            this.credit.title='Map data: NYC OTI Street Centerline and Hydrography';
+        }else this.credit.title='Map data: OpenStreetMap · tiles: OpenFreeMap and OpenMapTiles';
         this.credit.hidden=true;host.append(this.credit);
         void localAtlas().then(atlas=>{
             if(this.removed||!atlas)return;
@@ -96,7 +102,7 @@ export class SchematicMap {
         for (const [symbol,label,action] of [
             ['+','Zoom in',()=>this.changeZoom(1.35)],
             ['−','Zoom out',()=>this.changeZoom(1/1.35)],
-            ['⌂','Center on Bangkok',()=>{this.center=[...HOME];this.scale=6300;this.draw();}]
+            ['⌂','Center on '+CITY.name,()=>{this.center=[...HOME];this.scale=CITY.scale;this.draw();}]
         ] as const) {
             const b=document.createElement('button'); b.type='button'; b.textContent=symbol;
             b.setAttribute('aria-label',label); b.onclick=action; this.zoom.append(b);
@@ -144,8 +150,8 @@ export class SchematicMap {
         const c=this.unproject(point);
         for(const cb of this.listeners.get(event)??[])cb({point,lngLat:{lng:c[0],lat:c[1]}});
     }
-    project(c:number[]):XY{return {x:this.canvas.clientWidth/2+(c[0]-this.center[0])*this.scale,y:this.canvas.clientHeight/2-(c[1]-this.center[1])*this.scale};}
-    private unproject(p:XY):Geo{return [this.center[0]+(p.x-this.canvas.clientWidth/2)/this.scale,this.center[1]-(p.y-this.canvas.clientHeight/2)/this.scale];}
+    project(c:number[]):XY{return {x:this.canvas.clientWidth/2+(c[0]-this.center[0])*this.scale*CITY.longitudeScale,y:this.canvas.clientHeight/2-(c[1]-this.center[1])*this.scale};}
+    private unproject(p:XY):Geo{return [this.center[0]+(p.x-this.canvas.clientWidth/2)/(this.scale*CITY.longitudeScale),this.center[1]-(p.y-this.canvas.clientHeight/2)/this.scale];}
     private changeZoom(factor:number,p={x:this.canvas.clientWidth/2,y:this.canvas.clientHeight/2}){
         const a=this.unproject(p);this.scale=clamp(this.scale*factor,1700,95000);
         const b=this.unproject(p);this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.draw();
@@ -153,9 +159,9 @@ export class SchematicMap {
     fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
         const {top=0,right=0,left=0,bottom=0}=options.padding??{};
         const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
-        this.scale=clamp(Math.min((w-left-right)/Math.max(.001,bounds.getEast()-bounds.getWest()),
+        this.scale=clamp(Math.min((w-left-right)/(Math.max(.001,bounds.getEast()-bounds.getWest())*CITY.longitudeScale),
             (h-top-bottom)/Math.max(.001,bounds.getNorth()-bounds.getSouth()),31500),1700,95000);
-        this.center=[(bounds.getWest()+bounds.getEast())/2-(left-right)/2/this.scale,
+        this.center=[(bounds.getWest()+bounds.getEast())/2-(left-right)/2/(this.scale*CITY.longitudeScale),
             (bounds.getSouth()+bounds.getNorth())/2+(top-bottom)/2/this.scale];
         this.draw();
     }
@@ -207,7 +213,8 @@ export class SchematicMap {
                 ctx.beginPath();
                 for(const path of paths){
                     path.forEach(([dx,dy],i)=>{
-                        const p=this.project([100.45+dx/1e5,13.7+dy/1e5]);
+                        const [ox,oy]=this.atlas!.meta?.originE5??[10045000,1370000];
+                        const p=this.project([(ox+dx)/1e5,(oy+dy)/1e5]);
                         if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);
                     });
                     if(!width)ctx.closePath();
@@ -216,6 +223,7 @@ export class SchematicMap {
                 else{ctx.fillStyle=paint;ctx.fill();}
             };
             apply(this.atlas.park,'#dbe5c5');
+            if(ACTIVE_CITY==='new-york')apply(this.atlas.water,'#a0c6d1');
             if(this.corridor){
                 apply(this.corridor.canals,'#b0cfd4',1.05);
                 apply(this.corridor.arterials,'#dfd1b8',1.85);
@@ -223,7 +231,7 @@ export class SchematicMap {
             }
             if(this.scale>3300)apply(this.atlas.minor,'#e4d9c3',.76);
             apply(this.atlas.road,'#dfd1b8',1.85);apply(this.atlas.road,'#fff9ea',.91);
-            apply(this.atlas.water,'#a0c6d1');
+            if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,'#a0c6d1');
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
     }
@@ -257,7 +265,7 @@ export class SchematicMap {
         ctx.setTransform(dpr,0,0,dpr,0,0);ctx.globalAlpha=1;
         ctx.fillStyle='#f6f0e3';ctx.fillRect(0,0,w,h);
         const grid=Math.max(34,this.scale*.01);
-        const origin=this.project([100.5,13.75]);ctx.beginPath();ctx.strokeStyle='#ebe3d5';ctx.lineWidth=1;
+        const origin=this.project(HOME);ctx.beginPath();ctx.strokeStyle='#ebe3d5';ctx.lineWidth=1;
         for(let x=((origin.x%grid)+grid)%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for(let y=((origin.y%grid)+grid)%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
@@ -265,7 +273,7 @@ export class SchematicMap {
             ctx.beginPath();coords.forEach((c,i)=>{const p=this.project(c);i?ctx.lineTo(p.x,p.y+offset):ctx.moveTo(p.x,p.y+offset);});
             ctx.setLineDash(dashes);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([]);
         };
-        if(!this.atlas)line(RIVER,'#9bbeca',clamp(this.scale*.0031,9,50));
+        if(!this.atlas&&ACTIVE_CITY==='bangkok')line(RIVER,'#9bbeca',clamp(this.scale*.0031,9,50));
         // Abstract corridors give orientation without pretending to be a street map.
         const spines:Geo[][]=[
           [[100.431,13.783],[100.461,13.775],[100.486,13.764],[100.512,13.759],[100.547,13.755],[100.59,13.752]],
@@ -273,7 +281,7 @@ export class SchematicMap {
           [[100.531,13.85],[100.527,13.813],[100.527,13.772],[100.536,13.738],[100.55,13.694]],
           [[100.469,13.827],[100.47,13.784],[100.476,13.749],[100.479,13.715],[100.47,13.686]],
         ];
-        if(this.atlas)this.paintAtlas(ctx,w,h,dpr);else for(const spine of spines){line(spine,'#ded1bd',2.1);line(spine,'#fff9ee',.85);}
+        if(this.atlas)this.paintAtlas(ctx,w,h,dpr);else if(ACTIVE_CITY==='bangkok')for(const spine of spines){line(spine,'#ded1bd',2.1);line(spine,'#fff9ee',.85);}
         const present=new Set<string>();
         const showLabel=(key:string,name:string,geo:number[],kind:string,offset=0)=>{
             const p=this.project(geo);
@@ -285,8 +293,9 @@ export class SchematicMap {
             el.style.left=p.x+'px';el.style.top=(p.y+offset)+'px';
             present.add(key);
         };
-        for(const [name,c] of LABELS)showLabel('district:'+name,name,c,'district-label');
-        showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
+        for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)showLabel('district:'+name,name,c,'district-label');
+        if(ACTIVE_CITY==='new-york')showLabel('river','East River',[-73.9702,40.7293],'river-label');
+        else showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
             if(l.id==='mapped-buildings'){this.paintBuildings(ctx,w,h,dpr,l);continue;}

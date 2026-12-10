@@ -42,7 +42,7 @@ export function attachNetworkPrint(panel:HTMLElement,getLayout:()=>NetworkArt){
   }catch{clear();status.textContent='Your browser could not start the map renderer.';}
  }
  function download(blob:Blob,ext:string){
-  const out=URL.createObjectURL(blob),a=document.createElement('a');a.href=out;a.download='Bangkok-Transit-Network.'+ext;
+  const out=URL.createObjectURL(blob),a=document.createElement('a');a.href=out;a.download='Metro-Atlas-'+(getLayout().city??'bangkok')+'-Network.'+ext;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(out),10000);
  }
  buttons.forEach(b=>b.onclick=async()=>{

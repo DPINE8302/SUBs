@@ -1,3 +1,4 @@
+import {buildNycDemand,nycTripIntake,type NycJobPack} from './nyc-demand';
 import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
@@ -95,6 +96,25 @@ let TOTAL_DEMAND = 0;
 const demandCumulative: number[] = [];
 
 
+let nycEnabled=false;
+let nycDemand:ReturnType<typeof buildNycDemand>|undefined;
+let nycLoad:Promise<void>|undefined;
+let nycDemandState:'loading'|'ready'|'unavailable'='loading';
+const NY_DEMAND_URL=new URL('./assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url);
+function loadNycData(){
+    return nycLoad??=self.fetch(NY_DEMAND_URL).then(async r=>{
+        if(!r.ok)throw Error('Missing NYC demand asset');
+        const b=new Uint8Array(await r.arrayBuffer());
+        const data=(b[0]===31&&b[1]===139?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json():
+            JSON.parse(new TextDecoder().decode(b))) as NycJobPack;
+        nycDemand=buildNycDemand(data);nycDemandState='ready';
+        DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
+            type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
+        }))};
+        self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+        self.postMessage({type:'NYC_DATA_STATE',payload:{state:'ready',jobs:nycDemand.total}});
+    }).catch(()=>{nycDemandState='unavailable';self.postMessage({type:'NYC_DATA_STATE',payload:{state:'unavailable'}});});
+}
 const DRIVE_URL=new URL('./assets/bangkok-drive.json.gz',import.meta.url);
 let driveLoad:Promise<DriveGraph|null>|undefined;
 function loadDrivingData(){
@@ -382,7 +402,15 @@ self.onmessage = (e) => {
         case 'BUILD_INFRASTRUCTURE':
             if(Number.isFinite(payload?.cost)&&payload.cost>=0)budget=careerClock?postCareerCash(budget,-Math.round(payload.cost*100)):budget-payload.cost;
             break;
+        case 'SET_CITY':
+            nycEnabled=payload?.city==='new-york';
+            if(nycEnabled){simTime=25200;self.postMessage({type:'PLACEMAP_UNAVAILABLE'});}
+            break;
         case 'GET_DEMAND_GRID':
+            if(nycEnabled){
+                if(typeof self.fetch==='function')void loadNycData();
+                break;
+            }
             if(typeof self.fetch==='function'){
                 void loadPlaces();
                 if(DEMAND_GRID)self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
@@ -392,6 +420,7 @@ self.onmessage = (e) => {
             }
             break;
         case 'PLAN_JOURNEY':
+            if(nycEnabled){handlePlanJourney(payload.origin,payload.destination,payload.request);break;}
             if(typeof self.fetch==='function'){
                 const plannedRevision=revision;
                 void loadWalkingData().then(graph=>{
@@ -599,7 +628,8 @@ function simulationTick() {
             rush:rushEnabled?{...rush}:undefined,
             arl:arlEnabled?{...arlScore}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
-            catchmentDemand:rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
+            nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0}:undefined,
+            catchmentDemand:nycEnabled||rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
             servicePayments,
             fareCents:careerClock?CAREER_RULES.fareCents:rushEnabled?undefined:sandboxFare,
@@ -891,7 +921,27 @@ function spawnRush(){
         stationQueues[origin.id].push(passenger);
     }
 }
+function spawnNycPassengers(hour:number){
+    if(!nycDemand)return;
+    const expected=nycTripIntake(hour,TICK_SECONDS,nycDemand.total);
+    const count=Math.floor(expected)+Number(Math.random()<expected%1);
+    for(let i=0;i<count;i++){
+        const [from,to,toll]=nycDemand.draw(Math.random(),hour);
+        const distance=turfDistance(from,to);
+        if(distance<50)continue;
+        const trip=accessibleRail(from,to,simTime-TICK_SECONDS);
+        const salt=Math.random(),access=trip?trip.walkIn+trip.walkOut:Infinity;
+        const selectedFare=careerClock?CAREER_RULES.fareCents:sandboxFare;
+        const mode=sandboxMode(distance,access,trip?.route??null,salt,hour,selectedFare,{extraCarSeconds:660,extraCarDollars:toll});
+        sandboxModes[mode]++;
+        if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
+        const rider:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
+            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn+(trip.route.homeWait??0),quotedFareCents:selectedFare};
+        allPassengers[rider.id]=rider;stationQueues[trip.origin].push(rider);
+    }
+}
 function spawnPassengers(hour:number){
+    if(nycEnabled){spawnNycPassengers(hour);return;}
     if(!DEMAND_GRID)return;
     const passengersToSpawn=Math.min(84,Math.round((TOTAL_DEMAND/86400)*TICK_SECONDS*HOURLY_MULTIPLIERS[hour]*50));
     for(let i=0;i<passengersToSpawn;i++){

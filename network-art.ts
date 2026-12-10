@@ -1,7 +1,7 @@
 // An original geographic print of the active network. No external map tiles,
 // player metadata, hidden save data or executable SVG content are embedded.
 export type NetworkArt={lines:{id?:number|string;geometry:{coordinates:number[][]};properties:{color?:string;sharedWith?:number}}[];
- stations:{id?:number|string;geometry:{coordinates:number[]};properties:{name?:string}}[];clock:number;mode:string};
+ stations:{id?:number|string;geometry:{coordinates:number[]};properties:{name?:string}}[];clock:number;mode:string;city?:'bangkok'|'new-york'};
 export type PrintOptions={dark:boolean;labels:boolean};
 const W=1600, MAP_TOP=174, MAP_BOTTOM=882, LEFT=98, RIGHT=1502;
 const esc=(s:unknown)=>String(s??'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]!));
@@ -25,12 +25,15 @@ export function networkPrint(data:NetworkArt,opt:PrintOptions){
  const paper=opt.dark?'#152925':'#faf9f2',ink=opt.dark?'#e4f2df':'#183b32',muted=opt.dark?'#adc5b8':'#446458',rule=opt.dark?'#44645a':'#b9cbbd',accent=opt.dark?'#a3e4bf':'#206344';
  const dots=stops.map((s,i)=>({...point(s.geometry.coordinates),name:s.properties.name||'Station '+s.id,num:i+1}));
  const rows=Math.ceil(dots.length/4),H=1034+rows*32+100;
+ const nyc=data.city==='new-york';
+ const city=nyc?'New York':'Bangkok';
+ const source=nyc?'MTA New York City Transit · scheduled alignment / station data':'© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright';
  const svg:string[]=[`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="print-title print-desc">`,
- '<title id="print-title">Bangkok Transit — Network map</title>',`<desc id="print-desc">${routes.length} routes, ${dots.length} stations. Diagram of the active game layout; north is up. Station index below. Mapped alignments: © OpenStreetMap contributors, ODbL.</desc>`,
+ `<title id="print-title">Metro Atlas · ${city} — Network map</title>`,`<desc id="print-desc">${routes.length} routes, ${dots.length} stations. Diagram of the active game layout; north is up. Station index below. Mapped alignments: ${source}.</desc>`,
  `<rect width="${W}" height="${H}" fill="${paper}"/><g font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="${ink}">`];
  function txt(x:number,y:number,size:number,content:unknown,attr=''){svg.push(`<text x="${fmt(x)}" y="${fmt(y)}" font-size="${size}" ${attr}>${esc(content)}</text>`);}
  function line(x1:number,y1:number,x2:number,y2:number,color:string){svg.push(`<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${color}" fill="none"/>`);}
- txt(68,50,17,'BANGKOK TRANSIT   /   NETWORK ATLAS',`font-weight="700" letter-spacing="2.8" fill="${accent}"`);
+ txt(68,50,17,'METRO ATLAS   /   '+city.toUpperCase(),`font-weight="700" letter-spacing="2.8" fill="${accent}"`);
  txt(68,109,52,'Network map',`font-weight="700" letter-spacing="-1.8"`);
  const clock=Math.max(0,Math.floor(data.clock||0)),h=Math.floor(clock/3600)%24,m=Math.floor(clock/60)%60;
  txt(1533,63,20,`${routes.length} ${routes.length===1?'route':'routes'}   ·   ${dots.length} ${dots.length===1?'station':'stations'}`,'text-anchor="end" font-weight="700"');
@@ -72,6 +75,6 @@ export function networkPrint(data:NetworkArt,opt:PrintOptions){
    const fit=Array.from(s.name).length>34?' textLength="317" lengthAdjust="spacingAndGlyphs"':'';
    txt(x+35,y,17,s.name,`font-weight="600"${fit}`);});
  line(68,H-86,1533,H-86,rule);txt(68,H-54,17,'Geographic diagram of the active game layout. No street basemap. Not for navigation.',`fill="${muted}"`);
- txt(68,H-26,15,'Mapped Bangkok alignments: © OpenStreetMap contributors · ODbL · openstreetmap.org/copyright',`fill="${muted}"`);
+ txt(68,H-26,15,'Mapped alignments: '+source,`fill="${muted}"`);
  svg.push('</g></svg>');return {svg:svg.join(''),width:W,height:H};
 }

@@ -1,3 +1,4 @@
+import {ACTIVE_CITY,CITY_SANDBOX_NYC} from './city-profile.ts';
 import {careerSaveKey,restoreCareerClock,CAREER_RULES,type CareerClock} from './career-finance.ts';
 import { fareCents, DEFAULT_FARE_CENTS, type FareCents } from './fare-policy.ts';
 import { normalizeFunding, type CityFunding } from './city-funding.ts';
@@ -10,8 +11,8 @@ const launchParams=new URLSearchParams(typeof location==='undefined'?'':location
 const currentChallenge=launchParams.get('challenge');
 export const CAREER_MODE=!currentChallenge&&launchParams.get('rules')==='career';
 // Use the canonical loaded-city ID; add each newly supported city to this registry.
-export const CAREER_CITY=launchParams.get('city')==='new-york'?'new-york':'bangkok';
-export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):SANDBOX_DRAFT_KEY;
+export const CAREER_CITY=ACTIVE_CITY;
+export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):ACTIVE_CITY==='new-york'?CITY_SANDBOX_NYC:SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;
@@ -61,7 +62,7 @@ export function normalizeLayout(value: unknown): Layout {
     const data = value as Record<string, any>;
     if (!data || !Array.isArray(data.lines) || !Array.isArray(data.stations) ||
         data.lines.length + data.stations.length > MAX_FEATURES) {
-        throw new Error('Use a Bangkok Transit layout with no more than 1,000 tracks and stations.');
+        throw new Error('Use a Metro Atlas layout with no more than 1,000 tracks and stations.');
     }
     const usedStations = new Set<number>();
     const usedLines = new Set<number>();
@@ -126,14 +127,14 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
 }
 
 export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
-    const draftKeys=[SANDBOX_DRAFT_KEY,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,careerSaveKey('bangkok'),careerSaveKey('new-york')];
+    const draftKeys=[SANDBOX_DRAFT_KEY,CITY_SANDBOX_NYC,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,careerSaveKey('bangkok'),careerSaveKey('new-york')];
     let resetAt=now;
     for(const key of draftKeys){
         try{resetAt=Math.max(resetAt,(parseDraft(storage.getItem(key))?.savedAt??0)+1);}catch{}
     }
     const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
     // A fresh timestamp protects the empty state from older tabs with queued autosaves.
-    for(const key of draftKeys)storage.setItem(key,JSON.stringify(key===careerSaveKey('bangkok')||key===careerSaveKey('new-york')?{...blank,progress:{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}}:blank));
+    for(const key of draftKeys)storage.setItem(key,JSON.stringify(key===careerSaveKey('bangkok')||key===careerSaveKey('new-york')?{...blank,progress:{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}}:key===CITY_SANDBOX_NYC?{...blank,progress:{...INITIAL_PROGRESS,simTime:25200}}:blank));
     for(const key of [
         RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
         'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1',

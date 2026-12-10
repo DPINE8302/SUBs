@@ -1,4 +1,6 @@
-# Bangkok Transit
+# Metro Atlas
+
+[New York](https://dpine8302.github.io/SUBs/?city=new-york) and [Bangkok](https://dpine8302.github.io/SUBs/?city=bangkok) are separate playable cities in the same game. See the [New York data and coverage](NYC-DATA.md).
 
 [Play the game](https://dpine8302.github.io/SUBs/). Build and operate a subway on a Bangkok map, with a tutorial that only clears when passengers actually arrive.
 
