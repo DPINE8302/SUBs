@@ -1,36 +1,29 @@
 import { base } from '$app/paths';
-import {
-	linesStore,
-	stationsStore,
-	demandStore,
-	selectedLineId
-} from '$lib/stores';
+import { linesStore, stationsStore, demandStore, selectedLineId } from '$lib/stores';
 import type { FeatureCollection } from '$lib/types';
+import type { Network } from './networkDraft';
 
-export async function loadDemoScenario(): Promise<void> {
+export function setNetwork(network: Network) {
+	linesStore.set(network.lines);
+	stationsStore.set(network.stations);
+	const first = network.lines.features[0];
+	selectedLineId.set(first?.id ?? (first?.properties.id as number | string | undefined) ?? null);
+}
+
+export async function loadDemoNetwork(signal: AbortSignal): Promise<void> {
+	const response = await fetch(base + '/data/demo/network.json', { signal });
+	if (!response.ok) throw new Error('Failed to load network.json');
+	const network = await response.json() as Network;
+	if (!signal.aborted) setNetwork(network);
+}
+
+export async function loadDemoDemand(signal: AbortSignal): Promise<void> {
 	try {
-		const [networkRes, demandRes] = await Promise.all([
-			fetch(base + '/data/demo/network.json'),
-			fetch(base + '/data/demo/demand_grid.json')
-		]);
-
-		if (!networkRes.ok) throw new Error('Failed to load network.json');
-		if (!demandRes.ok) throw new Error('Failed to load demand grid');
-
-		const networkJson = await networkRes.json();
-		const demandJson = (await demandRes.json()) as FeatureCollection<{ type: 'Point'; coordinates: number[] }>;
-
-		const lines = networkJson.lines as FeatureCollection<{ type: 'LineString'; coordinates: number[][] }>;
-		const stations = networkJson.stations as FeatureCollection<{ type: 'Point'; coordinates: number[] }>;
-
-		linesStore.set(lines);
-		stationsStore.set(stations);
-		demandStore.set(demandJson);
-
-		if (lines.features.length > 0) {
-			selectedLineId.set(lines.features[0].id ?? (lines.features[0].properties?.id as number | string | undefined) ?? null);
-		}
-	} catch (error) {
-		console.error('Demo scenario load failed:', error);
+		const response = await fetch(base + '/data/demo/demand_grid.json', { signal });
+		if (!response.ok) return;
+		const demand = await response.json() as FeatureCollection<{ type: 'Point'; coordinates: number[] }>;
+		if (!signal.aborted) demandStore.set(demand);
+	} catch {
+		// The simulation worker supplies a fallback if the bundled grid is unavailable.
 	}
 }

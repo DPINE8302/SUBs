@@ -12,11 +12,14 @@ import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode, webglUnavail
 import type { LeftPanelMode } from '$lib/types';
 import { onMount } from 'svelte';
 import { initSimulationBridge } from '$lib/sim/bridge';
-import { loadDemoScenario } from '$lib/data/demoLoader';
+import { loadDemoNetwork, loadDemoDemand, setNetwork } from '$lib/data/demoLoader';
+import { readDraft, trackDraft } from '$lib/data/networkDraft';
 
 let showSettings = false;
 let showAbout = false;
 let showLayers = false;
+let networkReady = false;
+let saveStatus = 'Loading network…';
 const panels = [
 	{ mode: 'construction', label: 'Build' },
 	{ mode: 'journey-planner', label: 'Journey' },
@@ -26,8 +29,30 @@ const panels = [
 
 onMount(() => {
 	const bridge = initSimulationBridge();
-	loadDemoScenario();
-	return () => bridge.destroy();
+	const controller = new AbortController();
+	let stopDraft = () => {};
+	const draft = readDraft();
+	void loadDemoDemand(controller.signal);
+	async function loadNetwork() {
+		try {
+			if (draft.status === 'restored') setNetwork(draft.network);
+			else await loadDemoNetwork(controller.signal);
+			if (controller.signal.aborted) return;
+			networkReady = true;
+			if (draft.status === 'restored' || draft.status === 'empty') {
+				saveStatus = draft.status === 'restored' ? 'Network restored from this device' : 'Network changes save on this device';
+				stopDraft = trackDraft(draft.raw, (text) => { saveStatus = text; });
+			} else {
+				saveStatus = draft.status === 'incompatible' ?
+					'Saved network unreadable. The previous draft is unchanged.' :
+					'Local saving unavailable';
+			}
+		} catch {
+			if (!controller.signal.aborted) saveStatus = 'Could not load the network. Reload to try again.';
+		}
+	}
+	void loadNetwork();
+	return () => { controller.abort(); stopDraft(); bridge.destroy(); };
 });
 
 function setLeftMode(next: LeftPanelMode) {
@@ -74,7 +99,9 @@ function toggleLayers() {
 				</nav>
 				<div class="tool-content">
 					<div class:mobile-hidden={showLayers || $leftPanelMode !== 'construction'}>
-						<ConstructionPanel />
+						{#if networkReady}<ConstructionPanel />{/if}
+						<p class="save-status" role="status">{saveStatus}</p>
+						{#if networkReady}<p class="save-detail">Routes and stations are saved. The budget and clock start fresh on reload.</p>{/if}
 					</div>
 					<div class="data-panel" class:mobile-hidden={showLayers}>
 						{#if $leftPanelMode === 'journey-planner'}
@@ -129,6 +156,8 @@ function toggleLayers() {
 	.mobile-layers { display: none; }
 	.layer-rail { width: min(288px, 100%); pointer-events: auto; }
 	.tool-content { min-width: 0; max-height: calc(100dvh - 214px); overflow: auto; scrollbar-width: thin; }
+	.save-status,.save-detail { margin: 4px 0 0; padding: 4px 8px; border-radius: 6px; background: #171d25; color: #cbd8e4; font-size: .72rem; }
+	.save-detail { margin-top: 2px; color: #a6b8cb; }
 	.data-panel :global(section) { margin-top: 8px; }
 	.bottom-bar { display: flex; gap: 7px; flex-direction: column; align-items: center; flex-shrink: 0; }
 	.network-count,.map-loading { margin: 0; padding: 4px 9px; font-size: .72rem; }
