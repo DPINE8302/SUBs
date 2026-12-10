@@ -1,5 +1,6 @@
 import {CITY,ACTIVE_CITY} from './city-profile';
 import './atlas-console.css';
+import {installAtlasAppearance} from './atlas-appearance';
 const paths={
  city:'<path d="m3 18 5-12 4 8 3-6 6 10M2 21h20"/>',down:'<path d="m7 10 5 5 5-5"/>',
  plan:'<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h6a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h8"/>',
@@ -34,6 +35,7 @@ export function installAtlasConsole(c:Config){
  const b=document.createElement('div');b.className='ac-panel-bar';b.innerHTML='<span class="ac-signal"></span><small>NETWORK WORKSPACE</small><b></b>';inspect.prepend(b);
  const sync=()=>{
    const workspace=parent.dataset.inspector,opened=parent.dataset.panel==='open';
+   b.querySelector('small')!.textContent=workspace==='journey-planner'?'Journey planner':workspace==='construction'?'Construction':workspace==='station-details'?'Station details':workspace==='demand-details'?'Area details':'Route operations';
    b.querySelector('b')!.textContent=workspace==='journey-planner'?'03 / TRIP':workspace==='construction'?'01 / BUILD':workspace==='station-details'?'04 / STOP':workspace==='demand-details'?'05 / DEMAND':'02 / SERVICE';
    parent.querySelector('#ac-build')!.setAttribute('aria-expanded',String(opened&&workspace==='construction'));
    parent.querySelector('#ac-journey')!.setAttribute('aria-expanded',String(opened&&workspace==='journey-planner'));
@@ -45,6 +47,7 @@ export function installAtlasConsole(c:Config){
  const skin=document.createElement('button');skin.className='ac-map-skin';skin.type='button';skin.innerHTML=icon('sun')+'<span>Paper map</span>';skin.setAttribute('aria-pressed','false');skin.title='Switch between night and paper atlas';skin.onclick=()=>{
     const light=html.dataset.mapPaper==='night';html.dataset.mapPaper=light?'day':'night';skin.setAttribute('aria-pressed',String(light));window.dispatchEvent(new Event('metro-atlas:palette'));
  };parent.querySelector('#network-layers')!.append(skin);
+ installAtlasAppearance({parent,skin,city,mode:c.modeName});
  // Put city choices on the map, not behind an unrelated Service tab. No save writes on entry.
  if(!c.challenge){
   const intro=document.createElement('section');intro.className='ac-start';intro.setAttribute('aria-label','First service briefing');const ny=ACTIVE_CITY==='new-york';

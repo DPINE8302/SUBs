@@ -1,3 +1,10 @@
+import {nycInterchanges,NYC_PLATFORM} from './nyc-interchanges';
+import {loadNycBrooklynService,type BrooklynPack} from './nyc-brooklyn-services';
+import {NYC_Q_HEADER,buildQProposal} from './nyc-q-corridor';
+import {prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,type TrackAlignment} from './track-blueprint';
+import {loadNycBuildings,NYC_BUILDING_COVERAGE} from './nyc-building-geometry';
+import {stationLive,serviceLive,renderCohortInspector,type CohortInspector,type InspectorTelemetry} from './atlas-inspector-views';
+import './atlas-inspector-views.css';
 import {installAtlasConsole,attachLineWorkspaces} from './atlas-console';
 import {ACTIVE_CITY,CITY} from './city-profile';
 import {NYC_CORRIDOR_COST,NYC_OPENING_HOUR,NYC_SIX_COST,nycCorridorLayout,nycSixLayout} from './nyc-corridor';
@@ -26,11 +33,11 @@ import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
 import { serviceObjective, connectedTrackCount } from './first-service';
 import {STARTER_LOCAL_TRAINS} from './operating-lab';
-import { quoteTrack, surveyCaption, QUOTE_FORMATTER } from './construction-quote';
+import { surveyCaption, QUOTE_FORMATTER } from './construction-quote';
 import { surveyClient } from './construction-survey-client';
 import { BLUE_CORRIDOR_COST, blueCorridorLayout } from './blue-corridor';
 import { connectedStopCount } from './shared-service';
-import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
+import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, SERVICE_SPEED, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
 const PRACTICE_SITES = [
@@ -57,7 +64,7 @@ import './station-finder.css';
 
 const SNAP_THRESHOLD = 15; // pixels
 const ROUTE_COLORS = ['#007B6B', '#C44E25', '#2F66AF', '#82619F', '#747F2C', '#9F4268'];
-const DEPTH_COST_COLORS = ['#D3C0FF', '#B388FF', '#9575CD', '#7E57C2', '#673AB7', '#512DA8', '#311B92'];
+const DEPTH_COLORS=['#9584dc','#db6978','#d5a354','#68ba87','#68bde9'];
 const STATION_BUILD_COST = 25_000_000;
 const WALK_SPEED_MPS = 1.4; // Average walking speed
 
@@ -105,9 +112,11 @@ let fleetChangeMessage = '';
 
 // UI Interaction State
 let drawingLinePoints: number[][] = [];
+let draftUndo:number[][][]=[],draftRedo:number[][][]=[],moveDraftHandle=-1;
 let hoveredStationId: number | string | null = null;
 let lastStationQueues: { [key: string]: number } = {};
 let selectedLineId: number | string | null = null;
+let mapRidership=false;
 let selectedDemandPointCoords: number[] | null = null;
 
 
@@ -166,7 +175,8 @@ let finder:ReturnType<typeof createStationFinder>;
 let buildTrackBtn: HTMLButtonElement, buildStationBtn: HTMLButtonElement, deleteBtn: HTMLButtonElement;
 let undoPointBtn: HTMLButtonElement;
 let drawingControls: HTMLDivElement;
-let tracksToggle: HTMLInputElement, stationsToggle: HTMLInputElement, trainsToggle: HTMLInputElement, depthToggle: HTMLInputElement, demandToggle: HTMLInputElement, buildingsToggle:HTMLInputElement;
+let tracksToggle: HTMLInputElement, stationsToggle: HTMLInputElement, trainsToggle: HTMLInputElement, depthToggle: HTMLInputElement, demandToggle: HTMLInputElement, buildingsToggle:HTMLInputElement, speedToggle:HTMLInputElement;
+let trackLegend:HTMLElement;
 let costDisplay: HTMLSpanElement;
 let playBtn: HTMLButtonElement, pauseBtn: HTMLButtonElement;
 let apiConfigModal: HTMLDivElement, aboutModal: HTMLDivElement;
@@ -226,7 +236,7 @@ function updateDataSource(sourceId: string, data: any) {
 // --- LOGIC ---
 const constructionSurvey=surveyClient(()=>{if(mode==='draw-track'&&costDisplay)updateCostDisplay();});
 let surveyWorker:Worker|undefined;
-function initConstructionSurvey(footprints:number[][][],bbox:number[]){
+function initConstructionSurvey(footprints:unknown[],bbox:number[],coverageBoxes?:number[][]){
     try{
         surveyWorker?.terminate();
         surveyWorker=new Worker(new URL('./construction-survey.worker.ts',import.meta.url),{type:'module'});
@@ -237,26 +247,86 @@ function initConstructionSurvey(footprints:number[][][],bbox:number[]){
             else if(e.data.type==='error'){w.terminate();constructionSurvey.fail();}
         };
         w.onerror=()=>{w.terminate();constructionSurvey.fail();};
-        w.postMessage({type:'init',footprints,bbox});
+        w.postMessage({type:'init',footprints,bbox,coverageBoxes});
     }catch{constructionSurvey.fail();}
 }
+let nycSurveyStarted=false,nycBuildingRequest=0;
+function startNycConstructionSurvey(){
+    if(!NYC_MODE||nycSurveyStarted)return;
+    nycSurveyStarted=true;
+    const tiles=NYC_BUILDING_COVERAGE.map(x=>x.bbox);
+    const bbox=[Math.min(...tiles.map(b=>b[0])),Math.min(...tiles.map(b=>b[1])),
+        Math.max(...tiles.map(b=>b[2])),Math.max(...tiles.map(b=>b[3]))];
+    // No phantom continuous coverage: use the union of surveyed windows.
+    void loadNycBuildings().then(pack=>initConstructionSurvey(pack.features,bbox,tiles),()=>{
+        nycSurveyStarted=false;constructionSurvey.fail();
+    });
+}
+function watchNycBuildingViewport(activeMap:any){
+    if(!NYC_MODE||!activeMap?.getBounds)return;
+    let timer:number|undefined,key='';
+    const update=()=>{
+        if(map!==activeMap||!buildingsToggle?.checked)return;
+        const bounds=activeMap.getBounds();
+        if(!bounds)return;
+        // Cache a slightly expanded viewport to avoid churn during small drags.
+        const box=[Math.floor(bounds.getWest()*200)/200-.003,Math.floor(bounds.getSouth()*200)/200-.003,
+            Math.ceil(bounds.getEast()*200)/200+.003,Math.ceil(bounds.getNorth()*200)/200+.003];
+        const signature=box.join(',');if(key===signature)return;
+        key=signature;
+        const request=++nycBuildingRequest;
+        void loadNycBuildings(box).then(pack=>{
+            if(map!==activeMap||request!==nycBuildingRequest)return;
+            if(activeMap.setCityBuildings)activeMap.setCityBuildings(pack);
+            else updateDataSource('mapped-buildings',pack);
+            document.getElementById('map')?.setAttribute('data-building-count',String(pack.features.length));
+        },()=>{if(map===activeMap&&request===nycBuildingRequest)key='';});
+    };
+    const queue=()=>{window.clearTimeout(timer);timer=window.setTimeout(update,140);};
+    activeMap.on('moveend',()=>{
+        queue();
+        const control=document.getElementById('atlas-camera-mode');
+        if(control){const pitched=(activeMap.getPitch?.()??0)>1;control.textContent=pitched?'2D':'3D';control.setAttribute('aria-pressed',String(pitched));}
+    });
+    buildingsToggle?.addEventListener('change',queue);
+    queue();
+}
 const surveyWater=createWaterSurvey(NYC_MODE?nycWater:bkkWater);
-let waterKey='',waterResult:WaterSurvey|undefined;
+let waterKey='',waterResult:WaterSurvey|undefined,draftAlignmentKey='',draftAlignment:TrackAlignment;
+function seekAlignment(){
+    const key=JSON.stringify([simulationRevision,drawingLinePoints]);
+    if(key!==draftAlignmentKey){
+        draftAlignmentKey=key;
+        draftAlignment=prepareTrackAlignment(drawingLinePoints,{pinnedStationAnchors:stations.features.map(f=>f.geometry.coordinates)});
+    }
+    return draftAlignment;
+}
 function placedQuote(){
-    let meters=0;
-    for(let i=1;i<drawingLinePoints.length;i++)meters+=turfDistance(drawingLinePoints[i-1],drawingLinePoints[i]);
-    const signature=JSON.stringify(drawingLinePoints);
-    if(signature!==waterKey){waterResult=drawingLinePoints.length>=2?surveyWater(drawingLinePoints):undefined;waterKey=signature;}
-    return quoteTrack(meters,buildMethod,elevation,trackCount,constructionSurvey.get(),waterResult);
+    const alignment=seekAlignment(),coordinates=alignment.coordinates;
+    const signature=JSON.stringify(coordinates);
+    if(signature!==waterKey){waterResult=coordinates.length>=2?surveyWater(coordinates):undefined;waterKey=signature;}
+    return reviewTrackBlueprint(alignment,{method:buildMethod,elevation,tracks:trackCount},constructionSurvey.get(),waterResult,simulationProgress.budget);
+}
+function paintDraftOverlays(review:ReturnType<typeof placedQuote>){
+    const alignment=seekAlignment(),coordinates=alignment.coordinates;
+    updateDataSource('drawing-line',{type:'FeatureCollection',features:coordinates.length>1?
+        [{type:'Feature',geometry:{type:'LineString',coordinates},properties:{}}]:[]});
+    updateDataSource('blueprint-conflicts',{type:'FeatureCollection',features:mode==='draw-track'?
+        review.conflicts.map(c=>({type:'Feature',geometry:{type:'Polygon',coordinates:[c.ring,...c.holes]},
+            properties:{cost:c.fee,blocked:c.blocked,anchor:c.anchor,sourceId:c.id}})):[]});
+    updateDataSource('blueprint-speeds',{type:'FeatureCollection',features:mode==='draw-track'?
+        alignment.curves.map(c=>({type:'Feature',geometry:{type:'Point',coordinates:c.anchor},
+            properties:{speed:Math.round(c.speedKph),label:Math.round(c.speedKph)+' km/h'}})):[]});
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
-    constructionSurvey.set(drawingLinePoints);
-    const q=placedQuote(), hasLine=drawingLinePoints.length>=2, pending=hasLine&&q.coverage==='pending', blocked=hasLine&&q.crossing.blocked;
-    const amount=QUOTE_FORMATTER.format(q.total);
+    constructionSurvey.set(seekAlignment().coordinates);
+    const review=placedQuote(),q=review.quote, hasLine=drawingLinePoints.length>=2, pending=hasLine&&q.coverage==='pending', blocked=hasLine&&q.crossing.blocked;
+    paintDraftOverlays(review);
+    const amount=review.breakdown.total===null?'':QUOTE_FORMATTER.format(review.breakdown.total);
     const over=hasLine&&!pending&&!blocked&&q.total>simulationProgress.budget;
-    costDisplay.textContent=blocked?'Water crossing needs raised track or a bored tunnel':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
-    costDisplay.dataset.quoteTotal=pending||blocked?'':String(q.total);costDisplay.dataset.waterBlocked=String(blocked);
+    costDisplay.textContent=hasLine&&seekAlignment().problems.length?seekAlignment().problems[0]:blocked?'Water crossing needs raised track or a bored tunnel':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
+    costDisplay.dataset.quoteTotal=review.breakdown.total===null?'':String(review.breakdown.total);costDisplay.dataset.waterBlocked=String(blocked);
     costDisplay.dataset.surveyCoverage=q.coverage;costDisplay.dataset.overBudget=String(over);
     const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
     if(breakdown)breakdown.textContent=hasLine&&!pending&&!blocked?'Civil '+QUOTE_FORMATTER.format(q.civil)+' · Mapped mitigation '+QUOTE_FORMATTER.format(q.mappedMitigation)+(q.crossing.surcharge?' · Water '+QUOTE_FORMATTER.format(q.crossing.surcharge):''):'';
@@ -265,8 +335,15 @@ function updateCostDisplay() {
         'Only placed points are billed. The cursor is a guide.';
     if(mapPrice){mapPrice.textContent=blocked?'Water crossing blocked':pending?'Surveying…':hasLine?(over?'Over budget · ':'')+formatCurrency(q.total):'No track yet';
         mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
-    if(finishLineBtn)finishLineBtn.disabled=!hasLine||!q.canFinish||over;
-    if(quickFinish)quickFinish.disabled=!hasLine||!q.canFinish||over;
+    const angles=document.querySelector<HTMLElement>('[data-alignment-review]');
+    if(angles)angles.textContent=hasLine?[
+        ...seekAlignment().notes,...review.reasons,
+        ...seekAlignment().curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${Math.round(c.speedKph)} km/h modeled, radius ${Math.round(c.radiusMeters)} m.`),
+        ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
+    ].slice(0,7).join(' '):'';
+    if(finishLineBtn)finishLineBtn.disabled=!hasLine||!review.ready||over;
+    if(quickFinish)quickFinish.disabled=(!hasLine||!review.ready||over);
+
 }
 
 function currentLayout(): Layout {
@@ -413,19 +490,72 @@ function startNewYork(){
     fitCityCorridor();
     setPlaying(true);
 }
-const unionL=[-73.99073,40.734789],unionSix=[-73.989951,40.734673];
+const unionL=[...NYC_PLATFORM.L03],unionSix=[...NYC_PLATFORM[635]];
 const samePoint=(a:number[],b:number[])=>Math.abs(a[0]-b[0])<1e-7&&Math.abs(a[1]-b[1])<1e-7;
+const matchesQ=(l:Feature<LineString>)=>samePoint(l.geometry.coordinates[0],[...NYC_Q_HEADER])&&
+    l.geometry.coordinates.some(p=>samePoint(p,[...NYC_PLATFORM.R20]));
 const mappedRouteBadge=(l:Feature<LineString>)=>!NYC_MODE||l.properties.sharedWith?null:
-    samePoint(l.geometry.coordinates[0],[-74.002578,40.739777])&&l.geometry.coordinates.some(p=>samePoint(p,unionL))?'L':
+    matchesQ(l)?'Q':samePoint(l.geometry.coordinates[0],[-74.002578,40.739777])&&l.geometry.coordinates.some(p=>samePoint(p,unionL))?'L':
     samePoint(l.geometry.coordinates[0],[-73.976848,40.751776])&&l.geometry.coordinates.some(p=>samePoint(p,unionSix))?'6':null;
 const usesUnion=(point:number[])=>stations.features.some(f=>samePoint(f.geometry.coordinates,point))&&
     lines.features.some(l=>l.geometry.coordinates.some(p=>samePoint(p,point)));
+let qButton:HTMLButtonElement|undefined,qPack:BrooklynPack|undefined,qLoading=false;
+function nycLayoutInterchanges(){
+    const served=new Set(lines.features.flatMap(l=>l.geometry.coordinates.map(c=>c.join(','))));
+    return nycInterchanges(stations.features.filter(s=>s.id!==undefined).map(s=>({
+        id:s.id!,coords:s.geometry.coordinates,served:served.has(s.geometry.coordinates.join(','))
+    })));
+}
 function refreshSix(){
     if(!sixButton)return;
-    const exists=usesUnion(unionSix),hasL=usesUnion(unionL);
+    const exists=usesUnion(unionSix),hasL=usesUnion(unionL),hasQ=lines.features.some(matchesQ);
     sixButton.hidden=!hasL||exists;
-    if(map?.getSource('nyc-interchange'))updateDataSource('nyc-interchange',{
-        type:'FeatureCollection',features:exists&&hasL?[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:[unionL,unionSix]}}]:[]});
+    if(qButton){
+        qButton.hidden=!hasL||!exists||hasQ;
+        qButton.disabled=qLoading;
+        if(qPack&&!qButton.hidden)qButton.textContent='Add the Q · '+formatCurrency(buildQProposal(qPack,nextStationId,nextLineId).cost);
+    }
+    if(map?.getSource('nyc-interchange')){
+        const graph=nycLayoutInterchanges();
+        updateDataSource('nyc-interchange',{type:'FeatureCollection',features:graph.links.map(({a,b,seconds})=>({
+            type:'Feature',properties:{seconds},geometry:{type:'LineString',coordinates:[a.coords,b.coords]}
+        }))});
+    }
+}
+async function addNewYorkQ(){
+    if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
+    if(!qPack){
+        qLoading=true;refreshSix();
+        try{
+            qPack=await loadNycBrooklynService('broadway-brooklyn');
+            buildQProposal(qPack,nextStationId,nextLineId);
+            if(qButton)qButton.title='Review the corridor price, then click again to build it.';
+        }catch{qPack=undefined;showErrorBanner('The Q timetable and alignment are not available. Nothing was built or charged.');}
+        finally{qLoading=false;refreshSix();}
+        return;
+    }
+    let prepared:ReturnType<typeof buildQProposal>;
+    try{
+        if((loadDraft(localStorage)?.savedAt??0)>lastSavedTimestamp){showErrorBanner('A newer New York save exists. Refresh before building.');return;}
+        prepared=buildQProposal(qPack,nextStationId,nextLineId);
+    }catch{showErrorBanner('The Q plan could not be checked. Nothing was charged.');return;}
+    const {layout,cost}=prepared;
+    if(stations.features.length+lines.features.length+layout.stations.length+1>1000||cost>simulationProgress.budget){
+        showErrorBanner('The Q needs more construction budget or room in your layout. Nothing was charged.');return;
+    }
+    if(layout.stations.some(s=>stations.features.some(p=>samePoint(p.geometry.coordinates,s.geometry.coordinates)))){
+        showErrorBanner('A station already occupies this alignment. Your existing layout has not changed.');return;
+    }
+    payForConstruction(cost);
+    nextStationId+=layout.stations.length;nextLineId++;
+    stations.features.push(...layout.stations);lines.features.push(...layout.lines);
+    updateDataSource('lines',lines);updateDataSource('stations',stations);updateSimulationNetwork(true,true);
+    const bounds=new maplibregl.LngLatBounds();
+    for(const p of layout.lines[0].geometry.coordinates)bounds.extend(p);
+    const padding=matchMedia('(max-width:700px)').matches?{top:75,bottom:110,left:30,right:45}:{top:85,bottom:100,left:280,right:70};
+    map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:13.3});
+    setSelectedLine(layout.lines[0].id);
+    showBanner('Q now connects to L and 6 via Union Square, and 6 via Canal St.','info-banner','info-banner',7000);
 }
 function addNewYorkSix(){
     if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||usesUnion(unionSix))return;
@@ -455,7 +585,7 @@ function fitCityCorridor(){
     const b=new maplibregl.LngLatBounds();
     for(const p of lines.features[0].geometry.coordinates) b.extend(p as [number,number]);
     const phone=matchMedia('(max-width:700px)').matches;
-    map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:150,right:125},duration:0});
+    map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:panelOpen?(leftPanelContainer?.offsetWidth||285)+45:80,right:125},duration:0});
 }
 function setStarterPreview(show:boolean){
     if(!map?.getLayer('starter-preview-rail'))return;
@@ -477,9 +607,11 @@ function renderCityLaunch(){
         sixButton.textContent='Add the 6 · '+formatCurrency(NYC_SIX_COST);
         sixButton.title='Grand Central to Brooklyn Bridge, with a 3-minute L transfer at Union Square';
         sixButton.onclick=addNewYorkSix;
-        panel.append(price,demoButton,sixButton);
+        qButton=document.createElement('button');qButton.type='button';qButton.className='demo-button';qButton.hidden=true;
+        qButton.textContent='Review the Q to Brooklyn';qButton.onclick=()=>void addNewYorkQ();
+        panel.append(price,demoButton,sixButton,qButton);
     }
-    constructionPanel.prepend(panel);
+    constructionPanel.append(panel);
 }
 function canStartBlueCorridor() {
     return !NYC_MODE && !RUSH_MODE && !ARL_MODE && !lines.features.length && !stations.features.length && mode==='none';
@@ -548,7 +680,9 @@ function updateSimulationNetwork(persist = true, additive = false) {
         }
     });
     if (persist) storeLayout();
+    refreshTrackSpeeds();
     refreshSix();
+    inspectorWatch='';watchInspector();
     if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
     renderFirstService();
 }
@@ -556,6 +690,13 @@ function updateSimulationNetwork(persist = true, additive = false) {
 function updateDrawingUIState() {
     if(finder)finder.trigger.disabled=!map?.getSource('stations')||mode!=='none';
     if (undoPointBtn) undoPointBtn.disabled = drawingLinePoints.length < 1;
+    const handlePicker=document.querySelector<HTMLSelectElement>('[data-draft-handle]');
+    if(handlePicker&&handlePicker.options.length!==drawingLinePoints.length+1){
+        handlePicker.replaceChildren(new Option('Add point','-1'),...drawingLinePoints.map((_,i)=>new Option('Move handle '+(i+1),String(i))));
+        handlePicker.value=String(moveDraftHandle);
+    }
+    const redoDraft=document.querySelector<HTMLButtonElement>('[data-draft-redo]');
+    if(redoDraft)redoDraft.disabled=!draftRedo.length;
     if (finishLineBtn) finishLineBtn.disabled = drawingLinePoints.length < 2;
     if(quickUndo)quickUndo.disabled=drawingLinePoints.length<1;
     if(quickFinish)quickFinish.disabled=drawingLinePoints.length<2;
@@ -589,11 +730,39 @@ function updateDrawingUIState() {
 
 // --- UI EVENT HANDLERS ---
 
+let inspectorTelemetry:InspectorTelemetry|null=null,inspectorWatch='';
+const atlasLabels={
+    station:(id:string|number)=>String(stations.features.find(f=>String(f.id)===String(id))?.properties.name??'Station '+id),
+    route:(id:string|number)=>{
+        const line=lines.features.find(f=>String(f.id)===String(id));
+        return line?{name:serviceName(line),badge:mappedRouteBadge(line)??String(line.id),color:String(line.properties.color??'#70869e')}:null;
+    }
+};
+function watchInspector(){
+    if(!simulationWorker)return;
+    const view=panelOpen?leftPanelMode:null;
+    const payload=view==='station-details'?{stationId:selectedStationId}:view==='route-details'?{lineId:selectedLineId}:{};
+    const key=JSON.stringify(payload);
+    if(key===inspectorWatch)return;
+    inspectorWatch=key;inspectorTelemetry=null;
+    simulationWorker.postMessage({type:'WATCH_INSPECTOR',payload});
+}
+function renderLiveInspector(){
+    const at=inspectorTelemetry?.at??simulationProgress.simTime;
+    const station=inspectorTelemetry?.station,line=inspectorTelemetry?.line;
+    const target=leftPanelMode==='station-details'?stationDetailsPanel?.querySelector<HTMLElement>('[data-observed-station]'):
+        leftPanelMode==='route-details'?routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]'):null;
+    if(!target)return;
+    if(leftPanelMode==='station-details')stationLive(target,station?.id===selectedStationId?station:null,at,atlasLabels);
+    else serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels);
+}
 function showPanel(open:boolean){
     const reveal=open&&!panelOpen;panelOpen=open;
+    if(!open&&leftPanelMode==='demand-details')eraseCohortOverlay();
     if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
     if(leftPanelContainer){leftPanelContainer.hidden=!open;leftPanelContainer.inert=!open;}
-    if(open){
+    watchInspector();updateRidershipVisibility();
+    if(open&&matchMedia('(max-width:700px)').matches){
         const layers=document.getElementById('network-layers');
         if(layers?.classList.contains('open')){
             layers.classList.remove('open');document.getElementById('layers-trigger')?.setAttribute('aria-expanded','false');
@@ -626,17 +795,34 @@ function renderStationDetails(){
         const ids=line.geometry.coordinates.map(c=>stations.features.find(s=>s.geometry.coordinates.every((n,i)=>n===c[i]))?.id).filter(n=>n!==undefined);
         return line.properties.sharedWith&&ids.length>2?(ids[0]===station.id||ids.at(-1)===station.id):ids.includes(station.id);
     });
-        const linked=NYC_MODE&&routes.length&&usesUnion(unionL)&&usesUnion(unionSix)&&
-            (samePoint(station.geometry.coordinates,unionL)||samePoint(station.geometry.coordinates,unionSix));
+        const walking=NYC_MODE&&station.id!==undefined?nycLayoutInterchanges().transfers(station.id):[];
+        const labels=[...new Set([...routes.map(mappedRouteBadge),...walking.flatMap(t=>{
+            const linked=stations.features.find(s=>s.id===t.to);
+            return lines.features.filter(l=>linked&&l.geometry.coordinates.some(c=>samePoint(c,linked.geometry.coordinates))).map(mappedRouteBadge);
+        })].filter(v=>v!==null))].sort((a,b)=>['L','6','Q'].indexOf(a)-['L','6','Q'].indexOf(b));
+        const linked=walking.length?labels.join(' ↔ ')+' · MTA minimum '+Math.min(...walking.map(t=>t.seconds))/60+' min':null;
+        const nearby=stations.features.filter(x=>x.id!==station.id).map(x=>({
+            x,m:turfDistance(station.geometry.coordinates,x.geometry.coordinates)
+        })).filter(x=>x.m<=900).sort((a,b)=>a.m-b.m).slice(0,4);
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
-          <div><h3>${escapeHtml(station.properties.name)}</h3><small>${linked?'L ↔ 6 · MTA minimum 3 min':routes.length>1?'Interchange':'Station'}</small></div>
+          <div><h3>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.length>1?'Interchange':'Station'}</small></div>
           <p><strong data-station-queue></strong> <small>waiting</small></p></div>
           <div class="station-services">${routes.map(line=>{
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
             const isExpress=!!line.properties.sharedWith;
             return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(serviceName(line))}"><b>${isExpress?'E'+Number(line.properties.sharedWith):(mappedRouteBadge(line)??'L'+Number(line.id))}</b>${isExpress?'Express':'Local'}</button>`;
-          }).join('')||'<p class="mode-hint">No service yet</p>'}</div><button type="button" class="sf-plan">Plan a trip from here</button>`;
+          }).join('')||'<p class="mode-hint">No service yet</p>'}</div>
+          <div data-observed-station class="ai-observed"></div><section class="ai-nearby"><h4>Nearby stations</h4>
+          ${nearby.length?nearby.map(({x,m},i)=>`<button type="button" data-nearby-station="${i}"><span>${escapeHtml(x.properties.name)}<small>${walking.some(t=>t.to===x.id)?'MTA platform link · '+Math.round(walking.find(t=>t.to===x.id)!.seconds/60)+' min':Math.round(m)+' m straight-line'}</small></span><span aria-hidden="true">›</span></button>`).join(''):'<p class="mode-hint">No other station within 900 m.</p>'}</section>
+          <button type="button" class="sf-plan">Plan a trip from here</button>`;
+        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=()=>{
+            const near=nearby[Number(btn.dataset.nearbyStation)]?.x;
+            if(near?.id===undefined||!map?.getSource('stations'))return;
+            map.setFeatureState({source:'stations',id:station.id},{selected:false});
+            selectedStationId=near.id;map.setFeatureState({source:'stations',id:near.id},{selected:true});
+            watchInspector();renderStationDetails();stationDetailsPanel.scrollTop=0;
+        });
         stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
             setLeftPanelMode('journey-planner');journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
             journeyDestination=null;journeyResult=null;renderJourneyPlannerPanel();finder.open('destination');
@@ -648,6 +834,7 @@ function renderStationDetails(){
     const queue=stationDetailsPanel.querySelector('[data-station-queue]');
     const value=formatNumber(lastStationQueues[String(station.id)]??0);
     if(queue&&queue.textContent!==value)queue.textContent=value;
+    watchInspector();renderLiveInspector();
 }
 
 function renderMapActions(){
@@ -685,7 +872,9 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
         if(map?.getSource('stations'))map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
         selectedStationId=null;
     }
-    const changedWorkspace=leftPanelMode!==newMode;leftPanelMode = newMode;
+    const changedWorkspace=leftPanelMode!==newMode;
+    if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
+    leftPanelMode = newMode;
     
     constructionPanel.classList.toggle('active', leftPanelMode === 'construction');
     journeyPlannerPanel.classList.toggle('active', leftPanelMode === 'journey-planner');
@@ -728,7 +917,8 @@ function setMode(newMode: Mode) {
     }
 
     mode = newMode;
-    if(mode!=='none')showPanel(false);
+    if(mode==='draw-track')startNycConstructionSurvey();
+    if(mode!=='none'&&!(mode==='draw-track'&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:901px)').matches))showPanel(false);
     const cursorMap: { [key in Mode]?: string } = {
         'draw-track': 'crosshair',
         'place-station': 'crosshair',
@@ -748,9 +938,10 @@ function setMode(newMode: Mode) {
     document.getElementById('construction-options').style.display = mode === 'draw-track' ? 'flex' : 'none';
     
     if(mode !== 'draw-track') {
-        drawingLinePoints = [];
+        drawingLinePoints = [];draftUndo=[];draftRedo=[];moveDraftHandle=-1;
         updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
-        updateDataSource('drawing-line', { type: 'FeatureCollection', features: [] });
+        for(const source of ['drawing-line','blueprint-conflicts','blueprint-speeds'])
+            updateDataSource(source,{type:'FeatureCollection',features:[]});
     }
     updateDrawingUIState();
 }
@@ -758,9 +949,10 @@ function setMode(newMode: Mode) {
 function handleFinishLineClick() {
     if (drawingLinePoints.length < 2) return;
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
-    constructionSurvey.set(drawingLinePoints);
-    const q=placedQuote();
-    if(!q.canFinish){updateCostDisplay();return;}
+    const alignment=seekAlignment();
+    constructionSurvey.set(alignment.coordinates);
+    const review=placedQuote(),q=review.quote;
+    if(!review.ready){updateCostDisplay();return;}
     const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
     payForConstruction(cost);
@@ -769,7 +961,7 @@ function handleFinishLineClick() {
         type: 'Feature',
         geometry: {
             type: 'LineString',
-            coordinates: drawingLinePoints,
+            coordinates: alignment.coordinates,
         },
         properties: {
             id: nextLineId,
@@ -778,6 +970,7 @@ function handleFinishLineClick() {
             elevation,
             buildMethod,
             trackCount,
+            speedZones:alignment.curves.map(c=>({fromIndex:c.fromIndex,toIndex:c.toIndex,speedKph:c.speedKph})),
         },
         id: nextLineId,
     };
@@ -789,28 +982,66 @@ function handleFinishLineClick() {
     setMode('none');
 }
 
-function handleUndoPointClick() {
-    if (drawingLinePoints.length > 0) {
-        drawingLinePoints.pop();
-        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
-        updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
-            type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
-        } : { type: 'FeatureCollection', features: [] });
-        updateCostDisplay();
-        updateDrawingUIState();
-    }
+function refreshDraftEditor(){
+    moveDraftHandle=-1;
+    const picker=document.querySelector<HTMLSelectElement>('[data-draft-handle]');
+    if(picker)picker.value='-1';
+    updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+    updateDrawingUIState();
 }
-
+function handleUndoPointClick(){
+    const before=draftUndo.pop();
+    if(!before)return;
+    draftRedo.push(drawingLinePoints);drawingLinePoints=before;refreshDraftEditor();
+}
+function handleRedoPointClick(){
+    const after=draftRedo.pop();if(!after)return;
+    draftUndo.push(drawingLinePoints);drawingLinePoints=after;refreshDraftEditor();
+}
 function handleCancelDrawClick() {
     setMode('none');
 }
 
+function updateRidershipVisibility(){
+    for(const id of ['station-ridership-labels','station-ridership-circles']) if(map?.getLayer(id))
+        map.setLayoutProperty(id,'visibility',panelOpen&&leftPanelMode==='route-details'&&selectedLineId!==null&&mapRidership?'visible':'none');
+}
+function refreshTrackSpeeds(){
+    if(!map?.getSource('lines-speed')||!speedToggle?.checked)return;
+    const features:Feature<LineString>[]=[];
+    for(const l of lines.features){
+        const coords=l.geometry.coordinates,end=coords.length-1;
+        const zones=(Array.isArray(l.properties.speedZones)?l.properties.speedZones:[])
+          .filter(z=>Number.isInteger(z.fromIndex)&&Number.isInteger(z.toIndex)&&z.fromIndex>=0&&z.toIndex<=end&&z.toIndex>z.fromIndex&&Number.isFinite(z.speedKph)&&z.speedKph>0);
+        const splits=[...new Set([0,end,...zones.flatMap(z=>[z.fromIndex,z.toIndex])])].sort((a,b)=>a-b);
+        for(let i=1;i<splits.length;i++){
+            const start=splits[i-1],stop=splits[i];
+            const kph=Math.min(3.6*SERVICE_SPEED,...zones.filter(z=>start>=z.fromIndex&&stop<=z.toIndex).map(z=>z.speedKph));
+            const color=kph<25?'#ed5152':kph<45?'#f2a34c':kph<65?'#dfd436':'#65ca64';
+            features.push({type:'Feature',id:`${l.id}:${i}`,geometry:{type:'LineString',coordinates:coords.slice(start,stop+1)},properties:{color,speedKph:kph,lineId:l.id}});
+        }
+    }
+    updateDataSource('lines-speed',{type:'FeatureCollection',features});
+}
+function renderTrackLegend(){
+    if(!trackLegend)return;
+    const speed=speedToggle?.checked&&tracksToggle?.checked,depth=depthToggle?.checked&&tracksToggle?.checked;
+    trackLegend.hidden=!(speed||depth);
+    if(speed){
+        trackLegend.innerHTML='<strong>Modeled track limits</strong>'+
+          [['#ed5152','Below 25 km/h'],['#f2a34c','25–44 km/h'],['#dfd436','45–64 km/h'],['#65ca64','65+ km/h']].map(([color,label])=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('');
+    }else if(depth){
+        trackLegend.innerHTML='<strong>Built rail elevation</strong>'+
+          ['Below −16 m','−16 to −9 m','−8 to −1 m','At ground','Above ground'].map((label,i)=>`<div><i style="--ai-category:${DEPTH_COLORS[i]}"></i>${label}</div>`).join('')+
+          '<small>Relative to local ground.</small>';
+    }
+}
 function handleLayerToggle() {
     if (!map?.getLayer('lines-main')) return;
-    const showDepth = depthToggle.checked;
+    const showDepth = depthToggle.checked,showSpeed=!!speedToggle?.checked;
 
-    map.setLayoutProperty('lines-main', 'visibility', tracksToggle.checked && !showDepth ? 'visible' : 'none');
-    map.setLayoutProperty('lines-glow', 'visibility', tracksToggle.checked && !showDepth ? 'visible' : 'none');
+    map.setLayoutProperty('lines-main', 'visibility', tracksToggle.checked && !showDepth && !showSpeed ? 'visible' : 'none');
+    map.setLayoutProperty('lines-glow', 'visibility', tracksToggle.checked && !showDepth && !showSpeed ? 'visible' : 'none');
     map.setLayoutProperty('lines-depth', 'visibility', tracksToggle.checked && showDepth ? 'visible' : 'none');
     
     map.setLayoutProperty('stations-points', 'visibility', stationsToggle.checked ? 'visible' : 'none');
@@ -818,10 +1049,12 @@ function handleLayerToggle() {
     if(map.getLayer('station-names'))map.setLayoutProperty('station-names','visibility',stationsToggle.checked?'visible':'none');
     map.setLayoutProperty('stations-halo', 'visibility', stationsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('station-queues', 'visibility', stationsToggle.checked ? 'visible' : 'none');
-    if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', (leftPanelMode === 'route-details' && selectedLineId) ? 'visible' : 'none');
+    if(map.getLayer('lines-speed'))map.setLayoutProperty('lines-speed','visibility',tracksToggle.checked&&showSpeed?'visible':'none');
+    refreshTrackSpeeds();renderTrackLegend();
+    updateRidershipVisibility();
 
     map.setLayoutProperty('trains-layer', 'visibility', trainsToggle.checked ? 'visible' : 'none');
-    map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked ? 'visible' : 'none');
+    map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked && !cohortOverlayActive ? 'visible' : 'none');
     map.setLayoutProperty('mapped-buildings','visibility',buildingsToggle.checked?'visible':'none');
 }
 
@@ -902,13 +1135,13 @@ function setSelectedLine(lineId: number | string | null) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
     if (selectedLineId !== lineId) { fleetChangeMessage = ''; mapQueueSignature = ''; }
-    selectedLineId = lineId;
+    selectedLineId = lineId;watchInspector();
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
         renderRouteDetailsPanel();
-        if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'visible');
+        updateRidershipVisibility();
     } else {
-        if (map.getLayer('station-ridership-labels')) map.setLayoutProperty('station-ridership-labels', 'visibility', 'none');
+        updateRidershipVisibility();
         if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
     }
 }
@@ -1079,10 +1312,10 @@ function onMapClick(e: any) {
             map.setFeatureState({source:'stations',id:stop.id},{selected:true});
             setLeftPanelMode('station-details');renderStationDetails();return;
         }
-        const lineFeatures = map.queryRenderedFeatures(e.point, { layers: ['lines-main'] });
+        const lineFeatures = map.queryRenderedFeatures(e.point, { layers: ['lines-main','lines-depth','lines-speed'].filter(id=>map.getLayer(id)) });
         if (lineFeatures.length > 0) {
             setLeftPanelMode('route-details');
-            setSelectedLine(lineFeatures[0].id);
+            setSelectedLine(lineFeatures[0].properties?.lineId??lineFeatures[0].id);
             return;
         }
 
@@ -1093,7 +1326,11 @@ function onMapClick(e: any) {
             requestAnimationFrame(()=>{
                 setLeftPanelMode('demand-details');
                 selectedDemandPointCoords=clickedPoint;
-                simulationWorker.postMessage({type:'GET_DEMAND_DETAILS',payload:{coords:clickedPoint,sampleCoords}});
+                if(NYC_MODE){
+                    demandDetailsPanel.innerHTML='<h3>Travel demand</h3><p class="mode-hint" role="status">Finding the nearest Census home area…</p>';
+                    requestCohort(sampleCoords??clickedPoint);
+                }else simulationWorker.postMessage({type:'GET_DEMAND_DETAILS',payload:{coords:clickedPoint,sampleCoords}});
+
             });
             return;
         }
@@ -1104,16 +1341,14 @@ function onMapClick(e: any) {
         const snappedStation = nearestBuildStation(e.point);
         const finalPoint = snappedStation?.geometry.coordinates.slice() ?? clickedPoint;
 
-        const previous = drawingLinePoints.at(-1);
-        if (previous && turfDistance(previous, finalPoint) < 1) return;
-        if (drawingLinePoints.length >= 500) { modeHint.textContent = '500 points reached. Finish this track before starting another.'; return; }
-        drawingLinePoints.push(finalPoint);
-        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
-        updateDataSource('drawing-line', drawingLinePoints.length > 1 ? {
-            type: 'Feature', geometry: { type: 'LineString', coordinates: drawingLinePoints }
-        } : { type: 'FeatureCollection', features: [] });
-        updateCostDisplay();
-        updateDrawingUIState();
+        const previous = drawingLinePoints.at(-1),move=moveDraftHandle;
+        if(move<0&&previous&&turfDistance(previous,finalPoint)<1)return;
+        if(move<0&&drawingLinePoints.length>=500){modeHint.textContent='500 points reached. Edit or split this blueprint.';return;}
+        try{
+            const next=editTrackDraft(drawingLinePoints,move<0?{kind:'append',point:finalPoint}:{kind:'move',index:move,point:finalPoint});
+            draftUndo.push(drawingLinePoints);if(draftUndo.length>32)draftUndo.shift();
+            draftRedo=[];drawingLinePoints=next;refreshDraftEditor();
+        }catch{modeHint.textContent='That point could not be placed on the blueprint.';}
     } else if (mode === 'place-station') {
         if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
         if (stations.features.some(station => turfDistance(station.geometry.coordinates, clickedPoint) < 4)) {
@@ -1267,7 +1502,8 @@ function showBanner(message: string, id: string, className: string, timeout: num
     dismiss.textContent = '×';
     banner.append(text, dismiss);
     
-    rightPanel.insertBefore(banner, rightPanel.children[1]);
+    banner.setAttribute('role','status');
+    uiContainer.append(banner);banner.classList.add('ai-map-banner');
     
     const closeBtn = banner.querySelector('button');
     const removeBanner = () => banner.remove();
@@ -1702,8 +1938,9 @@ function renderRouteDetailsPanel() {
                 <p class="mode-hint schedule-summary" data-slot-summary></p>
                 <details class="departure-log"><summary>Recent terminal departures</summary><div data-departures></div></details>
             </div>
+            <button type="button" data-map-ridership aria-pressed="${mapRidership}">${mapRidership?'Hide ridership map':'Show ridership map'}</button>
             <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
-            <h4>Station queues</h4><div class="list-container" data-queues></div>` : ''}
+            <h4>Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
         `;
         const fleetCard=container.querySelector('.fleet-card');
         if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
@@ -1720,6 +1957,13 @@ function renderRouteDetailsPanel() {
                 requestAnimationFrame(()=>{map.resize?.();map.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});});
             }})),line.properties.color);
         }
+        const ridershipToggle=container.querySelector<HTMLButtonElement>('[data-map-ridership]');
+        if(ridershipToggle)ridershipToggle.onclick=()=>{
+            mapRidership=!mapRidership;mapQueueSignature='';
+            ridershipToggle.textContent=mapRidership?'Hide ridership map':'Show ridership map';
+            ridershipToggle.setAttribute('aria-pressed',String(mapRidership));
+            updateRidershipVisibility();renderRouteDetailsPanel();
+        };
         const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
         if(farePicker)farePicker.onchange=()=>simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
@@ -1734,6 +1978,7 @@ function renderRouteDetailsPanel() {
             btn.onclick=()=>{if(line&&!btn.disabled)changeFleet(line,Number(btn.dataset.fleet));};
         }
     }
+    renderLiveInspector();
     const setAccountText=(selector:string,value:string)=>{
         const target=container.querySelector(selector);
         if(target&&target.textContent!==value)target.textContent=value;
@@ -1812,14 +2057,16 @@ function renderRouteDetailsPanel() {
 
     setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * (CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR)) : '—');
     setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
-    const mapQueues = stationsOnLine.map(s => [s.id,lastStationQueues[String(s.id)] ?? 0]);
+    const counts=inspectorTelemetry?.line?.id===line.id?inspectorTelemetry.line.byStation:{};
+    const countAt=(id:string|number)=>{const c=counts[String(id)];return c?c.boarded+c.alighted:0;};
+    const mapQueues = stationsOnLine.map(s => [s.id,countAt(s.id!)]);
     const mapSignature = JSON.stringify([line.id,mapQueues]);
     if (mapSignature !== mapQueueSignature) {
         mapQueueSignature = mapSignature;
         updateDataSource('station-ridership-labels', {
             type:'FeatureCollection',
-            features:stationsOnLine.map(s => ({type:'Feature',geometry:s.geometry,
-                properties:{ridership:`${lastStationQueues[String(s.id)] ?? 0} waiting`}}))
+            features:stationsOnLine.filter(s=>countAt(s.id!)>0).map(s => ({type:'Feature',geometry:s.geometry,
+                properties:{riders:countAt(s.id!),ridership:new Intl.NumberFormat('en-US',{notation:'compact'}).format(countAt(s.id!))}}))
         });
     }
     container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || count <= 1;
@@ -1834,6 +2081,78 @@ function renderRouteDetailsPanel() {
     }
 }
 
+let cohortMapRequest=0,cohortOverlayActive=false;
+function eraseCohortOverlay(){
+    cohortMapRequest--;cohortOverlayActive=false;
+    if(map?.getLayer('demand-bubbles'))map.setLayoutProperty('demand-bubbles','visibility',demandToggle?.checked?'visible':'none');
+    for(const id of ['journey-road','journey-route','journey-walk','journey-full-walk','journey-points'])
+        updateDataSource(id,{type:'FeatureCollection',features:[]});
+}
+function drawCohortOverlay(data:CohortInspector,mode:'rail'|'car'|'walk'){
+    eraseCohortOverlay();
+    if(data.home.id===data.work?.id)return;
+    const request=cohortMapRequest;cohortOverlayActive=true;
+    if(map?.getLayer('demand-bubbles'))map.setLayoutProperty('demand-bubbles','visibility','none');
+    const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
+    if(status)status.textContent='Finding a connected path…';
+    const origin=data.origin,destination=data.destination;
+    updateDataSource('journey-points',{type:'FeatureCollection',features:[
+        {type:'Feature',geometry:{type:'Point',coordinates:origin},properties:{type:'origin',cohort:data.reverse?'Work':'Home'}},
+        {type:'Feature',geometry:{type:'Point',coordinates:destination},properties:{type:'destination',cohort:data.reverse?'Home':'Work'}}
+    ]});
+    if(map?.fitBounds){
+        const bounds=new maplibregl.LngLatBounds(origin as [number,number],destination as [number,number]);
+        const small=matchMedia('(max-width:700px)').matches;
+        const padding=small?{top:55,left:23,right:55,bottom:330}:{top:70,left:(leftPanelContainer.offsetWidth||285)+42,right:65,bottom:125};
+        map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:14.3});
+    }
+    simulationWorker.postMessage({type:mode==='car'?'PLAN_DRIVE':mode==='walk'?'PLAN_FULL_WALK':'PLAN_JOURNEY',payload:{request,origin,destination}});
+}
+function receiveCohortPath(type:string,payload:any){
+    if(payload.request!==cohortMapRequest||leftPanelMode!=='demand-details'||!panelOpen)return;
+    const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
+    if(type==='JOURNEY_PLAN_RESULT'){
+        if(payload.route){showJourneyOnMap(payload.route,payload.walkAccess??[]);if(status)status.textContent='Transit path shown · simulated service.';}
+        else if(status)status.textContent='No connected transit path in this network.';
+        return;
+    }
+    const drive=type==='DRIVE_PLAN_RESULT',route=drive?payload.road:payload.walk;
+    if(route?.state!=='routed'||route.coords.length<2){
+        if(status)status.textContent=route?.state==='disconnected'?'No connected mapped path.':'Outside mapped path coverage.';
+        return;
+    }
+    updateDataSource(drive?'journey-road':'journey-full-walk',{type:'FeatureCollection',features:[{type:'Feature',
+        geometry:{type:'LineString',coordinates:route.coords},properties:{cohort:true}}]});
+    if(map?.fitBounds){
+        const bounds=new maplibregl.LngLatBounds();
+        route.coords.forEach((coords:number[])=>bounds.extend(coords as [number,number]));
+        const small=matchMedia('(max-width:700px)').matches;
+        const padding=small?{top:65,left:25,right:55,bottom:295}:{top:78,left:(leftPanelContainer.offsetWidth||285)+45,right:65,bottom:125};
+        map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:14.5});
+    }
+    if(status)status.textContent=drive?'Mapped driving path shown.':'Mapped walking path shown.';
+}
+let cohortRequest=0;
+function requestCohort(coords:number[],homeId?:string,workId?:string,reverse?:boolean){
+    simulationWorker.postMessage({type:'GET_NYC_COHORT',payload:{coords,homeId,workId,reverse,request:++cohortRequest}});
+}
+function showCohort(data:CohortInspector|null){
+    eraseCohortOverlay();
+    renderCohortInspector(demandDetailsPanel,data,{
+        select:(work,reverse)=>{if(data)requestCohort(data.home.coords,data.home.id,work,reverse);},
+        overlay:mode=>{if(data)drawCohortOverlay(data,mode);},
+        plan:(from,to)=>{
+            setLeftPanelMode('journey-planner');
+            journeyOrigin={type:'Point',coordinates:[...from]};
+            journeyDestination={type:'Point',coordinates:[...to]};
+            planJourney();renderJourneyPlannerPanel();
+        }
+    });
+    if(data&&data.home.id!==data.work?.id){
+        const defaultMode=data.driveMeters?'car':data.railSeconds?'rail':'walk';
+        demandDetailsPanel.querySelector<HTMLButtonElement>('[data-cohort-mode='+defaultMode+']')?.click();
+    }
+}
 function renderDemandDetailsPanel(details: any) {
     const container = demandDetailsPanel;
     const { nearbyStations, hourlyDistribution } = details;
@@ -2077,11 +2396,12 @@ function renderUI() {
     constructionPanel.appendChild(modeHint);
     const constructionTools = document.createElement('div');
     constructionTools.className = 'tool-grid';
-    constructionPanel.appendChild(constructionTools);
+    constructionPanel.prepend(constructionTools);
 
     buildTrackBtn = document.createElement('button');
     buildTrackBtn.textContent = 'Build tracks';
     buildTrackBtn.title = 'Build tracks (B)';
+    constructionTools.setAttribute('aria-label','Construction type');
     buildTrackBtn.setAttribute('aria-keyshortcuts','B');
     buildTrackBtn.onclick = () => setMode(mode === 'draw-track' ? 'none' : 'draw-track');
     constructionTools.appendChild(buildTrackBtn);
@@ -2101,7 +2421,7 @@ function renderUI() {
     const constructionOptions = document.createElement('div');
     constructionOptions.id = 'construction-options';
     constructionOptions.style.display = 'none';
-    constructionPanel.appendChild(constructionOptions);
+    constructionTools.after(constructionOptions);
     
     drawingControls = document.createElement('div');
     drawingControls.className = 'drawing-controls';
@@ -2117,27 +2437,34 @@ function renderUI() {
     undoPointBtn.onclick = handleUndoPointClick;
     
     const cancelBtn = document.createElement('button');
-    cancelBtn.textContent = 'Cancel';
+    cancelBtn.textContent = 'Clear blueprint';
     cancelBtn.onclick = handleCancelDrawClick;
     
     drawingControls.appendChild(undoPointBtn);
     drawingControls.appendChild(cancelBtn);
     drawingControls.appendChild(finishBtn);
     constructionOptions.appendChild(drawingControls);
+    const handleControls=document.createElement('div');handleControls.className='ai-blueprint-edit';
+    handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button>';
+    const handlePicker=handleControls.querySelector<HTMLSelectElement>('select')!;
+    handlePicker.onchange=()=>{moveDraftHandle=Number(handlePicker.value);if(moveDraftHandle>=0)modeHint.textContent='Tap the new position for handle '+(moveDraftHandle+1)+'.';};
+    handleControls.querySelector<HTMLButtonElement>('button')!.onclick=handleRedoPointClick;
+    constructionOptions.append(handleControls);
 
     const costContainer = document.createElement('div');
     costContainer.className = 'info-display';
     costDisplay = document.createElement('span');
     costContainer.classList.add('construction-quote');
     costContainer.appendChild(costDisplay);
-    costContainer.insertAdjacentHTML('beforeend','<small data-site-breakdown></small><small data-site-survey></small>');
+    costContainer.insertAdjacentHTML('beforeend','<small data-site-breakdown></small><small data-site-survey></small><small data-alignment-review></small>');
     constructionOptions.appendChild(costContainer);
     
     constructionOptions.insertAdjacentHTML('beforeend', `
         <label>Number of Tracks</label>
         <div id="track-count-control" class="segmented-control"></div>
-        <label>Elevation: <span id="elevation-value">0m</span></label>
-        <input type="range" id="elevation-slider" min="-40" max="0" value="0">
+        <label for="elevation-slider">Elevation</label>
+        <div class="ai-elevation"><button type="button" data-elevation-step="-1" aria-label="Lower track by one metre">−</button><span id="elevation-value">0m</span><button type="button" data-elevation-step="1" aria-label="Raise track by one metre">+</button></div>
+        <input aria-label="Track elevation in metres" type="range" id="elevation-slider" min="-40" max="0" value="0">
         <label>Method</label>
         <div id="build-method-control" class="segmented-control"></div>
     `);
@@ -2162,6 +2489,11 @@ function renderUI() {
         updateCostDisplay();
     };
 
+    constructionOptions.querySelectorAll<HTMLButtonElement>('[data-elevation-step]').forEach(btn=>btn.onclick=()=>{
+        const slider=document.querySelector<HTMLInputElement>('#elevation-slider')!;
+        const v=Math.max(Number(slider.min),Math.min(Number(slider.max),Number(slider.value)+Number(btn.dataset.elevationStep)));
+        slider.value=String(v);slider.dispatchEvent(new Event('input'));
+    });
     const buildMethodContainer = document.getElementById('build-method-control');
     ['cut-and-cover', 'tbm', 'viaduct'].forEach(val => {
         const input = document.createElement('input');
@@ -2236,7 +2568,7 @@ function renderUI() {
     layersTrigger.setAttribute('aria-expanded','false');layersTrigger.setAttribute('aria-controls','network-layers');
     layersTrigger.onclick = () => {
         const open = rightPanel.classList.toggle('open');
-        if(open)showPanel(false);
+        if(open&&matchMedia('(max-width:700px)').matches)showPanel(false);
         layersTrigger.setAttribute('aria-expanded', String(open));
     };
     document.addEventListener('keydown', event => {
@@ -2270,6 +2602,25 @@ function renderUI() {
     rightPanelHeader.appendChild(headerButtons);
     rightPanel.appendChild(rightPanelHeader);
     uiContainer.appendChild(rightPanel);
+    const closeLayers=document.createElement('button');
+    closeLayers.type='button';closeLayers.textContent='×';closeLayers.className='ai-layer-close';
+    closeLayers.setAttribute('aria-label','Close map layers');closeLayers.onclick=()=>layersTrigger.click();
+    rightPanelHeader.append(closeLayers);
+    const cameraControls=document.createElement('div');cameraControls.className='ai-camera';
+    cameraControls.setAttribute('aria-label','Map camera');
+    const cameraButton=(label:string,action:()=>void)=>{const btn=document.createElement('button');btn.type='button';btn.textContent=label;btn.onclick=action;cameraControls.append(btn);return btn;};
+    const north=cameraButton('⌖',()=>{if(map?.setBearing)map.setBearing(0);});north.setAttribute('aria-label','Reset north');
+    const cameraMode=cameraButton('3D',()=>{
+        if(!map?.setPitch)return;
+        const tilted=(map.getPitch?.()??0)<1;map.setPitch(tilted?49:0);
+        cameraMode.textContent=tilted?'2D':'3D';cameraMode.setAttribute('aria-pressed',String(tilted));
+    });
+    cameraMode.id='atlas-camera-mode';cameraMode.setAttribute('aria-label','Tilt city map');cameraMode.setAttribute('aria-pressed','false');
+    const plus=cameraButton('+',()=>{if(map?.zoomIn)map.zoomIn();});plus.setAttribute('aria-label','Zoom in');
+    const minus=cameraButton('−',()=>{if(map?.zoomOut)map.zoomOut();});minus.setAttribute('aria-label','Zoom out');
+    trackLegend=document.createElement('aside');trackLegend.className='ai-track-legend';trackLegend.hidden=true;
+    trackLegend.setAttribute('aria-label','Track legend');uiContainer.append(cameraControls,trackLegend);
+
     
     function createToggle(label: string, checked: boolean, handler: () => void): HTMLInputElement {
         const container = document.createElement('div');
@@ -2297,9 +2648,10 @@ function renderUI() {
     tracksToggle = createToggle('Tracks', true, handleLayerToggle);
     stationsToggle = createToggle('Stations', true, handleLayerToggle);
     trainsToggle = createToggle('Trains', true, handleLayerToggle);
-    depthToggle = createToggle('Cost/Depth View', false, handleLayerToggle);
+    depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;handleLayerToggle();});
+    speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;handleLayerToggle();});
     demandToggle = createToggle('Demand', false, handleLayerToggle);
-    buildingsToggle=createToggle('Mapped buildings',false,handleLayerToggle);
+    buildingsToggle=createToggle('Mapped buildings',NYC_MODE,handleLayerToggle);
     attachNetworkPrint(rightPanel,()=>({city:ACTIVE_CITY,lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox'}));
 
     const dock=document.createElement('nav');dock.className='transit-dock';dock.setAttribute('aria-label','Map tools');
@@ -2403,10 +2755,12 @@ function setupMapLayers() {
         map.addLayer({id:'starter-preview-stops',type:'circle',source:'starter-preview',filter:['==',['geometry-type'],'Point'],layout:{visibility:'none'},paint:{'circle-color':'#172d29','circle-radius':4,'circle-stroke-width':2,'circle-stroke-color':'#aad7b4'}});
     }
     map.addSource('mapped-buildings',{type:'geojson',data:emptyFc});
-    map.addLayer({id:'mapped-buildings',type:'fill',source:'mapped-buildings',layout:{visibility:'none'},
-        paint:{'fill-color':'#ad9783','fill-opacity':.57}});
+    map.addLayer(NYC_MODE&&!(map instanceof SchematicMap)?{id:'mapped-buildings',type:'fill-extrusion',source:'mapped-buildings',layout:{visibility:'none'},
+        paint:{'fill-extrusion-color':'#748089','fill-extrusion-height':['coalesce',['get','heightM'],0],'fill-extrusion-opacity':.76}}:
+        {id:'mapped-buildings',type:'fill',source:'mapped-buildings',layout:{visibility:'none'},paint:{'fill-color':'#ad9783','fill-opacity':.57}});
     if(mappedBuildings)updateDataSource('mapped-buildings',mappedBuildings);
     map.addSource('lines', { type: 'geojson', data: lines });
+    map.addSource('lines-speed',{type:'geojson',data:emptyFc});
     map.addSource('stations', { type: 'geojson', data: stations });
     if(NYC_MODE){
         map.addSource('nyc-interchange',{type:'geojson',data:emptyFc});
@@ -2415,6 +2769,18 @@ function setupMapLayers() {
     }
     map.addSource('drawing-line', { type: 'geojson', data: emptyFc });
     map.addSource('drawing-guide',{type:'geojson',data:emptyFc});
+    map.addSource('blueprint-conflicts',{type:'geojson',data:emptyFc});
+    map.addSource('blueprint-speeds',{type:'geojson',data:emptyFc});
+    map.addLayer({id:'blueprint-conflict-fill',type:'fill',source:'blueprint-conflicts',
+        paint:{'fill-color':'#d5d139','fill-opacity':.58,'fill-outline-color':'#e03f38'}});
+    map.addLayer({id:'blueprint-speed-dots',type:'circle',source:'blueprint-speeds',
+        paint:{'circle-color':'#a7c93c','circle-radius':5,'circle-stroke-color':'#183120','circle-stroke-width':1}});
+    if(!(map instanceof SchematicMap)&&map.getStyle().glyphs)map.addLayer({
+        id:'blueprint-speed-label',type:'symbol',source:'blueprint-speeds',
+        layout:{'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':11,'text-offset':[0,-1.45]},
+        paint:{'text-color':'#182724','text-halo-color':'#f4ffda','text-halo-width':1.2}
+    });
+
     map.addSource('trains', { type: 'geojson', data: trains });
     map.addSource('demand-grid', { type: 'geojson', data: emptyFc });
     map.addSource('journey-points', { type: 'geojson', data: emptyFc });
@@ -2460,9 +2826,11 @@ function setupMapLayers() {
         layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
         paint: {
             'line-width': 4,
-            'line-color': [ 'step', ['get', 'cost'], DEPTH_COST_COLORS[0], 50_000_000, DEPTH_COST_COLORS[1], 100_000_000, DEPTH_COST_COLORS[2], 250_000_000, DEPTH_COST_COLORS[3], 500_000_000, DEPTH_COST_COLORS[4], 1_000_000_000, DEPTH_COST_COLORS[5], 2_000_000_000, DEPTH_COST_COLORS[6] ],
+            'line-color':['case',['has','elevation'],['step',['get','elevation'],DEPTH_COLORS[0],-16,DEPTH_COLORS[1],-8,DEPTH_COLORS[2],0,DEPTH_COLORS[3],1,DEPTH_COLORS[4]],'#8d9299'],
         },
     });
+    map.addLayer({id:'lines-speed',type:'line',source:'lines-speed',layout:{visibility:'none','line-cap':'round','line-join':'round'},
+        paint:{'line-color':['get','color'],'line-width':3}});
     map.addLayer({
         id: 'station-queues', type: 'circle', source: 'stations',
         paint: {
@@ -2493,7 +2861,12 @@ function setupMapLayers() {
         layout:{'text-field':['get','name'],'text-font':['Noto Sans Regular'],'text-size':11,'text-offset':[0,-1.45]},
         paint:{'text-color':'#132837','text-halo-color':'#fffaf0','text-halo-width':1.7}
     });
-    if (map.getStyle().glyphs) map.addLayer({
+    if(!(map instanceof SchematicMap))map.addLayer({
+        id:'station-ridership-circles',type:'circle',source:'station-ridership-labels',layout:{visibility:'none'},
+        paint:{'circle-color':'#c03737','circle-opacity':.80,'circle-stroke-width':2,'circle-stroke-color':'#211519',
+            'circle-radius':['interpolate',['linear'],['get','riders'],0,4,50,8,250,14,2000,25,50000,43]}
+    });
+    if (map instanceof SchematicMap||map.getStyle().glyphs) map.addLayer({
         id: 'station-ridership-labels', type: 'symbol', source: 'station-ridership-labels',
         layout: {
             'visibility': 'none', 'text-field': ['to-string', ['get', 'ridership']],
@@ -2548,7 +2921,9 @@ let mapGeneration = 0;
 function initializeLayers() {
     if (!map || map.getSource('lines')) return;
     setupMapLayers();
+    refreshSix();
     handleLayerToggle();
+    watchNycBuildingViewport(map);
     updateDrawingUIState();
     practiceButton.disabled = NYC_MODE;
     demoButton.disabled = NYC_MODE&&nycDemandState!=='ready';expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
@@ -2581,6 +2956,12 @@ function startSchematic() {
         mapModeButton.textContent='Street map';
         mapModeButton.disabled=false;
         initializeLayers();
+        if(NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
+            map.setSceneView(lines.features.length?{pitch:40,bearing:0}:
+                {center:[-73.9903,40.735],zoomScale:57000,pitch:45,bearing:-19});
+            const camera=document.getElementById('atlas-camera-mode');
+            if(camera){camera.textContent='2D';camera.setAttribute('aria-pressed','true');}
+        }
         updateApiBanner();
     } catch { showMapUnavailable(); }
 }
@@ -2701,6 +3082,12 @@ function initSimulationWorker() {
             if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
                 storeLayout();
             }
+        } else if(type==='INSPECTOR_TELEMETRY'){
+            inspectorTelemetry=payload as InspectorTelemetry;
+            if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();else renderLiveInspector();
+        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
+            const status=document.querySelector('[data-nyc-jobs]');
+            if(status)status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
         } else if(type==='NYC_DATA_STATE'){
             nycDemandState=payload.state;
             if(nycDemandState==='ready'&&uiContainer.dataset.mapReady==='true')demoButton.disabled=false;
@@ -2775,7 +3162,7 @@ function initSimulationWorker() {
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
         } else if(type==='PLACEMAP_UNAVAILABLE'){
-            constructionSurvey.fail();
+            if(!NYC_MODE)constructionSurvey.fail();
         } else if(type==='PLACEMAP_DATA'){
             initConstructionSurvey(payload.footprints,payload.bbox);
             mappedBuildings={type:'FeatureCollection',features:payload.footprints.map((ring:number[][])=>
@@ -2784,6 +3171,7 @@ function initSimulationWorker() {
         } else if (type === 'DEMAND_GRID_DATA') {
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {
+            if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest||leftPanelMode!=='journey-planner')return;
             journeyResult = payload;
             renderJourneyPlannerPanel();
@@ -2791,6 +3179,7 @@ function initSimulationWorker() {
                 showJourneyOnMap(payload.route,payload.walkAccess??[]);
             }
         } else if(type==='FULL_WALK_RESULT'){
+            if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
             fullWalk=payload.walk;fullWalkPending=false;
             if(leftPanelMode==='journey-planner'){
@@ -2798,12 +3187,15 @@ function initSimulationWorker() {
                 journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]')?.focus({preventScroll:true});
             }
         } else if(type==='DRIVE_PLAN_RESULT'){
+            if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
             driveResult=payload.road;drivePending=false;
             if(leftPanelMode==='journey-planner'){
                 renderJourneyPlannerPanel();
                 journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});
             }
+        } else if(type==='NYC_COHORT_RESULT'){
+            if(payload.request===cohortRequest&&leftPanelMode==='demand-details'&&panelOpen)showCohort(payload.cohort??null);
         } else if (type === 'DEMAND_DETAILS_RESULT') {
             renderDemandDetailsPanel(payload);
         }

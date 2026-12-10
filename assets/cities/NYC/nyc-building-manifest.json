@@ -1,0 +1,138 @@
+{
+  "v": 1,
+  "attribution": "NYC Office of Technology and Innovation \u00b7 NYC Open Data",
+  "dataset": "https://data.cityofnewyork.us/d/5zhs-2jue",
+  "metadata": "https://github.com/CityOfNewYork/nyc-geo-metadata/blob/master/Metadata/Metadata_BuildingFootprints.md",
+  "terms": "https://www.nyc.gov/home/terms-of-use.page",
+  "height": "NYC-reported roof above ground, feet converted to decimetres, missing or <=0 retained as unknown",
+  "ground": "NYC-reported ground elevation, feet converted to decimetres; datum varies, often NAVD88",
+  "tunnelDepth": "not surveyed by this dataset",
+  "tiles": [
+    {
+      "name": "financial-district",
+      "bbox": [
+        -74.017,
+        40.699,
+        -74.001,
+        40.714
+      ],
+      "file": "nyc-building-financial-district.json.gz",
+      "count": 673,
+      "heights": 669,
+      "sourceRecords": 673,
+      "omitted": 0,
+      "bytes": 34230,
+      "sourceSha256": "2e60a245cf3506fff3fc6c87561a4d474bc1b419c7bbe75a05b8505e596d658c",
+      "gzipSha256": "9c0d84958dfde0b605b2782f83533051dffd012b30e9b9f693cf4fbe68f6bb61",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-74.017+40.699%2C-74.001+40.699%2C-74.001+40.714%2C-74.017+40.714%2C-74.017+40.699%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "civic-center",
+      "bbox": [
+        -74.013,
+        40.714,
+        -73.989,
+        40.728
+      ],
+      "file": "nyc-building-civic-center.json.gz",
+      "count": 4021,
+      "heights": 4020,
+      "sourceRecords": 4021,
+      "omitted": 0,
+      "bytes": 146052,
+      "sourceSha256": "7980082af173229d30ff5e434d5473e67412b6516d633fc9fcc64f20de6e1e97",
+      "gzipSha256": "f82a3f9023df8c1068dd743f121a335ca1e4fcedefb1fc89193082aefd61961d",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-74.013+40.714%2C-73.989+40.714%2C-73.989+40.728%2C-74.013+40.728%2C-74.013+40.714%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "downtown-brooklyn",
+      "bbox": [
+        -74.001,
+        40.681,
+        -73.974,
+        40.705
+      ],
+      "file": "nyc-building-downtown-brooklyn.json.gz",
+      "count": 7445,
+      "heights": 7435,
+      "sourceRecords": 7445,
+      "omitted": 0,
+      "bytes": 236051,
+      "sourceSha256": "8b7302f8a918106c6fd7cc3c9e77a4dad4c3b623560a78dc6b9ed40838b56e2f",
+      "gzipSha256": "0aabe75eaf56a1a7162d9632f13d5bf7e6fa1beadb99eed9d5f24cb8a6d0e1ee",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-74.001+40.681%2C-73.974+40.681%2C-73.974+40.705%2C-74.001+40.705%2C-74.001+40.681%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "union-square",
+      "bbox": [
+        -74.004,
+        40.728,
+        -73.972,
+        40.746
+      ],
+      "file": "nyc-building-union-square.json.gz",
+      "count": 6685,
+      "heights": 6681,
+      "sourceRecords": 6686,
+      "omitted": 1,
+      "bytes": 242602,
+      "sourceSha256": "4fd08de722e2272096243ae82bc3380b3040bded085d75a7fdda83ae9a33c76e",
+      "gzipSha256": "a592e5cff1f1c6cc79c87f140ccddad3defa773d9e2e58c3825049a4e8de4f4b",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-74.004+40.728%2C-73.972+40.728%2C-73.972+40.746%2C-74.004+40.746%2C-74.004+40.728%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "lower-east-side",
+      "bbox": [
+        -73.989,
+        40.712,
+        -73.969,
+        40.728
+      ],
+      "file": "nyc-building-lower-east-side.json.gz",
+      "count": 2103,
+      "heights": 2101,
+      "sourceRecords": 2104,
+      "omitted": 1,
+      "bytes": 82386,
+      "sourceSha256": "9242c9c1ba73807c773e9b01284e14eb80db53385bd6c23f9fd4c32aa66047d5",
+      "gzipSha256": "fd628d0a56b6fa0e884cb622e7277a0a1f1db26bab2994d7ac4f5a4528bf1a65",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-73.989+40.712%2C-73.969+40.712%2C-73.969+40.728%2C-73.989+40.728%2C-73.989+40.712%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "bedford",
+      "bbox": [
+        -73.97,
+        40.704,
+        -73.945,
+        40.724
+      ],
+      "file": "nyc-building-bedford.json.gz",
+      "count": 6676,
+      "heights": 6671,
+      "sourceRecords": 6677,
+      "omitted": 1,
+      "bytes": 207286,
+      "sourceSha256": "c36682ec6fda43e6e341d4546319ae59c96d01cb2d746028e3f99fc39e04411e",
+      "gzipSha256": "4a2824ea7603d049e701c1d81bc513dc87a9c147de8a23b230716dbeb79a4226",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-73.97+40.704%2C-73.945+40.704%2C-73.945+40.724%2C-73.97+40.724%2C-73.97+40.704%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    },
+    {
+      "name": "grand-central",
+      "bbox": [
+        -73.991,
+        40.746,
+        -73.966,
+        40.758
+      ],
+      "file": "nyc-building-grand-central.json.gz",
+      "count": 2247,
+      "heights": 2241,
+      "sourceRecords": 2248,
+      "omitted": 1,
+      "bytes": 85567,
+      "sourceSha256": "e6e4ddf4a538c08f3dc156ecd89f3398637a8fd252274fd0d6a0b37b2835c2d2",
+      "gzipSha256": "696862bca93071196c4383ef62294833a8e1d6d7b1471f678b38ce1e90f29974",
+      "query": "https://data.cityofnewyork.us/resource/5zhs-2jue.geojson?%24select=doitt_id%2Cheight_roof%2Cground_elevation%2Cfeature_code%2Cthe_geom&%24where=intersects%28the_geom%2C+%27POLYGON+%28%28-73.991+40.746%2C-73.966+40.746%2C-73.966+40.758%2C-73.991+40.758%2C-73.991+40.746%29%29%27%29&%24limit=50000&%24order=doitt_id"
+    }
+  ]
+}

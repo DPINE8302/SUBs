@@ -1,0 +1,23 @@
+{
+  "source": "https://www.mta.info/developers",
+  "feedVersion": "20261028-fall-2026-pick-with-long-term-supplements",
+  "sourceSHA256": "acb122715bd90aeacf61f4559722ccf0b7de9c63317200a6dd7480246488f1e6",
+  "schema": {
+    "stops.txt": [
+      "stop_id",
+      "stop_name",
+      "stop_lat",
+      "stop_lon",
+      "location_type",
+      "parent_station"
+    ],
+    "shapes.txt": [
+      "shape_id",
+      "shape_pt_sequence",
+      "shape_pt_lat",
+      "shape_pt_lon"
+    ]
+  },
+  "levels": [],
+  "conclusion": "The published rail positions in this sample do not include a tunnel depth; no building footprint in this pack is assigned a numerical minimum tunnel depth."
+}

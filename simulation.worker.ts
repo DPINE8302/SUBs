@@ -1,5 +1,9 @@
+import {indexTrackStops,walkTrackChainage} from './rail-stop-index';
+import {nycInterchanges} from './nyc-interchanges';
+import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
+import {InspectorTelemetry,estimateDepartures,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
-import {buildNycDemand,nycTripIntake,type NycJobPack} from './nyc-demand';
+import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
 import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
@@ -41,6 +45,7 @@ interface SimLine {
     coords: number[][];
     length: number;
     runningLimited?:number;
+    speedSpans:SpeedSpan[];
     sharedWith?:number|string;
     targetFleet: number;
     interval:number;
@@ -78,6 +83,8 @@ interface Train {
     capacity: number;
     retiring: boolean;
     retired?: boolean;
+    visitBoarded?:number;
+    visitDenied?:number;
 }
 
 type Route = Itinerary;
@@ -218,18 +225,17 @@ let simTime = 0; // seconds
 let revision = 0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
+const inspector=new InspectorTelemetry();
+let inspectorWatch:InspectorWatch={};
 const simLines: { [id: number | string]: SimLine } = {};
 const simStations: { [id: number | string]: SimStation } = {};
-// These two distinct platform anchors are the MTA L03/635 stop positions.
 let stationTransfers:TransfersFrom=()=>[];
 function setStationTransfers(){
     stationTransfers=()=>[];
     if(!nycEnabled)return;
-    const platform=(lon:number,lat:number)=>Object.values(simStations).find(s=>s.lines.size&&
-        Math.abs(s.coords[0]-lon)<1e-7&&Math.abs(s.coords[1]-lat)<1e-7);
-    const l=platform(-73.99073,40.734789),six=platform(-73.989951,40.734673);
-    if(l&&six)stationTransfers=id=>id===l.id?[{to:six.id,seconds:180}]:id===six.id?[{to:l.id,seconds:180}]:[];
-    nycExpansionWanted=!!(l&&six);
+    const graph=nycInterchanges(Object.values(simStations).map(s=>({id:s.id,coords:s.coords,served:s.lines.size>0})));
+    stationTransfers=graph.transfers;
+    nycExpansionWanted=graph.hasOriginalPair;
     applyNycDataset();
     if(nycExpansionWanted&&typeof self.fetch==='function')void loadNycExtension();
 }
@@ -346,6 +352,9 @@ function sendCheckpoint(reason: 'pause' | 'build' | 'restored' | 'fare') {
 self.onmessage = (e) => {
     const { type, payload } = e.data;
     switch (type) {
+        case 'WATCH_INSPECTOR':
+            inspectorWatch={stationId:payload?.stationId??null,lineId:payload?.lineId??null};
+            publishInspector(true);break;
         case 'START':
             if (simulationInterval===null) {
                 simulationInterval = self.setInterval(simulationTick, playbackInterval(pace));
@@ -376,6 +385,7 @@ self.onmessage = (e) => {
         case 'RESTORE_PROGRESS':
             if (simulationInterval) break;
             if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
+                if(simTime!==payload.simTime)inspector.reset(payload.simTime);
                 simTime = payload.simTime;
                 clearJourneyCache();
                 lastDayRollover = Math.floor(simTime / 86400) * 86400;
@@ -384,7 +394,7 @@ self.onmessage = (e) => {
             if(careerClock)careerClock=restoreCareerClock(payload?.careerClock,simTime);
             funding=normalizeFunding(careerClock?null:payload?.funding);
             sandboxFare=fareCents(payload?.fareCents);
-            sendCheckpoint('restored');
+            publishInspector();sendCheckpoint('restored');
             break;
         case 'SET_FARE':
             if(!rushEnabled&&!arlEnabled&&!careerClock){
@@ -488,6 +498,9 @@ self.onmessage = (e) => {
                 self.postMessage({type:'DRIVE_PLAN_RESULT',payload:{request:payload.request,road}});
             });
             break;
+        case 'GET_NYC_COHORT':
+            queryNycCohort(payload??{});
+            break;
         case 'GET_DEMAND_DETAILS':
             handleGetDemandDetails(payload.coords,payload.sampleCoords);
             break;
@@ -512,42 +525,29 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         stationQueues[id] = [];
     });
 
+    const anchors=indexTrackStops(Object.values(simStations));
     lineFeatures.forEach(f => {
-        const id = f.properties.id;
-        let lineLength = 0;
-        for(let i=0; i < f.geometry.coordinates.length - 1; i++) {
-            lineLength += turfDistance(f.geometry.coordinates[i], f.geometry.coordinates[i+1]);
-        }
+        const id = f.properties.id,lineCoords=f.geometry.coordinates;
+        const {distance:traveled,chainage,stops:stationDistances}=walkTrackChainage(lineCoords,anchors,turfDistance);
 
-        const stationDistances: { id: string | number, distance: number; index:number }[] = [];
-        let traveled = 0;
-        const lineCoords = f.geometry.coordinates;
-
-        for (let i = 0; i < lineCoords.length; i++) {
-            const currentCoord = lineCoords[i];
-            if (i > 0) {
-                traveled += turfDistance(lineCoords[i-1], currentCoord);
-            }
-            const matchingStation = Object.values(simStations).find(s => 
-                s.coords[0] === currentCoord[0] && s.coords[1] === currentCoord[1]
-            );
-            if(matchingStation) {
-                if (stationDistances.some(stop=>stop.id===matchingStation.id)) continue;
-                stationDistances.push({ id: matchingStation.id, distance: traveled, index:i });
-
-            }
-        }
-
+        const speedSpans=f.properties.sharedWith===undefined?
+            makeSpeedSpans(normalizeSpeedZones(f.properties.speedZones,lineCoords.length),chainage):[];
         const stops=servedStops(stationDistances,Number.isInteger(f.properties.sharedWith));
         stops.forEach(stop=>simStations[stop.id].lines.add(id));
-        simLines[id] = { id, coords: lineCoords, length: lineLength, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
+        simLines[id] = { id, coords: lineCoords, length: traveled, speedSpans, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
+
+    // A shared service rides the original geometry. Do not trust any copied
+    // or stale limits on the operating pattern, including if it appears first.
+    for(const line of Object.values(simLines))if(line.sharedWith!==undefined){
+        line.speedSpans=simLines[line.sharedWith]?.speedSpans??[];
+    }
 
     setStationTransfers();
     const keep=oldLines&&oldQueues&&Object.keys(oldLines).every(key=>{
         const before=oldLines[key],after=simLines[key];
         return after&&before.sharedWith===after.sharedWith&&before.interval===after.interval&&
-            before.targetFleet===after.targetFleet&&before.coords.length===after.coords.length&&
+            before.targetFleet===after.targetFleet&&JSON.stringify(before.speedSpans)===JSON.stringify(after.speedSpans)&&before.coords.length===after.coords.length&&
             before.coords.every(([x,y],i)=>x===after.coords[i][0]&&y===after.coords[i][1])&&
             before.stationDistances.length===after.stationDistances.length&&
             before.stationDistances.every((stop,i)=>stop.id===after.stationDistances[i].id&&stop.index===after.stationDistances[i].index);
@@ -560,6 +560,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         // terminal queues stay valid, including during a live network edit.
         Object.values(simLines).filter(line=>!oldLines[line.id]).forEach(arrangeFleet);
     }else{
+        inspector.reset(simTime);
         Object.keys(allPassengers).forEach(id=>delete allPassengers[id]);
         trains.length=0;
         terminalDispatcher.configure(rushEnabled?[]:Object.values(simLines));
@@ -605,6 +606,7 @@ function serviceSnapshot() {
 }
 function publishServiceState() {
     self.postMessage({type:'SERVICE_STATE',payload:serviceSnapshot()});
+    publishInspector();
 }
 
 function createDemandGrid() {
@@ -621,7 +623,7 @@ function createDemandGrid() {
 // --- CORE SIMULATION ---
 
 function simulationTick() {
-    simTime += TICK_SECONDS;
+    simTime += TICK_SECONDS;inspector.setTime(simTime);
 
     // Daily/hourly updates
     const currentHour = Math.floor((simTime % 86400) / 3600);
@@ -700,8 +702,27 @@ function simulationTick() {
             dailyLineRidership,
         }
     });
+    publishInspector();
 }
 
+function toward(line:SimLine,direction:1|-1){return line.stationDistances[direction===1?line.stationDistances.length-1:0].id;}
+function publishInspector(force=false){
+    const {stationId,lineId}=inspectorWatch;
+    if(!force&&stationId==null&&lineId==null)return;
+    inspector.setTime(simTime);
+    const s=stationId==null?null:simStations[stationId],l=lineId==null?null:simLines[lineId];
+    const queue=s?stationQueues[s.id]??[]:[];
+    let waiting=0,waitingTransfers=0;
+    for(const p of queue)if(p.readyAt<=simTime){waiting++;if(p.currentLegIndex>0)waitingTransfers++;}
+    const packet:InspectorSnapshot={at:simTime,day:Math.floor(simTime/86400)+1,
+        station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
+            upcoming:estimateDepartures(simTime,s.id,trains.filter(t=>s.lines.has(t.lineId)),id=>simLines[id],
+                {tick:TICK_SECONDS,dwell:BASE_DWELL_TIME,maxSpeed:MAX_TRAIN_SPEED,acceleration:TRAIN_ACCELERATION})}:null,
+        line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
+            id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
+        }))}:null};
+    self.postMessage({type:'INSPECTOR_TELEMETRY',payload:packet});
+}
 function terminalIndex(train:Train,line:SimLine){
     return train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
 }
@@ -752,7 +773,10 @@ function updateTrains() {
                     }
                     recordDeparture(t,line,terminal,boarded);
                 }
-                t.state='moving';t.currentStationIndex=-1;
+                const departedStop=line.stationDistances[t.currentStationIndex];
+                if(departedStop)inspector.event(departedStop.id,{kind:'departure',at:simTime,trainId:t.id,lineId:line.id,
+                    toward:toward(line,t.direction),load:t.passengers.length,boarded:t.visitBoarded??0,alighted:0,denied:t.visitDenied??0});
+                t.visitBoarded=0;t.visitDenied=0;t.state='moving';t.currentStationIndex=-1;
             }
             return;
         }
@@ -775,6 +799,7 @@ function updateTrains() {
             t.speed = Math.min(targetSpeed, t.speed + TRAIN_ACCELERATION * TICK_SECONDS);
         }
 
+        if(line.speedSpans.length)t.speed=curveSpeed(t.speed,t.distanceAlongLine,t.direction,line.speedSpans,TICK_SECONDS,TRAIN_ACCELERATION,CONSIST_METERS);
         const limit=authority.get(t.id);
         if(limit){
             const freeSpeed=t.speed;
@@ -820,6 +845,8 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
     
     // Find index of station on the line for state tracking
     train.currentStationIndex = line.stationDistances.findIndex(sd => sd.id === station.id);
+    train.visitBoarded=0;train.visitDenied=0;
+    const inboundToward=toward(line,train.direction);
     // At a terminal, board for the next departure, not the arrival direction.
     if (train.currentStationIndex === 0 && train.direction < 0) train.direction = 1;
     if (train.currentStationIndex === line.stationDistances.length - 1 && train.direction > 0) train.direction = -1;
@@ -837,6 +864,9 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
         return true;
     });
 
+    inspector.flow(station.id,line.id,0,alightingPassengers.length,0,0,0);
+    inspector.event(station.id,{kind:'arrival',at:simTime,trainId:train.id,lineId:line.id,toward:inboundToward,
+        load:train.passengers.length,alighted:alightingPassengers.length,boarded:0,denied:0});
     alightingPassengers.forEach(p => {
         p.currentLegIndex++;
         if (p.currentLegIndex >= p.route.legs.length) {
@@ -916,13 +946,16 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
 
 
 function boardPassengers(train:Train,line:SimLine,stationId:number|string) {
-    let boardingPassengers = 0;
+    let boardingPassengers=0,denied=0,transfersBoarded=0,transferWaitSeconds=0;
     const queue = stationQueues[stationId];
-    if (queue && !train.retiring) {
+    if (queue?.length && !train.retiring) {
+        const downstream=new Set(line.stationDistances.filter(s=>(s.distance-train.distanceAlongLine)*train.direction>0).map(s=>s.id));
         stationQueues[stationId] = queue.filter(p => {
-            if (train.passengers.length >= train.capacity || p.readyAt>simTime) return true;
+            if (p.readyAt>simTime) return true;
             const leg = p.route?.legs[p.currentLegIndex];
-            if (leg && leg.lineId === train.lineId && isTrainGoingTowards(train, leg.toStationId)) {
+            if (leg && leg.lineId === train.lineId && downstream.has(leg.toStationId)) {
+                if(train.passengers.length>=train.capacity){denied++;return true;}
+                if(p.currentLegIndex>0){transfersBoarded++;transferWaitSeconds+=Math.max(0,simTime-p.readyAt);}
                 train.passengers.push(p);
                 boardingPassengers++;
                 line.service.waitSum+=simTime-p.readyAt;
@@ -933,6 +966,8 @@ function boardPassengers(train:Train,line:SimLine,stationId:number|string) {
         });
     }
 
+    inspector.flow(stationId,line.id,boardingPassengers,0,denied,transfersBoarded,transferWaitSeconds);
+    train.visitBoarded=(train.visitBoarded??0)+boardingPassengers;train.visitDenied=(train.visitDenied??0)+denied;
     return boardingPassengers;
 }
 
@@ -977,6 +1012,32 @@ function spawnRush(){
         stationQueues[origin.id].push(passenger);
     }
 }
+function nycStationAccess(coords:number[],tract:number,egress:boolean){
+    const ground=nycGround;
+    return ground?nearbyServedStops(coords).flatMap(stop=>{
+        const meters=ground.access(tract,simStations[stop.id].coords,egress)??stop.meters;
+        return Number.isFinite(meters)&&meters<=MAX_ACCESS_METERS?[{id:stop.id,meters}]:[];
+    }):undefined;
+}
+function queryNycCohort(q:{coords?:number[];homeId?:string;workId?:string;reverse?:boolean;request?:number}){
+    if(!nycEnabled||!nycDemand){self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:null}});return;}
+    const current=Math.floor(simTime/3600)%24;
+    const hour=q.reverse===undefined?current:q.reverse===(current>=12)?current:q.reverse?17:7;
+    const result=inspectNycCohort(nycDemand,{coords:q.coords,homeId:q.homeId,workId:q.workId,hour,
+        fareCents:careerClock?CAREER_RULES.fareCents:sandboxFare},{
+        distance:turfDistance,ground:(a,b)=>nycGround?.between(a,b),
+        rail:({origin,destination})=>accessibleRail(origin.coords,destination.coords,simTime,
+            nycStationAccess(origin.coords,origin.index,false),nycStationAccess(destination.coords,destination.index,true))
+    });
+    if(result.state!=='ready'){self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:null}});return;}
+    const {pair,works,model,sampled,trip,ground}=result;
+    self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:{
+        home:pair.home,works,work:pair.work,jobs:pair.jobs,year:pair.year,reverse:pair.reverse,
+        origin:pair.origin.coords,destination:pair.destination.coords,modeled:model,sampled,
+        walkMeters:ground?.walkMeters,driveMeters:ground?.driveMeters,driveSeconds:ground?.driveSeconds,
+        railSeconds:trip?trip.walkIn+trip.route.totalTime+trip.walkOut:undefined,railLegs:trip?.route.legs.length
+    }}});
+}
 function spawnNycPassengers(hour:number){
     if(!nycDemand)return;
     const expected=nycTripIntake(hour,TICK_SECONDS,nycDemand.total);
@@ -985,15 +1046,11 @@ function spawnNycPassengers(hour:number){
         const [from,to,toll,origin,destination]=nycDemand.draw(Math.random(),hour);
         const distance=turfDistance(from,to);
         if(distance<50)continue;
-        const walkAccess=(coords:number[],tract:number,egress:boolean)=>nycGround?
-            nearbyServedStops(coords).flatMap(stop=>{
-                const meters=nycGround!.access(tract,simStations[stop.id].coords,egress)??stop.meters;
-                return Number.isFinite(meters)&&meters<=MAX_ACCESS_METERS?[{id:stop.id,meters}]:[];
-            }):undefined;
-        const trip=accessibleRail(from,to,simTime-TICK_SECONDS,walkAccess(from,origin,false),walkAccess(to,destination,true));
+        const trip=accessibleRail(from,to,simTime-TICK_SECONDS,nycStationAccess(from,origin,false),nycStationAccess(to,destination,true));
         const salt=Math.random(),access=trip?trip.walkIn+trip.walkOut:Infinity;
         const selectedFare=careerClock?CAREER_RULES.fareCents:sandboxFare;
         const mode=sandboxMode(distance,access,trip?.route??null,salt,hour,selectedFare,{...nycGround?.between(origin,destination),extraCarSeconds:660,extraCarDollars:toll});
+        if('recordMode' in nycDemand&&typeof nycDemand.recordMode==='function')nycDemand.recordMode(origin,destination,hour,mode);
         sandboxModes[mode]++;
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
         const rider:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
@@ -1318,17 +1375,6 @@ function getNextStation(train: Train, line: SimLine) {
     return { nextStation, distToNextStation };
 }
 
-function isTrainGoingTowards(train: Train, targetStationId: string | number): boolean {
-    const line = simLines[train.lineId];
-    if (!line) return false;
-    const targetStation = line.stationDistances.find(s => s.id === targetStationId);
-    if (!targetStation) return false;
 
-    if (train.direction === 1) {
-        return targetStation.distance > train.distanceAlongLine;
-    } else {
-        return targetStation.distance < train.distanceAlongLine;
-    }
-}
 
 })();

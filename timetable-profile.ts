@@ -1,10 +1,12 @@
 // Forecasts the game's finite staged/moving fleet. This is a modeled service
 // plan, not a real agency timetable. Projected calls assume base future dwell,
 // no new disruptions and no capacity constraint; actual boarding remains physical.
+import {curveSpeed,type SpeedSpan} from './rail-speed-zones.ts';
+import {CONSIST_METERS} from './terminal-signals.ts';
 import {SERVICE_DWELL,SERVICE_SPEED} from './service-fleet.ts';
 import {MAX_TRANSFERS,boardingStops,noTransfers,type TransfersFrom,type StopId,type Ride,type Itinerary} from './transit-routing.ts';
 type Stop={id:StopId;distance:number;index?:number};
-export type ForecastLine={id:StopId;interval:number;stationDistances:Stop[];service:{slot:readonly number[]}};
+export type ForecastLine={id:StopId;interval:number;stationDistances:Stop[];speedSpans?:readonly SpeedSpan[];service:{slot:readonly number[]}};
 export type ForecastTrain={id:number;lineId:StopId;direction:1|-1;distanceAlongLine:number;speed:number;
     state:'moving'|'dwelling';dwellTimeRemaining:number;currentStationIndex:number;retiring?:boolean;retired?:boolean};
 type Call={stop:StopId;vertex:number;at:number;staged?:boolean};
@@ -48,6 +50,7 @@ export function forecastRuns(lines:readonly ForecastLine[],trains:readonly Forec
                 const k=t.next,s=stops[k];if(!s)continue;
                 const remain=Math.abs(s.distance-t.distanceAlongLine),brake=t.speed*t.speed/(2*.8);
                 t.speed=remain<brake?Math.max(0,t.speed-.8*step):Math.min(SERVICE_SPEED,t.speed+.8*step);
+                if(line.speedSpans?.length)t.speed=curveSpeed(t.speed,t.distanceAlongLine,t.direction,line.speedSpans,step,.8,CONSIST_METERS);
                 const advance=t.speed*step;
                 if(remain>advance){t.distanceAlongLine+=advance*t.direction;continue;}
                 t.distanceAlongLine=s.distance;t.speed=0;t.state='dwelling';t.dwellTimeRemaining=SERVICE_DWELL;t.currentStationIndex=k;

@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "sourceSHA256": "acb122715bd90aeacf61f4559722ccf0b7de9c63317200a6dd7480246488f1e6",
+  "localDate": "20261210",
+  "sourceUrl": "https://www.mta.info/developers",
+  "groups": [
+    {
+      "id": "lexington-brooklyn",
+      "file": "nyc-brooklyn-lexington-brooklyn.json.gz",
+      "routes": [
+        "4",
+        "5"
+      ],
+      "parentStations": 18,
+      "directedPatterns": 4,
+      "publishedTrips": 83,
+      "compressedBytes": 5570,
+      "sha256": "53d5c4ef15b202fb0a9f7c9dbf94bbda78338ceb867b7446aed892b9ebdeb8fc"
+    },
+    {
+      "id": "broadway-brooklyn",
+      "file": "nyc-brooklyn-broadway-brooklyn.json.gz",
+      "routes": [
+        "N",
+        "Q"
+      ],
+      "parentStations": 9,
+      "directedPatterns": 4,
+      "publishedTrips": 65,
+      "compressedBytes": 3684,
+      "sha256": "780a45c5c276288d42af0fab1919419bb4e6c1727625703fa3b08f6b7dd6cfee"
+    }
+  ]
+}
