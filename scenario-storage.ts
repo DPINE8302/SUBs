@@ -1,3 +1,4 @@
+import { fareCents, DEFAULT_FARE_CENTS, type FareCents } from './fare-policy.ts';
 import { normalizeFunding, type CityFunding } from './city-funding.ts';
 import { departureInterval, fleetSize } from './service-fleet.ts';
 export const SANDBOX_DRAFT_KEY='subway-builder.layout.v1';
@@ -14,16 +15,18 @@ type Coordinate = [number, number];
 type Station = { type:'Feature'; id:number; geometry:{type:'Point'; coordinates:Coordinate}; properties:{id:number;name:string;cost:number} };
 type Track = { type:'Feature'; id:number; geometry:{type:'LineString'; coordinates:Coordinate[]}; properties:{id:number;color:string;cost:number;elevation:number;trackCount:string;buildMethod:string;fleet:number;interval:number;sharedWith?:number} };
 export type Layout = { lines: Track[]; stations: Station[] };
-export type Progress = { simTime: number; budget: number; funding?: CityFunding };
+export type Progress = { simTime: number; budget: number; funding?: CityFunding; fareCents?: FareCents };
 export const INITIAL_PROGRESS: Readonly<Progress> = { simTime: 0, budget: 5_000_000_000 };
 export type Draft = { version: 2; savedAt: number; layout: Layout; progress: Progress };
 export function normalizeProgress(value: unknown): Progress {
     const p = value as Progress | undefined;
     const funding=normalizeFunding(p?.funding);
+    const fare=fareCents(p?.fareCents);
     return {
         simTime: numberIn(p?.simTime, 0, 31_536_000_000, INITIAL_PROGRESS.simTime),
         budget: numberIn(p?.budget, -1e15, 1e15, INITIAL_PROGRESS.budget),
-        ...(funding.arrivals||funding.transfers?{funding}:{})
+        ...(funding.arrivals||funding.transfers?{funding}:{}),
+        ...(fare!==DEFAULT_FARE_CENTS?{fareCents:fare}:{})
     };
 }
 

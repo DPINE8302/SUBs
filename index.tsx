@@ -1,3 +1,4 @@
+import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
 import type { WalkJourney } from './walk-routing';
 import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
@@ -99,6 +100,7 @@ let suppressSave=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
+let estimateFare=emptyFareComparison();
 let operatingSpend=0;
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
@@ -241,6 +243,9 @@ function updateProgressDisplay() {
     timeDisplay.title='Day '+day+' · 1 real second ≈ '+gameMinutesPerRealSecond(playbackPace)+' game minutes';
     budgetDisplay.textContent=formatCurrency(budget);
     updateFundingDisplay();
+    const farePicker=document.querySelector<HTMLSelectElement>('[data-fare-policy]');
+    const activeFare=String(fareCents(simulationProgress.fareCents));
+    if(farePicker&&farePicker.value!==activeFare)farePicker.value=activeFare;
     for(const item of document.querySelectorAll('[data-ledger-budget]'))
         if(item.textContent!==budgetDisplay.textContent)item.textContent=budgetDisplay.textContent;
 }
@@ -346,6 +351,7 @@ function renderFirstService() {
 }
 
 function updateSimulationNetwork(persist = true) {
+    estimateFare=emptyFareComparison();
     simulationRevision++;
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
@@ -1263,6 +1269,7 @@ function removeExpress(line:Feature<LineString>){
 }
 function changeInterval(line:Feature<LineString>,value:number){
     const interval=departureInterval(value);
+    if(departureInterval(line.properties.interval)!==interval)estimateFare=emptyFareComparison();
     line.properties.interval=interval;
     simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
     storeLayout();renderRush();
@@ -1278,6 +1285,23 @@ function updateFundingDisplay(){
         ? (earned?formatCurrency(earned)+' earned · ':'')+formatCurrency(next.award)+' at '+next.target+' '+next.metric+' · '+funding[next.metric]+'/'+next.target
         : formatCurrency(earned)+' earned · All contracts complete';
     if(target.textContent!==text)target.textContent=text;
+}
+function renderFareComparison(container:HTMLElement){
+    for(const {cents} of FARE_PLANS){
+        const count=estimateFare.rail[cents];
+        const share=estimateFare.samples?count/estimateFare.samples:0;
+        const row=container.querySelector(`[data-fare-option="${cents}"]`);
+        if(!row)continue;
+        const pct=row.querySelector('td')!;
+        const sales=row.querySelector('td:last-child')!;
+        const nextShare=estimateFare.samples?(share*100).toFixed(1)+'%':'—';
+        const nextSales=estimateFare.samples?formatLedger(share*cents):'—';
+        if(pct.textContent!==nextShare)pct.textContent=nextShare;
+        if(sales.textContent!==nextSales)sales.textContent=nextSales;
+    }
+    const sample=container.querySelector('[data-fare-samples]');
+    const note=estimateFare.samples?formatNumber(estimateFare.samples)+' modeled trips tested at all three prices. Capacity and running costs are not included here.':'Run trains to compare prices on the same modeled trips.';
+    if(sample&&sample.textContent!==note)sample.textContent=note;
 }
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
@@ -1299,6 +1323,16 @@ function renderRouteDetailsPanel() {
             </div>
             <p class="mode-hint">Fares arrive when riders reach their stop. Operating net excludes construction.</p>
             ${RUSH_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
+            ${RUSH_MODE?'':`<div class="fare-policy-card">
+              <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
+                ${FARE_PLANS.map(({cents,name})=>`<option value="${cents}"${cents===fareCents(simulationProgress.fareCents)?' selected':''}>${name} · ${formatLedger(cents/100)}</option>`).join('')}
+              </select></label>
+              <p class="mode-hint">One fare per completed journey, including transfers. New prices apply to new riders.</p>
+              <details class="fare-comparison"><summary>Compare fare plans</summary>
+                <table aria-label="Estimated comparison of fare plans"><thead><tr><th>Fare</th><th>Choose rail</th><th>Gross / 100 trips</th></tr></thead>
+                  <tbody>${FARE_PLANS.map(({cents})=>`<tr data-fare-option="${cents}"><th scope="row">${formatLedger(cents/100)}</th><td>—</td><td>—</td></tr>`).join('')}</tbody>
+                </table><p class="mode-hint" data-fare-samples></p>
+              </details></div>`}
             <div class="list-item"><span>Completed transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
@@ -1323,6 +1357,8 @@ function renderRouteDetailsPanel() {
             <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
             <h4>Station queues</h4><div class="list-container" data-queues></div>` : ''}
         `;
+        const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
+        if(farePicker)farePicker.onchange=()=>simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
         if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
         const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');
@@ -1336,6 +1372,7 @@ function renderRouteDetailsPanel() {
         }
     }
     if(!RUSH_MODE){
+        renderFareComparison(container);
         const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
         for(const key of ['rail','car','walk'] as const){
             const percent=total?sandboxModes[key]/total*100:0;
@@ -2158,7 +2195,7 @@ function initSimulationWorker() {
             if (payload.revision !== simulationRevision) return;
             simulationProgress = normalizeProgress(payload.progress);
             updateProgressDisplay();
-            if (payload.reason === 'pause' || payload.reason === 'build') {
+            if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
                 storeLayout();
             }
         } else if (type === 'SERVICE_STATE') {
@@ -2171,6 +2208,7 @@ function initSimulationWorker() {
             transfersDelivered=payload.transfersDelivered??0;
             fareReceipts=payload.fareReceipts??0;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
+            if(payload.fareComparison)estimateFare=payload.fareComparison;
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);
@@ -2181,7 +2219,7 @@ function initSimulationWorker() {
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
             if(netText)netText.textContent=formatLedger(fareReceipts-operatingSpend,true);
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
-            simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding });
+            simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents });
             updateProgressDisplay();
             if(RUSH_MODE&&payload.rush){
                 rushState=payload.rush;

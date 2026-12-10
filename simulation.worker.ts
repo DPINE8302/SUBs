@@ -1,3 +1,4 @@
+import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from './fare-policy';
 import {WalkGraph,type WalkData,type WalkJourney} from './walk-routing';
 import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
@@ -47,6 +48,7 @@ interface Passenger {
     currentLegIndex: number;
     spawnTime: number;
     readyAt: number;
+    quotedFareCents?:number;
 }
 
 interface Train {
@@ -110,6 +112,8 @@ let nextIncidentId = 1;
 let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
+let sandboxFare=DEFAULT_FARE_CENTS;
+let fareComparison=emptyFareComparison();
 let operatingSpend = 0;
 let funding=normalizeFunding(null);
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
@@ -188,8 +192,8 @@ function getPointAlongLine(line: SimLine, distance: number): number[] | null {
 }
 
 
-function sendCheckpoint(reason: 'pause' | 'build' | 'restored') {
-    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, funding: rushEnabled?undefined:funding } } });
+function sendCheckpoint(reason: 'pause' | 'build' | 'restored' | 'fare') {
+    self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, funding: rushEnabled?undefined:funding, fareCents:rushEnabled?undefined:sandboxFare } } });
 }
 
 // --- ON MESSAGE HANDLER ---
@@ -226,9 +230,17 @@ self.onmessage = (e) => {
             }
             if (Number.isFinite(payload?.budget)) budget = payload.budget;
             funding=normalizeFunding(payload?.funding);
+            sandboxFare=fareCents(payload?.fareCents);
             sendCheckpoint('restored');
             break;
+        case 'SET_FARE':
+            if(!rushEnabled){
+                sandboxFare=fareCents(payload?.cents);
+                sendCheckpoint('fare');
+            }
+            break;
         case 'UPDATE_NETWORK':
+            fareComparison=emptyFareComparison();
             updateNetwork(payload.lines, payload.stations);
             revision = payload.revision;
             if (payload.persist !== false) sendCheckpoint('build');
@@ -237,6 +249,7 @@ self.onmessage = (e) => {
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
             line.targetFleet = fleetSize(payload.count);
+            fareComparison=emptyFareComparison();
             clearJourneyCache();
             arrangeFleet(line);
             publishServiceState();
@@ -262,6 +275,7 @@ self.onmessage = (e) => {
             const interval=departureInterval(payload.interval);
             if(interval!==line.interval){
                 line.interval=interval;
+                fareComparison=emptyFareComparison();
                 line.service=newService();
                 clearJourneyCache();
             }
@@ -442,6 +456,8 @@ function simulationTick() {
             rush:rushEnabled?{...rush}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
             fareReceipts,
+            fareCents:rushEnabled?undefined:sandboxFare,
+            fareComparison:rushEnabled?undefined:fareComparison,
             operatingSpend,
             funding:rushEnabled?undefined:funding,
             budget,
@@ -588,14 +604,15 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 dailyLineRidership[leg.lineId] = (dailyLineRidership[leg.lineId] || 0) + 1;
             });
 
-            // Calculate revenue
-            const routeDist = p.route.legs.reduce((sum, leg) => {
-                const legLine = simLines[leg.lineId];
-                const fromDist = legLine.stationDistances.find(s => s.id === leg.fromStationId)?.distance || 0;
-                const toDist = legLine.stationDistances.find(s => s.id === leg.toStationId)?.distance || 0;
-                return sum + Math.abs(toDist - fromDist);
-            }, 0);
-            const fare=(routeDist/1000)*FARE_PER_KM;
+            // Sandbox charges the quoted ticket once, on the final arrival.
+            // The repeatable Rush scenario keeps its original distance-fare rules.
+            const fare=p.quotedFareCents!==undefined?p.quotedFareCents/100:
+                p.route.legs.reduce((sum,leg)=>{
+                    const line=simLines[leg.lineId];
+                    const from=line.stationDistances.find(s=>s.id===leg.fromStationId)?.distance??0;
+                    const to=line.stationDistances.find(s=>s.id===leg.toStationId)?.distance??0;
+                    return sum+Math.abs(to-from);
+                },0)/1000*FARE_PER_KM;
             totalRevenue+=fare;fareReceipts+=fare;budget+=fare;
 
         } else {
@@ -694,11 +711,19 @@ function spawnPassengers(hour:number){
         const distance=turfDistance(from,to);
         if(distance<50)continue;
         const trip=accessibleRail(from,to,simTime-TICK_SECONDS);
-        const mode=sandboxMode(distance,trip?trip.walkIn+trip.walkOut:Infinity,trip?.route??null,Math.random(),hour);
+        const salt=Math.random();
+        const access=trip?trip.walkIn+trip.walkOut:Infinity;
+        let mode:keyof ModeCounts='walk';
+        fareComparison.samples++;
+        for(const {cents} of FARE_PLANS){
+            const choice=sandboxMode(distance,access,trip?.route??null,salt,hour,cents);
+            if(choice==='rail')fareComparison.rail[cents]++;
+            if(cents===sandboxFare)mode=choice;
+        }
         sandboxModes[mode]++;
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
         const passenger:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
-            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn};
+            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn,quotedFareCents:sandboxFare};
         allPassengers[passenger.id]=passenger;
         stationQueues[trip.origin].push(passenger);
     }

@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as bma from '../bangkok-population.ts';
 import * as walk from '../walk-routing.ts';
+import * as farePolicy from '../fare-policy.ts';
 import * as simClock from '../simulation-clock.ts';
 import * as funding from '../city-funding.ts';
 import * as service from '../service-fleet.ts';
@@ -17,11 +18,12 @@ const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
 const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1}}];
 const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8').replaceAll('import.meta.url',JSON.stringify(import.meta.url)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
-function harness() {
+function harness(seed=627) {
+    let rng=seed;const math=Object.create(Math);math.random=()=>((rng=(Math.imul(1664525,rng)+1013904223)>>>0)/4294967296);
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc,{self,URL,exports:{},require:(name)=>name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc,{self,URL,Math:math,exports:{},require:(name)=>name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -189,4 +191,37 @@ test('Rush Hour scheduling and scoring stay at normal speed even with a speed re
     w.send('SET_RUSH',{enabled:true});assert.equal(w.cadence(),100);
     w.send('SET_SPEED',{speed:2});assert.equal(w.cadence(),100);
     w.tick();assert.equal(w.last('TICK').simTime,12);
+});
+
+test('on the same Sandbox draws, price changes demand and actual collected ticket sales',()=>{
+    const play=cents=>{
+        const w=harness();
+        w.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:cents});
+        w.send('GET_DEMAND_GRID');
+        w.send('START');
+        for(let i=0;i<237;i++)w.tick();
+        return w.last('TICK');
+    };
+    const cheap=play(60),premium=play(240);
+    assert.deepEqual(cheap.fareComparison,premium.fareComparison);
+    assert.ok(cheap.fareComparison.samples>100);
+    assert.ok(cheap.sandboxModes.rail>premium.sandboxModes.rail);
+    assert.ok(cheap.totalRidership>premium.totalRidership);
+    assert.ok(premium.totalRidership>0);
+    for(const [p,cents] of [[cheap,60],[premium,240]]){
+        assert.ok(Math.abs(p.fareReceipts-p.totalRidership*cents/100)<.001);
+        assert.ok(p.operatingSpend>0);
+    }
+});
+
+test('an explicit Sandbox fare persists on a checkpoint and Rush rejects fare changes',()=>{
+    const w=harness();
+    w.send('SET_FARE',{cents:60});
+    assert.equal(w.last('CHECKPOINT').progress.fareCents,60);
+    assert.equal(w.last('CHECKPOINT').reason,'fare');
+    w.send('SET_RUSH',{enabled:true});
+    w.send('SET_FARE',{cents:240});
+    w.send('START');w.tick();
+    assert.equal(w.last('TICK').fareCents,undefined);
+    assert.equal(w.last('TICK').fareComparison,undefined);
 });

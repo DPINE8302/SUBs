@@ -81,3 +81,11 @@ test('full fresh start wipes both modes, prior copies, and scores without touchi
     assert.equal(map.get('another-game'),'untouched');
     assert.equal([...map.values()].includes(old),false);
 });
+
+test('old saves keep the standard fare and chosen Sandbox fares survive storage',()=>{
+    const storage=storageWith();
+    assert.equal(normalizeProgress(INITIAL_PROGRESS).fareCents,undefined);
+    saveDraft(storage,layout,{...INITIAL_PROGRESS,fareCents:240});
+    assert.equal(loadDraft(storage).progress.fareCents,240);
+    assert.equal(normalizeProgress({...INITIAL_PROGRESS,fareCents:-1}).fareCents,undefined);
+});

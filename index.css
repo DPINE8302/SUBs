@@ -789,3 +789,10 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .sandbox-dialog-actions{justify-content:flex-end}
 .sandbox-dialog-actions [data-reset-confirm]{background:#174b40;color:white;border-color:#174b40}
 .sandbox-dialog-actions button:focus-visible{outline:2px solid #0b725d;outline-offset:2px}
+
+#map-inspector .fare-policy-card{display:grid;gap:5px;border:1px solid #bacac0;border-radius:11px;padding:8px 10px;background:#eaf1e8}
+#map-inspector .fare-policy-card p{margin:0;line-height:1.4}
+.fare-comparison summary{min-height:44px;display:list-item;align-content:center;font-weight:700;cursor:pointer}
+.fare-comparison table{border-collapse:collapse;width:100%;font-size:.74rem;text-align:right;font-variant-numeric:tabular-nums}
+.fare-comparison :is(td,th){padding:5px 2px;border-top:1px solid #bdc9bc}
+.fare-comparison th:first-child{text-align:left}
