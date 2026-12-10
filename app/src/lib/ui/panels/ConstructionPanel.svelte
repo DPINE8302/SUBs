@@ -1,5 +1,6 @@
 <script lang="ts">
-import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId, mapLoaded, webglUnavailable } from '$lib/stores';
+import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId, mapLoaded, webglUnavailable, stationsStore } from '$lib/stores';
+import { stopsFromPoints } from '$lib/sim/stationStops';
 import { calculateLineCost } from '$lib/map/cost';
 import { ROUTE_COLORS } from '$lib/map/constants';
 import type { BuildMethod, TrackCount, Feature } from '$lib/types';
@@ -21,6 +22,7 @@ let elevation = 0;
 let buildMethod: BuildMethod = 'cut-and-cover';
 let controller: import('$lib/map/manager').MapController | null = null;
 let costEstimate = 0;
+$: stopCount = $mode === 'draw-track' ? stopsFromPoints($drawingPointsStore, $stationsStore.features).size : 0;
 
 const unsubscribeController = mapControllerStore.subscribe((value) => {
 	controller = value;
@@ -135,6 +137,10 @@ function selectBuildMethod(next: BuildMethod) {
 	</p>
 	{#if $mode === 'draw-track'}
 		<div class="track-settings" transition:fade={{ duration: 120 }}>
+			<p class="route-readiness" aria-live="polite">
+				{stopCount} {stopCount === 1 ? 'stop' : 'stops'} linked ·
+				{stopCount < 2 ? 'Tap station markers to link at least two.' : 'Ready for train service'}
+			</p>
 			<div class="route-cost flex items-center justify-between text-xs">
 				<span>Estimated Cost</span>
 				<span class="font-mono text-gilded">≈ {formatCurrency(costEstimate)}</span>
@@ -217,6 +223,7 @@ function selectBuildMethod(next: BuildMethod) {
 />
 
 <style>
+	.route-readiness { margin: 0 0 5px; color: #c8ece7; font-size: .72rem; }
 
 .construction-panel { background: #171d25; border-color: #34404f; }
 .build-tools button,.route-actions button { min-height: 42px; line-height: 1.2; }

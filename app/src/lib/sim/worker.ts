@@ -1,5 +1,6 @@
-/* eslint-disable @typescript-eslint/ban-ts-comment */
 /// <reference lib="webworker" />
+/* eslint-disable @typescript-eslint/ban-ts-comment */
+import { distanceMeters as turfDistance, stopRadiusMeters } from './stationStops';
 
 export {};
 
@@ -142,17 +143,6 @@ const postMessage = (type: string, payload?: any) => {
 	ctx.postMessage({ type, payload });
 };
 
-const turfDistance = (from: number[], to: number[]) => {
-	const R = 6371;
-	const dLat = ((to[1] - from[1]) * Math.PI) / 180;
-	const dLon = ((to[0] - from[0]) * Math.PI) / 180;
-	const a =
-		Math.sin(dLat / 2) ** 2 +
-		Math.cos((from[1] * Math.PI) / 180) * Math.cos((to[1] * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
-	const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-	return R * c * 1000;
-};
-
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 const resetSimulation = () => {
@@ -201,9 +191,9 @@ const prepareLines = () => {
 		coords.forEach((coord, index) => {
 			const station = Object.values(simStations).find((s) => {
 				const dist = turfDistance(s.coords, coord);
-				return dist < 50;
+				return dist < stopRadiusMeters;
 			});
-			if (station) {
+			if (station && !uniqueStationIds.has(station.id)) {
 				const snapshotDistance = coords
 					.slice(0, index)
 					.reduce((acc, point, idx) => acc + turfDistance(point, coords[idx + 1]), 0);
@@ -617,7 +607,7 @@ const buildTrainFeatures = () => {
 		return {
 			type: 'Feature' as const,
 			geometry: { type: 'Point' as const, coordinates: coords ?? [0, 0] },
-			properties: { id: train.id, loadFactor }
+			properties: { id: train.id, lineId: train.lineId, loadFactor }
 		};
 	});
 };

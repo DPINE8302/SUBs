@@ -461,15 +461,21 @@ export class MapController {
 
 	private snapToStation(event: mapboxgl.MapMouseEvent) {
 		if (!this.map) return null;
-		const queryBox: [PointLike, PointLike] = [
-			[event.point.x - 15, event.point.y - 15],
-			[event.point.x + 15, event.point.y + 15]
-		];
-		const nearbyStations = this.map.queryRenderedFeatures(queryBox, { layers: ['stations-points'] });
-		if (nearbyStations.length > 0) {
-			return (nearbyStations[0].geometry as any).coordinates.slice();
+		const map = this.map;
+		let bestDistance = 18;
+		let bestPoint: number[] | null = null;
+		const lng = event.lngLat.lng;
+		for (const station of get(stationsStore).features) {
+			const coords = station.geometry.coordinates;
+			const nearLng = coords[0] + 360 * Math.round((lng - coords[0]) / 360);
+			const pixel = map.project([nearLng, coords[1]]);
+			const distance = Math.hypot(pixel.x - event.point.x, pixel.y - event.point.y);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				bestPoint = [nearLng, coords[1]];
+			}
 		}
-		return null;
+		return bestPoint;
 	}
 
 	private addStation(coords: number[]) {

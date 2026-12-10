@@ -8,11 +8,12 @@ import AboutModal from '$lib/ui/panels/AboutModal.svelte';
 import JourneyPlannerPanel from '$lib/ui/panels/JourneyPlannerPanel.svelte';
 import AnalyticsPanel from '$lib/ui/panels/AnalyticsPanel.svelte';
 import DemandDetailsPanel from '$lib/ui/panels/DemandDetailsPanel.svelte';
-import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode, webglUnavailable } from '$lib/stores';
+import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode, webglUnavailable, trainsStore } from '$lib/stores';
 import type { LeftPanelMode } from '$lib/types';
 import { onMount } from 'svelte';
 import { initSimulationBridge } from '$lib/sim/bridge';
 import { loadDemoNetwork, loadDemoDemand, setNetwork } from '$lib/data/demoLoader';
+import { buildChallenge } from '$lib/sim/stationStops';
 import { readDraft, trackDraft } from '$lib/data/networkDraft';
 
 let showSettings = false;
@@ -20,6 +21,13 @@ let showAbout = false;
 let showLayers = false;
 let networkReady = false;
 let saveStatus = 'Loading network…';
+let showChallenge = false;
+$: challenge = buildChallenge($linesStore.features, $stationsStore.features);
+$: challengeTrain = $trainsStore.features.some(train => challenge.linkedLines.includes(String(train.properties.lineId)));
+$: challengeTitle = challengeTrain ? 'First service complete' : 'First service';
+$: challengeHint = challengeTrain ? 'Your new line is running.' : challenge.newStationCount < 2
+	? 'Place two new stations on the map.' : !challenge.linkedLines.length
+		? 'Build tracks by tapping both new stations, then tap Finish.' : 'Press Play to send trains onto your new line.';
 const panels = [
 	{ mode: 'construction', label: 'Build' },
 	{ mode: 'journey-planner', label: 'Journey' },
@@ -100,7 +108,23 @@ function toggleLayers() {
 				</nav>
 				<div class="tool-content">
 					<div class:mobile-hidden={showLayers || $leftPanelMode !== 'construction'}>
-						{#if networkReady}<ConstructionPanel />{/if}
+						{#if networkReady}
+							<section class="first-service" aria-label="First service challenge">
+								<button class="first-service-toggle" aria-expanded={showChallenge} aria-controls="service-checklist"
+									on:click={() => (showChallenge = !showChallenge)}>
+									<span><strong>{challengeTitle}</strong><small>{challengeHint}</small></span>
+									<span aria-hidden="true">{showChallenge ? '−' : '+'}</span>
+								</button>
+								{#if showChallenge}
+									<ol id="service-checklist" aria-live="polite">
+										<li class:done={challenge.newStationCount >= 2}>Place two new stations <span>{Math.min(2, challenge.newStationCount)}/2</span></li>
+										<li class:done={challenge.linkedLines.length > 0}>Connect both with one new route <span>{challenge.linkedLines.length ? 'Done' : 'Not yet'}</span></li>
+										<li class:done={challengeTrain}>Run a train on that route <span>{challengeTrain ? 'Done' : 'Not yet'}</span></li>
+									</ol>
+								{/if}
+							</section>
+							<ConstructionPanel />
+						{/if}
 						<p class="save-status" role="status">{saveStatus}</p>
 						{#if networkReady}<p class="save-detail">Routes, stations, budget and time are saved. Train positions and ridership start fresh.</p>{/if}
 					</div>
@@ -157,6 +181,14 @@ function toggleLayers() {
 	.mobile-layers { display: none; }
 	.layer-rail { width: min(288px, 100%); pointer-events: auto; }
 	.tool-content { min-width: 0; max-height: calc(100dvh - 214px); overflow: auto; scrollbar-width: thin; }
+	.first-service { margin: 0 0 7px; border: 1px solid #3c5961; background: #192b32; border-radius: 12px; overflow: hidden; }
+	.first-service-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 8px 10px; min-height: 44px; }
+	.first-service-toggle strong,.first-service-toggle small { display: block; }
+	.first-service-toggle strong { font-size: .78rem; color: #c2eee2; }
+	.first-service-toggle small { margin-top: 2px; font-size: .7rem; color: #cfdae5; }
+	.first-service ol { display: grid; gap: 3px; margin: 0; padding: 0 10px 8px; list-style: none; }
+	.first-service li { display: flex; justify-content: space-between; gap: 6px; font-size: .72rem; color: #c3d0de; }
+	.first-service li.done span { color: #a6f1d2; }
 	.save-status,.save-detail { margin: 4px 0 0; padding: 4px 8px; border-radius: 6px; background: #171d25; color: #cbd8e4; font-size: .72rem; }
 	.save-detail { margin-top: 2px; color: #a6b8cb; }
 	.data-panel :global(section) { margin-top: 8px; }
