@@ -4,6 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -31,5 +32,22 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: app/build
+          name: github-pages-${{ github.run_attempt }}
+      - name: Wait for the uploaded build to be indexed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARTIFACT: github-pages-${{ github.run_attempt }}
+        run: |
+          for i in {1..12}; do
+            if gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+              jq -e --arg name "$EXPECTED_ARTIFACT" 'any(.artifacts[]; .name == $name and .expired == false)' >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Uploaded Pages artifact is not visible to the Actions API." >&2
+          exit 1
       - id: publish
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
