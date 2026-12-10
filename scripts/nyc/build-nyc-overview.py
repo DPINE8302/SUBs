@@ -10,7 +10,7 @@ import urllib.request
 from shapely import make_valid, normalize, set_precision, union_all
 from shapely.geometry import box, shape
 
-B=(-74.026,40.692,-73.932,40.763)
+B=(-74.065,40.645,-73.905,40.800)
 bbox=box(*B)
 # Map data output uses absolute e5 quantization relative to this local point.
 ox,oy=round(B[0]*1e5),round(B[1]*1e5)
@@ -37,7 +37,7 @@ def coords(c):
         p=[round(x*1e5)-ox,round(y*1e5)-oy]
         if not out or out[-1]!=p:out.append(p)
     return out
-roads,rurl,rsha=obtain('inkn-q76z','the_geom,objectid,full_street_name,rw_type,nonped,trafdir',20000,sys.argv[1])
+roads,rurl,rsha=obtain('inkn-q76z','the_geom,objectid,full_street_name,rw_type,nonped,trafdir',50000,sys.argv[1])
 water,wurl,wsha=obtain('pjs3-c3z5','name,source_id,the_geom',1000,sys.argv[2])
 out={'road':[],'minor':[],'water':[],'park':[]}
 for f in roads:

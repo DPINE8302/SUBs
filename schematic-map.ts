@@ -1,3 +1,7 @@
+import {CityCamera} from './city-camera';
+import {reprojectBackdrop} from './city-motion';
+import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
+import {paintCorridor,paintPlatform,trackPath} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 // Lightweight fallback. The same game features, hit targets and coordinates
@@ -8,6 +12,9 @@ type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; prop
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
 type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>&{meta?:{originE5?:[number,number]}};
+type ParkSurvey={meta:{originE5:[number,number]};polygons:number[][][][]};
+const NYC_PARK_SURVEY=new URL('./assets/cities/NYC/nyc-parkland.json.gz',import.meta.url);
+let parkLoad:Promise<ParkSurvey|null>|undefined;
 type CorridorContext=Record<'arterials'|'canals',number[][][]>;
 const ARL_CONTEXT_URL=new URL('./assets/bangkok-arl-context.json.gz',import.meta.url);
 let corridorLoad:Promise<CorridorContext|null>|undefined;
@@ -52,14 +59,35 @@ export class SchematicMap {
     private credit:HTMLAnchorElement;
     private atlas:Atlas|null=null;
     private corridor:CorridorContext|null=null;
+    private parks:ParkSurvey|null=null;
     private atlasLayer=document.createElement('canvas');
     private atlasKey='';
     private buildingLayer=document.createElement('canvas');
     private buildingKey='';
     private buildingData:Data|undefined;
+    private camera=new CityCamera();
+    private pitch=0;
+    private bearing=0;
+    private cityVolumes=new CityVolumes();
+    private volumeLayer=document.createElement('canvas');
+    private volumeKey='';
+    private cityVolumeVisibility=true;
+    private headingIndex=new Map<string,number>();
+    private readonly scaleMin=1700;
+    private readonly scaleMax=370000;
     private removed=false;
     private labels=new Map<string,HTMLSpanElement>();
     private frame=0;
+    private moveTimer=0;
+    private lastView='';
+    private motionTimer=0;
+    private motionUntil=0;
+    private atlasCamera=new CityCamera();
+    private volumeCamera=new CityCamera();
+    private moving(){
+        this.motionUntil=performance.now()+115;window.clearTimeout(this.motionTimer);
+        this.motionTimer=window.setTimeout(()=>{this.motionUntil=0;this.draw();},121);
+    }
     private observer:ResizeObserver;
     private layers:Layer[]=[];
     private sources=new Map<string,{data:Data;setData:(d:Data)=>void}>();
@@ -70,13 +98,15 @@ export class SchematicMap {
     private scale:number=CITY.scale;
     private gesture=new Map<number,XY>();
     private moved=false;
+    private orbit=false;
     private cancel=false;
-    private paletteChanged=()=>{this.atlasKey='';this.buildingKey='';this.draw();};
+    private paletteChanged=()=>{this.atlasKey='';this.buildingKey='';this.volumeKey='';this.draw();};
     constructor(private host: HTMLElement) {
         window.addEventListener('metro-atlas:palette',this.paletteChanged);
         this.canvas=document.createElement('canvas');
         this.canvas.className='schematic-canvas';
-        this.canvas.setAttribute('aria-label',CITY.name+' city map. Drag to pan; pinch or use zoom buttons.');
+        this.canvas.tabIndex=0;
+        this.canvas.setAttribute('aria-label',CITY.name+' map. Drag to pan, pinch to zoom, twist two fingers to rotate. Shift-drag to orbit. Arrow keys pan; plus and minus zoom.');
         const ctx=this.canvas.getContext('2d');
         if(!ctx) throw new Error('Canvas unavailable');
         this.ctx=ctx;
@@ -100,6 +130,11 @@ export class SchematicMap {
             host.dataset.atlasReady='true';this.draw();
         });
 
+        if(ACTIVE_CITY==='new-york'){
+            parkLoad??=loadGzipJson<ParkSurvey>(NYC_PARK_SURVEY);
+            void parkLoad.then(data=>{if(this.removed||!data)return;this.parks=data;this.atlasKey='';this.host.dataset.parkPolygons=String(data.polygons.length);this.draw();});
+            this.credit.title='NYC Open Data: OTI street centerlines, hydrography and building footprints; NYC Parks property cartography';
+        }
         if(new URLSearchParams(location.search).get('challenge')==='arl2018'){
             corridorLoad??=loadGzipJson<CorridorContext>(ARL_CONTEXT_URL);
             void corridorLoad.then(context=>{
@@ -120,24 +155,33 @@ export class SchematicMap {
         }
         host.append(this.zoom);
         this.observer=new ResizeObserver(()=>this.draw()); this.observer.observe(host);
-        this.canvas.addEventListener('wheel',e=>{e.preventDefault();this.changeZoom(Math.exp(-e.deltaY*.0015),this.relative(e));},{passive:false});
+        this.canvas.addEventListener('wheel',e=>{e.preventDefault();this.moving();this.changeZoom(Math.exp(-e.deltaY*.0015),this.relative(e));},{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
-            if(e.button!==0) return;
-            if (!this.gesture.size){this.moved=false;this.cancel=false;}
+            if(e.button!==0&&e.button!==2) return;
+            if (!this.gesture.size){this.moved=false;this.cancel=false;this.orbit=e.button===2||e.shiftKey;}
             if (this.gesture.size) this.cancel=true;
             this.gesture.set(e.pointerId,this.relative(e)); this.canvas.setPointerCapture(e.pointerId);
         });
         this.canvas.addEventListener('pointermove',e=>{
             const to=this.relative(e), from=this.gesture.get(e.pointerId);
             if(!from) {this.emit('mousemove',to);return;}
+            if(this.orbit&&this.gesture.size===1){
+                this.cancel=true;this.moved=true;this.moving();
+                this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
+                this.gesture.set(e.pointerId,to);return;
+            }
             const other=[...this.gesture].find(([n])=>n!==e.pointerId)?.[1];
             if(other){
-                this.changeZoom(Math.hypot(to.x-other.x,to.y-other.y)/Math.max(1,Math.hypot(from.x-other.x,from.y-other.y)),other);
-                this.gesture.set(e.pointerId,to); return;
+                this.moving();const prior=Math.atan2(from.y-other.y,from.x-other.x),next=Math.atan2(to.y-other.y,to.x-other.x);
+                const anchor=this.unproject(other);
+                this.scale=clamp(this.scale*Math.hypot(to.x-other.x,to.y-other.y)/Math.max(1,Math.hypot(from.x-other.x,from.y-other.y)),this.scaleMin,this.scaleMax);
+                this.bearing=((this.bearing-(next-prior)*180/Math.PI+540)%360)-180;this.syncCamera();
+                const after=this.unproject(other);this.center=[this.center[0]+anchor[0]-after[0],this.center[1]+anchor[1]-after[1]];
+                this.syncCamera();this.draw();this.gesture.set(e.pointerId,to); return;
             }
             if(this.moved||Math.hypot(to.x-from.x,to.y-from.y)>5){
-                const next=this.unproject({x:this.canvas.clientWidth/2-(to.x-from.x),y:this.canvas.clientHeight/2-(to.y-from.y)});
-                this.center=next; this.moved=true; this.gesture.set(e.pointerId,to); this.draw();
+                this.moving();this.syncCamera();const a=this.unproject(from),b=this.unproject(to);
+                this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera(); this.moved=true; this.gesture.set(e.pointerId,to); this.draw();
             }
         });
         const end=(e:PointerEvent)=>{
@@ -145,9 +189,19 @@ export class SchematicMap {
             this.gesture.delete(e.pointerId);
             if(e.type==='pointerup'&&!this.cancel&&!this.moved) this.emit('click',this.relative(e));
         };
+        this.canvas.addEventListener('contextmenu',e=>e.preventDefault());
+        this.canvas.addEventListener('keydown',e=>{
+            if(e.altKey||e.metaKey||e.ctrlKey)return;
+            if(e.key==='+'||e.key==='='){e.preventDefault();this.zoomIn();return;}
+            if(e.key==='-'){e.preventDefault();this.zoomOut();return;}
+            if(e.key==='Home'){e.preventDefault();this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});return;}
+            const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
+            if(delta){e.preventDefault();if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
+                const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});this.setSceneView({center:g});}
+        });
         this.canvas.addEventListener('pointerup',end);
         this.canvas.addEventListener('pointercancel',end);
-        this.draw();
+        this.syncCamera();this.draw();
     }
     getCanvas(){return this.canvas;}
     getStyle(){return {glyphs:'schematic'};}
@@ -156,24 +210,83 @@ export class SchematicMap {
         if(!set){set=new Set();this.listeners.set(event,set);}
         set.add(callback);
     }
+    off(event:string,callback:(event:any)=>void){this.listeners.get(event)?.delete(callback);}
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
     private emit(event:string,point:XY){
         const c=this.unproject(point);
         for(const cb of this.listeners.get(event)??[])cb({point,lngLat:{lng:c[0],lat:c[1]}});
     }
-    project(c:number[]):XY{return {x:this.canvas.clientWidth/2+(c[0]-this.center[0])*this.scale*CITY.longitudeScale,y:this.canvas.clientHeight/2-(c[1]-this.center[1])*this.scale};}
-    private unproject(p:XY):Geo{return [this.center[0]+(p.x-this.canvas.clientWidth/2)/(this.scale*CITY.longitudeScale),this.center[1]-(p.y-this.canvas.clientHeight/2)/this.scale];}
+    private syncCamera(){
+        this.camera.update(this.center,this.scale,CITY.longitudeScale,this.pitch,this.bearing,this.canvas.clientWidth,this.canvas.clientHeight);
+    }
+    project(c:readonly number[]):XY{return this.camera.project(c);}
+    unproject(p:XY):Geo{return this.camera.inverse(p);}
+    getBounds(){this.syncCamera();const [w,s,e,n]=this.camera.bounds();return {getWest:()=>w,getSouth:()=>s,getEast:()=>e,getNorth:()=>n,toArray:()=>[[w,s],[e,n]]};}
+    getPitch(){return this.pitch;}
+    getBearing(){return this.bearing;}
+    getCenter(){return {lng:this.center[0],lat:this.center[1]};}
+    zoomIn(){this.changeZoom(1.35);}
+    zoomOut(){this.changeZoom(1/1.35);}
+    setPitch(degrees:number){return this.setSceneView({pitch:degrees});}
+    setBearing(degrees:number){return this.setSceneView({bearing:degrees});}
+    resize(){this.syncCamera();this.draw();return this;}
+    setSceneView(v:{center?:readonly number[];zoomScale?:number;pitch?:number;bearing?:number}){
+        if(v.center?.length===2&&v.center.every(Number.isFinite))this.center=[v.center[0],v.center[1]];
+        if(Number.isFinite(v.zoomScale))this.scale=clamp(v.zoomScale!,this.scaleMin,this.scaleMax);
+        if(Number.isFinite(v.pitch))this.pitch=clamp(v.pitch!,0,59);
+        if(Number.isFinite(v.bearing))this.bearing=((v.bearing!+180)%360+360)%360-180;
+        this.syncCamera();this.draw();return this;
+    }
+    setCityBuildings(data:CityBuildingFeatures){
+        this.cityVolumes.load(data);this.volumeKey='';this.host.dataset.mappedFootprints=String(this.cityVolumes.count);this.draw();
+    }
+    setCityBuildingsVisible(visible:boolean){this.cityVolumeVisibility=visible;if(!visible){this.host.dataset.visibleFootprints='0';this.host.dataset.extrudedBuildings='0';}this.volumeKey='';this.draw();}
+    private rebuildHeadings(){
+        this.headingIndex.clear();const data=this.getSource('lines')?.data;
+        for(const feature of !data?[]:'features' in data?data.features:[data]){
+            if(feature.geometry.type!=='LineString')continue;const path=feature.geometry.coordinates as number[][];
+            for(let i=0;i<path.length;i++){
+                const a=path[Math.max(0,i-1)],b=path[Math.min(path.length-1,i+1)];
+                this.headingIndex.set(path[i].map(n=>n.toFixed(5)).join(','), Math.atan2((b[0]-a[0])*CITY.longitudeScale,b[1]-a[1]));
+            }
+        }
+    }
+    private drawCityVolumes(target:CanvasRenderingContext2D,w:number,h:number,dpr:number,night:boolean){
+        if(!this.cityVolumeVisibility||!this.cityVolumes.count)return;
+        const depth=this.getLayer('lines-depth')?.layout?.visibility==='visible';
+        const key=[w,h,dpr,this.scale,...this.center,this.pitch,this.bearing,+night,+depth].join(':');
+        if(key!==this.volumeKey&&this.volumeKey&&performance.now()<this.motionUntil&&reprojectBackdrop(target,this.volumeLayer,this.volumeCamera,this.camera,w,h))return;
+        if(key!==this.volumeKey){
+            Object.assign(this.volumeCamera,this.camera);
+            this.volumeKey=key;this.volumeLayer.width=Math.round(w*dpr);this.volumeLayer.height=Math.round(h*dpr);
+            const ctx=this.volumeLayer.getContext('2d');if(!ctx)return;ctx.setTransform(dpr,0,0,dpr,0,0);
+            const stats=this.cityVolumes.paint(ctx,this.camera,night,depth);
+            this.host.dataset.visibleFootprints=String(stats.visible);this.host.dataset.extrudedBuildings=String(stats.extruded);
+        }
+        target.drawImage(this.volumeLayer,0,0,w,h);
+    }
     private changeZoom(factor:number,p={x:this.canvas.clientWidth/2,y:this.canvas.clientHeight/2}){
-        const a=this.unproject(p);this.scale=clamp(this.scale*factor,1700,95000);
-        const b=this.unproject(p);this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.draw();
+        this.syncCamera();const a=this.unproject(p);this.scale=clamp(this.scale*factor,this.scaleMin,this.scaleMax);this.syncCamera();
+        const b=this.unproject(p);this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera();this.draw();
     }
     fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
         const {top=0,right=0,left=0,bottom=0}=options.padding??{};
         const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
-        this.scale=clamp(Math.min((w-left-right)/(Math.max(.001,bounds.getEast()-bounds.getWest())*CITY.longitudeScale),
-            (h-top-bottom)/Math.max(.001,bounds.getNorth()-bounds.getSouth()),31500),1700,95000);
-        this.center=[(bounds.getWest()+bounds.getEast())/2-(left-right)/2/(this.scale*CITY.longitudeScale),
-            (bounds.getSouth()+bounds.getNorth())/2+(top-bottom)/2/this.scale];
+        const west=bounds.getWest(),east=bounds.getEast(),south=bounds.getSouth(),north=bounds.getNorth();
+        const mid:Geo=[(west+east)/2,(south+north)/2];
+        this.center=mid;
+        // Measure all four projected corners so fitBounds works after rotating or pitching.
+        let lo=this.scaleMin,hi=125000;
+        const pts=[[west,south],[west,north],[east,south],[east,north]];
+        for(let i=0;i<14;i++){
+            this.scale=(lo+hi)/2;this.syncCamera();const a=pts.map(q=>this.project(q));
+            if(Math.max(...a.map(p=>p.x))-Math.min(...a.map(p=>p.x))<=Math.max(64,w-left-right)&&
+                Math.max(...a.map(p=>p.y))-Math.min(...a.map(p=>p.y))<=Math.max(64,h-top-bottom))lo=this.scale;else hi=this.scale;
+        }
+        this.scale=lo;this.syncCamera();
+        // Shift the midpoint to the usable viewport, not the whole window.
+        const pt=this.unproject({x:w*.5+(left-right)*.5,y:h*.5+(top-bottom)*.5});
+        this.center=[2*mid[0]-pt[0],2*mid[1]-pt[1]];this.syncCamera();
         this.draw();
     }
     addMarker(el:HTMLElement,coords:Geo){
@@ -181,14 +294,14 @@ export class SchematicMap {
         return {remove:()=>{this.markers.delete(el);el.remove();}};
     }
     addSource(id:string,source:{data:Data}){
-        const s={data:source.data,setData:(d:Data)=>{s.data=d;this.draw();}};
-        this.sources.set(id,s);this.draw();
+        const s={data:source.data,setData:(d:Data)=>{s.data=d;if(id==='lines')this.rebuildHeadings();this.draw();}};
+        this.sources.set(id,s);if(id==='lines')this.rebuildHeadings();this.draw();
     }
     getSource(id:string){return this.sources.get(id);}
     addLayer(l:Layer){this.layers.push(l);this.draw();}
     getLayer(id:string){return this.layers.find(l=>l.id===id);}
     setLayoutProperty(id:string,_key:string,value:string){
-        const l=this.getLayer(id); if(l){l.layout={...l.layout,visibility:value};this.draw();}
+        const l=this.getLayer(id); if(l){l.layout={...l.layout,visibility:value};if(id==='mapped-buildings'&&this.cityVolumeVisibility!==(value!=='none'))this.setCityBuildingsVisible(value!=='none');this.draw();}
     }
     setFeatureState(target:{source:string;id:number|string},data:Record<string,any>){
         const key=target.source+':'+target.id;this.states.set(key,{...this.states.get(key),...data});this.draw();
@@ -203,8 +316,19 @@ export class SchematicMap {
             const l=this.getLayer(id);if(!l||l.layout?.visibility==='none')continue;
             for(const f of this.features(l)){
                 const coords=f.geometry.coordinates;
-                const distance=f.geometry.type==='Point'?(()=>{const p=this.project(coords);return Math.hypot(point.x-p.x,point.y-p.y);})():
-                    Math.min(...coords.slice(1).map((c:Geo,i:number)=>segment(point,this.project(coords[i]),this.project(c))));
+                let distance=Infinity;
+                if(f.geometry.type==='Point'){
+                    const p=this.project(coords);distance=Math.hypot(point.x-p.x,point.y-p.y);
+                    const angle=this.headingIndex.get(coords.map((n:number)=>n.toFixed(5)).join(','));
+                    if(id==='stations-points'&&this.scale>=18000&&angle!==undefined){
+                        const len=Math.min(280,Math.max(30,Number(f.properties?.platformLengthM)||102))/2/111320;
+                        const dx=Math.sin(angle)*len/CITY.longitudeScale,dy=Math.cos(angle)*len;
+                        distance=Math.min(distance,segment(point,this.project([coords[0]-dx,coords[1]-dy]),this.project([coords[0]+dx,coords[1]+dy])));
+                    }
+                }else if(f.geometry.type==='LineString'){
+                    const path=trackPath(this.camera,coords,f.properties?.sharedWith?Math.max(4.95,Math.min(27,this.scale/111320*12)):0);
+                    for(let j=1;j<path.length;j++)distance=Math.min(distance,segment(point,path[j-1],path[j]));
+                }
                 if(distance<=(id==='demand-bubbles'?18:14))hits.push({...f,source:l.source,distance});
             }
         }
@@ -213,8 +337,10 @@ export class SchematicMap {
     private draw(){if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});}
     private paintAtlas(target:CanvasRenderingContext2D,w:number,h:number,dpr:number){
         if(!this.atlas)return;
-        const key=[w,h,dpr,this.scale,...this.center].join(':');
+        const key=[w,h,dpr,this.scale,...this.center,this.pitch,this.bearing].join(':');
+        if(key!==this.atlasKey&&this.atlasKey&&performance.now()<this.motionUntil&&reprojectBackdrop(target,this.atlasLayer,this.atlasCamera,this.camera,w,h))return;
         if(key!==this.atlasKey){
+            Object.assign(this.atlasCamera,this.camera);
             this.atlasKey=key;
             this.atlasLayer.width=Math.round(w*dpr);this.atlasLayer.height=Math.round(h*dpr);
             const ctx=this.atlasLayer.getContext('2d');
@@ -234,23 +360,33 @@ export class SchematicMap {
                 else{ctx.fillStyle=paint;ctx.fill();}
             };
             const night=darkAtlas();
-            apply(this.atlas.park,night?atlasInk.park:'#dbe5c5');
-            if(ACTIVE_CITY==='new-york')apply(this.atlas.water,night?atlasInk.water:'#a0c6d1');
+            apply(this.atlas.park,night?'#203936':'#c8dfc9');
+            if(this.parks){
+                const [ox,oy]=this.parks.meta.originE5;
+                ctx.fillStyle=night?'#254442':'#bcddca';
+                for(const polygon of this.parks.polygons){
+                    ctx.beginPath();for(const ring of polygon){
+                        ring.forEach(([dx,dy],i)=>{const p=this.project([(ox+dx)/1e5,(oy+dy)/1e5]);
+                            if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);});ctx.closePath();
+                    }ctx.fill('evenodd');
+                }
+            }
+            if(ACTIVE_CITY==='new-york')apply(this.atlas.water,night?'#132d49':'#a8cfe7');
             if(this.corridor){
                 apply(this.corridor.canals,night?atlasInk.canal:'#b0cfd4',1.05);
-                apply(this.corridor.arterials,night?atlasInk.majorCasing:'#dfd1b8',1.85);
-                apply(this.corridor.arterials,night?atlasInk.major:'#fff9ea',.91);
+                apply(this.corridor.arterials,night?'#363b40':'#dfddda',1.85);
+                apply(this.corridor.arterials,night?'#4b4d52':'#fffefa',.91);
             }
-            if(this.scale>3300)apply(this.atlas.minor,night?atlasInk.minor:'#e4d9c3',.76);
-            apply(this.atlas.road,night?atlasInk.majorCasing:'#dfd1b8',1.85);apply(this.atlas.road,night?atlasInk.major:'#fff9ea',.91);
-            if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,night?atlasInk.water:'#a0c6d1');
+            if(this.scale>3300)apply(this.atlas.minor,night?'#343740':'#fcfbf9',.76);
+            apply(this.atlas.road,night?'#363b40':'#dfddda',1.85);apply(this.atlas.road,night?'#4b4d52':'#fffefa',.91);
+            if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,night?'#132d49':'#a8cfe7');
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
     }
     private paintBuildings(target:CanvasRenderingContext2D,w:number,h:number,dpr:number,layer:Layer){
         const data=this.sources.get(layer.source)?.data;
         if(!data)return;
-        const key=[w,h,dpr,this.scale,...this.center].join(':');
+        const key=[w,h,dpr,this.scale,...this.center,this.pitch,this.bearing].join(':');
         if(key!==this.buildingKey||data!==this.buildingData){
             this.buildingKey=key;this.buildingData=data;
             this.buildingLayer.width=Math.round(w*dpr);this.buildingLayer.height=Math.round(h*dpr);
@@ -272,16 +408,21 @@ export class SchematicMap {
     }
     private paint(){
         const ctx=this.ctx,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(2,window.devicePixelRatio||1);
-        if(w<=0||h<=0)return;
+        if(w<=0||h<=0)return;this.syncCamera();
+        const view=[w,h,this.scale,this.pitch,this.bearing,...this.center].join(':');
+        if(view!==this.lastView){
+            this.lastView=view;window.clearTimeout(this.moveTimer);
+            this.moveTimer=window.setTimeout(()=>{if(!this.removed)for(const fn of this.listeners.get('moveend')??[])fn({target:this});},95);
+        }
         if(this.canvas.width!==Math.round(w*dpr)||this.canvas.height!==Math.round(h*dpr)){this.canvas.width=Math.round(w*dpr);this.canvas.height=Math.round(h*dpr);}
         ctx.setTransform(dpr,0,0,dpr,0,0);ctx.globalAlpha=1;
         const night=darkAtlas();
-        ctx.fillStyle=night?atlasInk.land:'#f6f0e3';ctx.fillRect(0,0,w,h);
-        const grid=Math.max(34,this.scale*.01);
+        ctx.fillStyle=night?'#24262c':ACTIVE_CITY==='new-york'?'#f1f0ed':'#f6f0e3';ctx.fillRect(0,0,w,h);
+        if(!this.atlas){const grid=Math.max(34,this.scale*.01);
         const origin=this.project(HOME);ctx.beginPath();ctx.strokeStyle=night?atlasInk.grid:'#ebe3d5';ctx.lineWidth=1;
         for(let x=((origin.x%grid)+grid)%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for(let y=((origin.y%grid)+grid)%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
-        ctx.stroke();ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
+        ctx.stroke();}ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
         const line=(coords:Geo[],stroke:string,width:number,dashes:number[]=[],offset=0)=>{
             ctx.beginPath();coords.forEach((c,i)=>{const p=this.project(c);i?ctx.lineTo(p.x,p.y+offset):ctx.moveTo(p.x,p.y+offset);});
             ctx.setLineDash(dashes);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([]);
@@ -295,6 +436,7 @@ export class SchematicMap {
           [[100.469,13.827],[100.47,13.784],[100.476,13.749],[100.479,13.715],[100.47,13.686]],
         ];
         if(this.atlas)this.paintAtlas(ctx,w,h,dpr);else if(ACTIVE_CITY==='bangkok')for(const spine of spines){line(spine,'#ded1bd',2.1);line(spine,'#fff9ee',.85);}
+        this.drawCityVolumes(ctx,w,h,dpr,night);
         const present=new Set<string>();
         const showLabel=(key:string,name:string,geo:number[],kind:string,offset=0)=>{
             const p=this.project(geo);
@@ -309,11 +451,47 @@ export class SchematicMap {
         for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)showLabel('district:'+name,name,c,'district-label');
         if(ACTIVE_CITY==='new-york')showLabel('river','East River',[-73.9702,40.7293],'river-label');
         else showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
+        const journeyData=this.getSource('journey-points')?.data;
+        const journeySelected=!!(journeyData&&('features' in journeyData?journeyData.features.length:1))||this.host.ownerDocument.querySelector('#ui-container[data-inspector="demand-details"][data-panel="open"]');
+        const annotationRects:number[][]=[];
+        const chip=(x:number,y:number,label:string,background:string,ink:string)=>{
+            ctx.save();ctx.font='600 10px system-ui,sans-serif';
+            const ww=ctx.measureText(label).width+10,h=17,b=[x-ww/2,y-h*.5,x+ww/2,y+h*.5];
+            if(b[0]<1||b[2]>w-1||b[1]<1||b[3]>this.canvas.clientHeight-1||annotationRects.some(r=>b[0]<=r[2]+3&&b[2]>=r[0]-3&&b[1]<=r[3]+2&&b[3]>=r[1]-2)){ctx.restore();return;}
+            annotationRects.push(b);ctx.beginPath();ctx.roundRect(b[0],b[1],ww,h,3.5);ctx.fillStyle=background;ctx.fill();ctx.fillStyle=ink;
+            ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,x,y+.3);ctx.restore();
+        };
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
-            if(l.id==='mapped-buildings'){this.paintBuildings(ctx,w,h,dpr,l);continue;}
+            if(l.id==='mapped-buildings'){if(!this.cityVolumes.count)this.paintBuildings(ctx,w,h,dpr,l);continue;}
             for(const f of this.features(l)){
                 const prop=f.properties??{}, state=this.state(l,f);
+                if(l.id==='blueprint-conflict-fill'){
+                    if(f.geometry.type!=='Polygon')continue;
+                    ctx.beginPath();let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+                    for(const ring of f.geometry.coordinates as number[][][]){
+                        ring.forEach((q,i)=>{const p=this.project(q);if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);
+                            minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y);});ctx.closePath();
+                    }
+                    const blocked=prop.blocked===true,centerX=(minX+maxX)/2,centerY=(minY+maxY)/2;
+                    ctx.fillStyle=blocked?'rgba(255,90,79,.56)':'rgba(255,193,54,.65)';ctx.fill('evenodd');
+                    ctx.strokeStyle=blocked?'#fa4439':night?'#ffa659':'#c6593a';ctx.lineWidth=1.6;ctx.stroke();
+                    if(Math.max(maxX-minX,maxY-minY)>27){
+                        const fee=typeof prop.cost==='number'?prop.cost:NaN;
+                        const text=blocked?'Blocked':Number.isFinite(fee)&&fee>0?
+                            '$'+(fee>=1e6?+(fee/1e6).toFixed(2)+'M':fee>=1e3?+(fee/1e3).toFixed(1)+'k':Math.round(fee)):'';
+                        if(text)chip(centerX,centerY,text,night?'#341e18ee':'#fff3ddee',night?'#ffca83':'#842b16');
+                    }
+                    continue;
+                }
+                if(l.id==='blueprint-speed-dots'||l.id==='blueprint-speed-label'){
+                    if(l.id.endsWith('label')||f.geometry.type!=='Point')continue;
+                    const p=this.project(f.geometry.coordinates),speed=Number(prop.speed);
+                    if(!Number.isFinite(speed))continue;
+                    const color=speed>=80?'#2ab859':speed>=50?'#a4c848':speed>=30?'#eab736':'#dc5847';
+                    ctx.beginPath();ctx.arc(p.x,p.y,4.1,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;ctx.strokeStyle=night?'#17191c':'#fff';ctx.stroke();
+                    chip(p.x,p.y-13,String(prop.label??(speed+' km/h')),night?'#13221beb':'#fffef1ee',night?'#e6f3db':'#1d382a');continue;
+                }
                 if(l.id==='starter-preview-rail'){
                     if(f.geometry.type==='LineString')line(f.geometry.coordinates,night?'#a2d9b1':'#34725e',2.8,[6,6]);continue;
                 }
@@ -324,36 +502,74 @@ export class SchematicMap {
                 if(f.geometry.type==='LineString'){
                     const sourceColor=/^#[a-f0-9]{6}$/i.test(prop.color)?prop.color:'#60b7ec';
                     const color=night?lightRoute(sourceColor):sourceColor;
-                    if(l.id==='lines-glow'){ctx.globalAlpha=.21;line(f.geometry.coordinates,color,state.selected?13:9);ctx.globalAlpha=1;}
-                    else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
-                    else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
+                    if(l.id==='lines-glow'){if(state.selected){ctx.globalAlpha=.16;line(f.geometry.coordinates,color,12);ctx.globalAlpha=1;}}
+                    else if(l.id==='lines-main')paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                    else if(l.id==='lines-speed')line(f.geometry.coordinates,sourceColor,3);
+                    else if(l.id==='lines-depth'){
+                        const d=prop.elevation===null||prop.elevation===undefined?NaN:Number(prop.elevation);const color=!Number.isFinite(d)?'#9295a0':d>0?'#f49c60':d>=-5?'#83ba6f':d>=-15?'#72b9c7':d>=-30?'#799bdd':'#a185ce';
+                        paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                    }
                     else if(l.id==='nyc-interchange')line(f.geometry.coordinates,night?'#f5e4aa':'#594a37',3,[3,3]);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
                     else if(l.id==='journey-full-walk'){line(f.geometry.coordinates,night?'#182620':'#fff7e4',7);line(f.geometry.coordinates,night?'#b3e3a8':'#3f744a',4,[3,4]);}
-                    else if(l.id==='journey-road'){line(f.geometry.coordinates,night?'#322b23':'#fff7e4',7);line(f.geometry.coordinates,night?'#edb677':'#935522',4,[7,5]);}
+                    else if(l.id==='journey-road'){
+                        line(f.geometry.coordinates,night?'#33292b':'#fff3ed',6);
+                        line(f.geometry.coordinates,prop.cohort?(night?'#e96655':'#b94036'):(night?'#edb677':'#935522'),prop.cohort?3:4,prop.cohort?[]:[7,5]);
+                    }
                     else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
                     else if(l.id==='drawing-layer-main')line(f.geometry.coordinates,night?'#70e7c9':'#00766b',4);
                     else if(l.id==='drawing-guide-layer')line(f.geometry.coordinates,'#5396a0',2,[3,5]);
                     else line(f.geometry.coordinates,'#6ad0ff',3,[4,4]);
                     continue;
                 }
+                if(f.geometry.type!=='Point')continue;
                 const p=this.project(f.geometry.coordinates);
                 if(p.x<-40||p.y<-40||p.x>w+40||p.y>h+40)continue;
-                if(l.id==='station-ridership-labels'){ctx.fillStyle='#e8f7ff';ctx.font='600 11px system-ui,sans-serif';ctx.fillText(String(prop.ridership??''),p.x,p.y+20);continue;}
+                if(l.id==='station-ridership-labels'){
+                    const riders=Number(prop.riders??0);if(!Number.isFinite(riders)||riders<=0)continue;
+                    const size=clamp(10+Math.log1p(riders)*1.6,11,31);ctx.beginPath();ctx.arc(p.x,p.y,size,0,Math.PI*2);
+                    ctx.fillStyle='rgba(173,56,52,.82)';ctx.fill();ctx.lineWidth=1.25;ctx.strokeStyle=night?'#100f11':'#49292a';ctx.stroke();
+                    ctx.save();ctx.fillStyle='#fff';ctx.font='600 11px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(prop.ridership??riders),p.x,p.y);ctx.restore();continue;
+                }
+                if(l.id==='stations-points'){
+                    let angle=this.headingIndex.get(f.geometry.coordinates.map((n:number)=>n.toFixed(5)).join(','));
+                    if(angle===undefined&&Number.isFinite(prop.bearing))angle=Number(prop.bearing)*Math.PI/180;
+                    if(angle!==undefined&&paintPlatform(ctx,this.camera,f.geometry.coordinates,angle,night,!!state.selected,prop.platformLengthM))continue;
+                }
                 let radius=4.6,fill='#fffdf5',outline='#1a3441';
                 if(l.id==='station-queues'){if(!state.queueSize)continue;radius=clamp(7+state.queueSize*.12,8,21);fill='#dfab5470';outline='';}
                 if(l.id==='stations-halo'){if(!state.hover)continue;radius=10;fill='#7dd6bd99';}
                 if(l.id==='station-selected'){if(!state.selected)continue;radius=11;fill='#7dd6bd99';outline='#277861';}
                 if(l.id==='trains-layer'){
-                    ctx.save();ctx.translate(p.x,p.y);ctx.rotate((Number(prop.bearing)||0)*Math.PI/180);
+                    ctx.save();ctx.translate(p.x,p.y);const angle=(Number(prop.bearing)||0)*Math.PI/180;const g=f.geometry.coordinates;
+                    const fwd=this.camera.project([g[0]+.00001*Math.cos(angle),g[1]-.00001*Math.sin(angle)]);ctx.rotate(Math.atan2(fwd.y-p.y,fwd.x-p.x));
                     ctx.fillStyle='#fffdf6';ctx.strokeStyle='#203d48';ctx.lineWidth=1.35;
                     ctx.beginPath();ctx.roundRect(-8,-3.8,16,7.6,2.4);ctx.fill();ctx.stroke();
                     ctx.fillStyle=prop.loadFactor>.75?'#ba4b34':'#315c6a';
                     for(let i=-4.5;i<=4.5;i+=4.5)ctx.fillRect(i-1.2,-1.55,2.5,3.1);
                     ctx.restore();continue;
                 }
-                if(l.id==='demand-bubbles'){radius=clamp(prop.demand*.12,4,22);fill='#da9e6d55';outline='';}
-                if(l.id==='journey-points'){radius=7;fill=prop.type==='origin'?'#46d89c':'#ee677b';}
+                if(l.id==='demand-bubbles'){
+                    const demand=Number(prop.demand);if(!Number.isFinite(demand)||demand<=0)continue;
+                    // NYC data are primary jobs per tract (roughly 30–5,000), not ±100 diagram weights.
+                    const size=ACTIVE_CITY==='new-york'?clamp(1.5+.17*Math.sqrt(demand),2.4,15):clamp(1.5+.46*Math.sqrt(demand),2.4,12);
+                    radius=journeySelected?Math.max(1.8,size*.52):size;fill=journeySelected?(night?'#c6a77938':'#90744936'):(night?'#daa87978':'#ad6c415e');
+                    outline='';
+                }
+                if(l.id==='journey-points'){
+                    if(prop.cohort){
+                        ctx.save();ctx.translate(p.x,p.y);ctx.beginPath();ctx.arc(0,0,9,0,Math.PI*2);
+                        ctx.fillStyle=night?'#384049':'#303b42';ctx.fill();ctx.strokeStyle='#eceeea';ctx.lineWidth=1.1;ctx.stroke();
+                        ctx.strokeStyle='#fff';ctx.lineWidth=1.55;ctx.lineJoin='round';ctx.beginPath();
+                        if(prop.cohort==='Home'){
+                            ctx.moveTo(-4.6,0);ctx.lineTo(0,-4.2);ctx.lineTo(4.6,0);ctx.moveTo(-3.5,-.5);ctx.lineTo(-3.5,3.8);ctx.lineTo(3.5,3.8);ctx.lineTo(3.5,-.5);
+                        }else{
+                            ctx.roundRect(-4.4,-2,8.8,5.6,1);ctx.moveTo(-1.8,-2);ctx.lineTo(-1.8,-3.7);ctx.lineTo(1.8,-3.7);ctx.lineTo(1.8,-2);
+                        }
+                        ctx.stroke();ctx.restore();continue;
+                    }
+                    radius=7;fill=prop.type==='origin'?'#46d89c':'#ee677b';
+                }
                 ctx.beginPath();ctx.arc(p.x,p.y,radius,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
                 if(outline){ctx.lineWidth=2;ctx.strokeStyle=outline;ctx.stroke();}
             }
@@ -374,7 +590,7 @@ export class SchematicMap {
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
     }
     remove(){
-        this.removed=true;window.removeEventListener('metro-atlas:palette',this.paletteChanged);this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
+        this.removed=true;window.clearTimeout(this.moveTimer);window.clearTimeout(this.motionTimer);window.removeEventListener('metro-atlas:palette',this.paletteChanged);this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
         this.canvas.remove();this.zoom.remove();this.labelLayer.remove();this.credit.remove();for(const el of this.markers.keys())el.remove();
     }
 }

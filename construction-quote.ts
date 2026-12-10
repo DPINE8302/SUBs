@@ -25,7 +25,7 @@ export function quoteTrack(lengthMeters:number, method:ConstructionMethod, eleva
     // Extending an alignment beyond coverage must not erase already observed charges.
     const mappedMitigation=(count??0)*SITE_RATES[method];
     const crossing=settleWaterBlueprint(water,method,elevation,civil,mappedMitigation);
-    return {method,coverage,civil,mappedMitigation,total:crossing.total??civil+mappedMitigation,crosses,count,crossing,
+    return {method,coverage,sourceKind:typeof survey==='object'?survey.sourceKind:undefined,civil,mappedMitigation,total:crossing.total??civil+mappedMitigation,crosses,count,crossing,
         width:impact?.corridorHalfWidthMeters??null,canFinish:coverage!=='pending'&&lengthMeters>0&&!crossing.blocked};
 }
 export function surveyCaption(q:Quote):string{
@@ -35,7 +35,8 @@ export function surveyCaption(q:Quote):string{
         const why=q.coverage==='outside'?'Outside the footprint map.':'Footprint data unavailable.';
         return why+' Base civil works only; site impacts are unknown.'+(bore?' Shafts and portals excluded.':'');
     }
-    const area=q.coverage==='partial'?'Partial OSM coverage; unobserved sites not priced.':'Sampled OSM footprints; unobserved sites not priced.';
+    const source=q.sourceKind==='nyc-oti'?'NYC municipal':q.sourceKind==='mapped'?'mapped':'OSM';
+    const area=q.coverage==='partial'?'Partial '+source+' coverage; unobserved sites not priced.':'Sampled '+source+' footprints; unobserved sites not priced.';
     if(bore)return 'Bored alignment: no surface fee along the tunnel. Shafts and portals excluded. '+area;
     const noun=q.count===1?'footprint':'footprints';
     return q.count+' mapped '+noun+' within '+q.width+' m; '+q.crosses+' crossed by the centerline. '+area;

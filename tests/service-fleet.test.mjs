@@ -1,3 +1,8 @@
+import * as stopIndex from '../rail-stop-index.ts';
+import {buildQProposal} from '../nyc-q-corridor.ts';
+import * as nycTransfers from '../nyc-interchanges.ts';
+import * as speedZones from '../rail-speed-zones.ts';
+import * as inspector from '../inspector-telemetry.ts';
 import * as nycMode from '../nyc-ground-mode.ts';
 import * as nyc from '../nyc-demand.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
@@ -38,7 +43,7 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -653,4 +658,127 @@ test('the L and 6 use expanded Census commutes with mapped access and earn real 
  assert.ok(x.transfersDelivered>0);
  assert.ok(Math.abs(x.fareReceipts-x.totalRidership*1.2)<.001);
  console.log('NYC two-line census service', {arrived:x.totalRidership,transfers:x.transfersDelivered,net:x.fareReceipts+x.servicePayments-x.operatingSpend});
+});
+
+test('watched historical line: physical board/alight counts reconcile and observed departures are past, future rows estimates',()=>{
+ const w=harness(),layout=arlCorridorLayout(4,360);
+ w.send('SET_ARL',{enabled:true});w.send('RESTORE_PROGRESS',{simTime:arl.ARL_START,budget:1e8});
+ w.send('UPDATE_NETWORK',{...layout,revision:8});w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});
+ let p=w.last('INSPECTOR_TELEMETRY');
+ assert.equal(p.station.recent.length,0);assert.equal(p.line.trains.length,4);
+ assert.ok(p.station.upcoming.length>0&&p.station.upcoming.every(d=>d.estimated&&d.at>p.at));
+ w.send('START');for(let i=0;i<180;i++)w.tick();
+ const sim=w.last('TICK');p=w.last('INSPECTOR_TELEMETRY');
+ assert.equal(p.station.id,1);assert.equal(p.line.id,1);
+ assert.equal(p.station.waiting,sim.stationQueues[1]);
+ const totals=Object.values(p.line.byStation);
+ assert.equal(totals.reduce((n,s)=>n+s.alighted,0),sim.arl.arrived);
+ assert.equal(totals.reduce((n,s)=>n+s.boarded,0),sim.arl.arrived+sim.arl.onboard);
+ assert.deepEqual(p.station.byLine['1'],p.line.byStation['1']);
+ assert.ok(p.station.recent.some(e=>e.kind==='departure'&&e.boarded>0));
+ assert.ok(p.station.recent.every(e=>e.at<=p.at&&!('estimated' in e)));
+ assert.ok(p.station.recent.length<=12);assert.ok(p.station.upcoming.every(e=>e.at>p.at));
+ assert.equal(p.line.trains.reduce((n,t)=>n+t.load,0),sim.arl.onboard);
+ w.send('WATCH_INSPECTOR',{});const at=w.last('INSPECTOR_TELEMETRY').at;w.tick();
+ assert.equal(w.last('INSPECTOR_TELEMETRY').at,at,'no repeated inspector payload after unwatch');
+});
+
+test('true transfer waits exclude the actual 180s walk; denials count ready, eligible attempts and not wrong directions',()=>{
+ const w=harness(),L=nycCorridorLayout(),six=nycSixLayout(7,2);
+ w.send('SET_CITY',{city:'new-york'});w.send('UPDATE_NETWORK',{lines:[...L.lines,...six.lines],stations:[...L.stations,...six.stations],revision:2});
+ const n=w.inspectLines(),leg=w.journey(6,7),feeder=n.trains.find(t=>t.lineId===1),onward=n.trains.find(t=>t.lineId===2);
+ const rider={id:9876,originStationId:6,destinationStationId:7,route:leg,currentLegIndex:0,spawnTime:9000,readyAt:9000};
+ w.exchange.add(rider);feeder.passengers.push(rider);w.exchange.at(10000);w.exchange.arrive(feeder,n.lines[1],3);
+ onward.currentStationIndex=4;onward.distanceAlongLine=n.lines[2].stationDistances[4].distance;onward.direction=-1;
+ onward.capacity=0;w.exchange.at(10168);w.exchange.board(onward,n.lines[2],11);
+ w.send('WATCH_INSPECTOR',{stationId:11,lineId:2});
+ let p=w.last('INSPECTOR_TELEMETRY');assert.equal(p.station.waiting,0);assert.equal(p.station.byLine['2']?.denied??0,0);
+ w.exchange.at(10192);onward.direction=1;w.exchange.board(onward,n.lines[2],11);
+ w.send('WATCH_INSPECTOR',{stationId:11,lineId:2});
+ p=w.last('INSPECTOR_TELEMETRY');assert.equal(p.station.waitingTransfers,1);assert.equal(p.station.byLine['2']?.denied??0,0);
+ onward.direction=-1;w.exchange.board(onward,n.lines[2],11);
+ w.exchange.at(10216);onward.capacity=1;assert.equal(w.exchange.board(onward,n.lines[2],11),1);
+ w.send('WATCH_INSPECTOR',{stationId:11,lineId:2});p=w.last('INSPECTOR_TELEMETRY');
+ const counts=p.station.byLine['2'];assert.deepEqual({...counts},{boarded:1,alighted:0,denied:1,transfersBoarded:1,transferWaitSeconds:36});
+ assert.deepEqual(counts,p.line.byStation['11']);assert.equal(p.station.waiting,0);
+});
+
+test('NYC commute inspector reports a genuine directional Census cohort on the same network',()=>{
+ const w=harness(),l=nycCorridorLayout();
+ const data=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url))));
+ const ground=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-ground-alternatives.json.gz',import.meta.url))));
+ const demand=nyc.buildNycDemand(data);
+ w.send('SET_CITY',{city:'new-york'});w.loadNyc(demand,nycMode.nycGroundCosts(ground));
+ w.send('UPDATE_NETWORK',{...l,revision:2});
+ const pair={homeId:'36047055500',workId:'36061008300'};
+ w.send('GET_NYC_COHORT',{...pair,reverse:false,request:6});
+ const a=w.last('NYC_COHORT_RESULT');assert.equal(a.request,6);assert.equal(a.cohort.jobs,91);
+ assert.equal(a.cohort.modeled.denominator,91);assert.equal(a.cohort.sampled.denominator,0);
+ assert.ok(a.cohort.driveMeters>0);
+ w.send('GET_NYC_COHORT',{...pair,reverse:true,request:7});
+ const b=w.last('NYC_COHORT_RESULT');assert.equal(b.request,7);assert.equal(b.cohort.jobs,91);
+ assert.deepEqual(b.cohort.origin,a.cohort.destination);assert.equal(b.cohort.reverse,true);
+});
+
+test('physical speed restrictions brake, limit and release real trains both ways; finite timetable matches arrival ticks',()=>{
+    // Bent geometry with uneven vertex spacing: a line-length fraction or an
+    // index-based progress bar cannot substitute for actual track chainage.
+    const coords=[[100,14],[100.017,14],[100.019,14.0005],[100.020,14.0035],[100.021,14.006],[100.039,14.006]];
+    const st=[coords[0],coords.at(-1)].map((c,i)=>({type:'Feature',geometry:{type:'Point',coordinates:c},properties:{id:i+1,name:'Curve terminal '+i}}));
+    const zone={fromIndex:1,toIndex:4,speedKph:18};
+    function replay(limits,express=false){
+        const w=harness();
+        const line=(id,p)=>({type:'Feature',geometry:{type:'LineString',coordinates:coords},properties:{id,fleet:1,interval:120,...p}});
+        const lines=[line(1,{speedZones:limits})];
+        if(express)lines.unshift(line(2,{sharedWith:1,speedZones:[{fromIndex:0,toIndex:1,speedKph:150}]}));
+        w.send('UPDATE_NETWORK',{lines,stations:st,revision:2});
+        const {lines:network,trains}=w.inspectLines(),l=network[1],t=trains.find(t=>t.lineId===1);
+        const scheduled=timetable.forecastRuns([l],[t],0,12,1800).flatMap(r=>r.calls.filter(c=>c.stop===2).map(c=>c.at));
+        w.send('WATCH_INSPECTOR',{stationId:2,lineId:1});w.send('START');
+        const samples=[],first=[];
+        for(let i=0;i<118;i++){
+            const prev=t.distanceAlongLine,dir=t.direction,v=t.speed;w.tick();
+            const s=w.last('INSPECTOR_TELEMETRY'),at=s.at;
+            if(s.station.recent.some(e=>e.kind==='arrival'&&e.trainId===t.id&&e.at===at))first.push(at);
+            if(t.state==='moving'&&t.distanceAlongLine!==prev)samples.push({dir,prev,x:t.distanceAlongLine,v:t.speed,v0:v});
+        }
+        return {network,samples,first,scheduled};
+    }
+    const out=replay([zone]),plain=replay([]),both=replay([zone],true);
+    assert.deepEqual(Array.from(both.network[2].speedSpans),Array.from(both.network[1].speedSpans));
+    assert.equal(out.first[0],out.scheduled[0],'worker and timetable see the very same curve geometry and tick limits');
+    assert.ok(out.first[0]>plain.first[0]+48,'slow alignment measurably postpones arrival');
+    const [s]=out.network[1].speedSpans;
+    for(const dir of [1,-1]){
+        const trips=out.samples.filter(p=>p.dir===dir);
+        const occupied=p=>dir===1?p.x>s.fromMeters&&p.prev-100<s.toMeters:p.prev+100>s.fromMeters&&p.x<s.toMeters;
+        assert.ok(trips.filter(occupied).length>=5);
+        assert.ok(trips.filter(occupied).every(p=>p.v<=5+1e-8));
+        assert.ok(trips.some(p=>p.v<p.v0-.05&&(dir===1?p.x<s.fromMeters:p.x>s.toMeters)),'braking before the first tangent');
+        assert.ok(trips.some(p=>p.v>14&&(dir===1?p.prev-100>s.toMeters:p.prev+100<s.fromMeters)),'picks up speed after actual tail clearance');
+    }
+});
+
+test('Brooklyn Q commuters really ride both trains and pay one fare after a published transfer',()=>{
+    const w=harness(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const broadway=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
+    const q=buildQProposal(broadway,17,3).layout;
+    w.send('SET_CITY',{city:'new-york'});
+    w.send('UPDATE_NETWORK',{lines:[...l.lines,...six.lines,...q.lines],stations:[...l.stations,...six.stations,...q.stations],revision:2});
+    const itinerary=w.journey(6,21);assert.ok(itinerary);
+    assert.deepEqual(Array.from(itinerary.legs,leg=>[leg.lineId,leg.fromStationId,leg.toStationId,leg.transferTime]),[[1,6,3,0],[3,18,21,180]]);
+    const initial=w.inspectLines(),rider={id:9908,originStationId:6,destinationStationId:21,route:itinerary,currentLegIndex:0,spawnTime:25200,readyAt:25200,quotedFareCents:290};
+    w.exchange.add(rider);initial.queues[6].push(rider);
+    w.send('START');
+    let onL,startedWalking,onQ,done;
+    for(let i=0;i<480;i++){
+        w.tick();const {queues,trains,passengers}=w.inspectLines(),time=w.last('TICK').simTime;
+        if(trains.some(t=>t.lineId===1&&t.passengers.includes(rider)))onL??=time;
+        if(queues[18].includes(rider))startedWalking??=time;
+        if(trains.some(t=>t.lineId===3&&t.passengers.includes(rider)))onQ??=time;
+        if(!(rider.id in passengers)){done=time;break;}
+    }
+    assert.ok(onL<startedWalking&&onQ>=startedWalking+180&&done>onQ);
+    assert.equal(w.last('TICK').transfersDelivered,1);
+    assert.equal(w.last('TICK').fareReceipts,2.9);
 });

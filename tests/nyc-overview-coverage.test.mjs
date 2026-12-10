@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
+import {buildQProposal} from '../nyc-q-corridor.ts';
+const raw=name=>readFileSync(new URL('../assets/cities/NYC/'+name,import.meta.url));
+const data=name=>JSON.parse(gunzipSync(raw(name)));
+test('NYC overview covers the entire published Q build and genuine Atlantic Avenue streets',()=>{
+  const atlas=data('nyc-overview.json.gz');
+  const pack=data('nyc-brooklyn-broadway-brooklyn.json.gz');
+  const q=buildQProposal(pack,17,3);
+  const [w,s,e,n]=atlas.meta.bbox;
+  assert.equal(atlas.road.length+atlas.minor.length,27582);
+  assert.equal(atlas.water.length,80);
+  assert.ok(q.layout.lines[0].geometry.coordinates.every(([x,y])=>x>w&&x<e&&y>s&&y<n));
+  const [ox,oy]=atlas.meta.originE5;
+  const [lon,lat]=q.layout.stations.at(-1).geometry.coordinates;
+  const near=(p)=>Math.hypot((p[0]+ox)/1e5-lon,(p[1]+oy)/1e5-lat)<.002;
+  assert.ok([...atlas.road,...atlas.minor].filter(line=>line.some(near)).length>25);
+  assert.match(atlas.meta.queryRoads,/data.cityofnewyork.us/);
+  assert.match(atlas.meta.queryWater,/data.cityofnewyork.us/);
+  assert.match(createHash('sha256').update(raw('nyc-overview.json.gz')).digest('hex'),/^[a-f\d]{64}$/);
+});
