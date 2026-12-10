@@ -1,4 +1,5 @@
-import { fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL, estimatedHeadway } from './service-fleet';
+import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
+import { fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
 
@@ -20,7 +21,7 @@ interface SimLine {
     coords: number[][];
     length: number;
     targetFleet: number;
-    stationDistances: { id: number | string; distance: number }[];
+    stationDistances: { id: number | string; distance: number; index: number }[];
 }
 
 interface Passenger {
@@ -30,6 +31,7 @@ interface Passenger {
     route: Route | null;
     currentLegIndex: number;
     spawnTime: number;
+    readyAt: number;
 }
 
 interface Train {
@@ -47,25 +49,7 @@ interface Train {
     retired?: boolean;
 }
 
-interface Route {
-    legs: { lineId: string | number; fromStationId: string | number; toStationId: string | number }[];
-}
-
-interface JourneyLeg {
-    lineId: string | number;
-    fromStationId: string | number;
-    toStationId: string | number;
-    rideTime: number;
-    coords: number[][];
-}
-interface JourneyRoute {
-    legs: JourneyLeg[];
-    totalTime: number;
-    waitTime: number;
-    rideTime: number;
-}
-
-
+type Route = Itinerary;
 interface Incident {
     id: number;
     type: 'speed_cap' | 'extra_dwell';
@@ -96,6 +80,9 @@ let nextTrainId = 1;
 let nextPassengerId = 1;
 let nextIncidentId = 1;
 let totalRidership = 0;
+let transfersDelivered = 0;
+let fareReceipts = 0;
+const journeyCache=new Map<string,Itinerary|null>();
 
 // Economic State
 let budget = 5_000_000_000;
@@ -203,6 +190,7 @@ self.onmessage = (e) => {
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
             line.targetFleet = fleetSize(payload.count);
+            journeyCache.clear();
             arrangeFleet(line);
             publishServiceState();
             break;
@@ -215,7 +203,7 @@ self.onmessage = (e) => {
             self.postMessage({ type: 'DEMAND_GRID_DATA', payload: DEMAND_GRID });
             break;
         case 'PLAN_JOURNEY':
-            handlePlanJourney(payload.origin, payload.destination);
+            handlePlanJourney(payload.origin, payload.destination, payload.request);
             break;
         case 'GET_DEMAND_DETAILS':
             handleGetDemandDetails(payload.coords);
@@ -225,6 +213,8 @@ self.onmessage = (e) => {
 
 // --- NETWORK & INITIALIZATION ---
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[]) {
+    journeyCache.clear();
+    Object.keys(allPassengers).forEach(id => delete allPassengers[id]);
     // Reset
     Object.keys(simLines).forEach(id => delete simLines[id]);
     Object.keys(simStations).forEach(id => delete simStations[id]);
@@ -243,7 +233,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
             lineLength += turfDistance(f.geometry.coordinates[i], f.geometry.coordinates[i+1]);
         }
 
-        const stationDistances: { id: string | number, distance: number }[] = [];
+        const stationDistances: { id: string | number, distance: number; index:number }[] = [];
         let traveled = 0;
         const lineCoords = f.geometry.coordinates;
 
@@ -256,7 +246,8 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
                 s.coords[0] === currentCoord[0] && s.coords[1] === currentCoord[1]
             );
             if(matchingStation) {
-                stationDistances.push({ id: matchingStation.id, distance: traveled });
+                if (stationDistances.some(stop=>stop.id===matchingStation.id)) continue;
+                stationDistances.push({ id: matchingStation.id, distance: traveled, index:i });
                 simStations[matchingStation.id].lines.add(id);
             }
         }
@@ -369,6 +360,8 @@ function simulationTick() {
             stationQueues: queueSizes,
             services: serviceSnapshot(),
             totalRidership,
+            transfersDelivered,
+            fareReceipts,
             budget,
             cashflowPerHour,
             avgWaitTime: completedTrips > 0 ? totalPassengerWaitTime / completedTrips : 0,
@@ -467,6 +460,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             totalPassengerWaitTime += simTime - p.spawnTime;
             completedTrips++;
             totalRidership++;
+            if(p.currentLegIndex>1) transfersDelivered++;
             delete allPassengers[p.id];
 
             // Update ridership stats
@@ -485,10 +479,12 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
                 const toDist = legLine.stationDistances.find(s => s.id === leg.toStationId)?.distance || 0;
                 return sum + Math.abs(toDist - fromDist);
             }, 0);
-            totalRevenue += (routeDist / 1000) * FARE_PER_KM;
+            const fare=(routeDist/1000)*FARE_PER_KM;
+            totalRevenue+=fare;fareReceipts+=fare;budget+=fare;
 
         } else {
             // Transferring, add to new station queue
+            p.readyAt=simTime+TRANSFER_SECONDS;
             stationQueues[station.id].push(p);
         }
     });
@@ -505,12 +501,8 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
     const queue = stationQueues[station.id];
     if (queue && !train.retiring) {
         stationQueues[station.id] = queue.filter(p => {
-            if (train.passengers.length >= train.capacity) return true;
-            if (!p.route) { // Passenger needs a route
-                p.route = findRoute(p.originStationId, p.destinationStationId);
-                if (!p.route) return true; // Cannot find route, stay in queue
-            }
-            const leg = p.route.legs[p.currentLegIndex];
+            if (train.passengers.length >= train.capacity || p.readyAt>simTime) return true;
+            const leg = p.route?.legs[p.currentLegIndex];
             if (leg && leg.lineId === train.lineId && isTrainGoingTowards(train, leg.toStationId)) {
                 train.passengers.push(p);
                 boardingPassengers++;
@@ -558,52 +550,31 @@ function spawnPassengers(hour: number) {
         const destStation = findNearestStation(destPoint.geometry.coordinates);
         if (!originStation || !destStation || originStation.id === destStation.id) continue;
 
+        const route=findRoute(originStation.id,destStation.id);
+        if(!route?.legs.length)continue;
+        if(stationQueues[originStation.id].length>=1500)continue;
         const passenger: Passenger = {
             id: nextPassengerId++,
             originStationId: originStation.id,
             destinationStationId: destStation.id,
-            route: null,
+            route,
             currentLegIndex: 0,
             spawnTime: simTime,
+            readyAt:simTime,
         };
         allPassengers[passenger.id] = passenger;
         stationQueues[originStation.id].push(passenger);
     }
 }
 
-function findRoute(originId: string | number, destId: string | number): Route | null {
-    const queue: { stationId: string | number, path: { lineId: string | number; fromStationId: string | number; toStationId: string | number }[] }[] = [{ stationId: originId, path: [] }];
-    const visited = new Set([originId]);
-
-    while (queue.length > 0) {
-        const { stationId, path } = queue.shift()!;
-        if (stationId === destId) return { legs: path };
-
-        const station = simStations[stationId];
-        if (!station) continue;
-
-        for (const lineId of station.lines) {
-            const line = simLines[lineId];
-            if (!line) continue;
-            
-            const stationIdxOnLine = line.stationDistances.findIndex(s => s.id === stationId);
-
-            // Travel in both directions on the line
-            for (let dir = -1; dir <= 1; dir += 2) {
-                for (let i = stationIdxOnLine + dir; i >= 0 && i < line.stationDistances.length; i += dir) {
-                    const nextStationOnLine = line.stationDistances[i];
-                    if (!visited.has(nextStationOnLine.id)) {
-                        visited.add(nextStationOnLine.id);
-                        const newPath = [...path, { lineId, fromStationId: stationId, toStationId: nextStationOnLine.id }];
-                        queue.push({ stationId: nextStationOnLine.id, path: newPath });
-                    }
-                }
-            }
-        }
-    }
-    return null; // No route found
+function findRoute(originId:string|number,destId:string|number):Itinerary|null {
+    const key=JSON.stringify([originId,destId]);
+    if(journeyCache.has(key))return journeyCache.get(key)??null;
+    const route=findFastestJourney(originId,destId,id=>[...simStations[id].lines].map(line=>simLines[line]));
+    if(journeyCache.size>=4096)journeyCache.clear();
+    journeyCache.set(key,route);
+    return route;
 }
-
 
 // --- ECONOMICS & INCIDENTS ---
 
@@ -668,55 +639,23 @@ function generateIncident() {
 
 // --- JOURNEY PLANNER & ANALYTICS ---
 
-function handlePlanJourney(originCoords: number[], destCoords: number[]) {
-    if (Object.keys(simStations).length < 2) return;
-    const originStation = findNearestStation(originCoords);
-    const destStation = findNearestStation(destCoords);
-    if (!originStation || !destStation) return;
-
-    const walkToStationTime = turfDistance(originCoords, originStation.coords) / WALK_SPEED_MPS;
-    const walkFromStationTime = turfDistance(destCoords, destStation.coords) / WALK_SPEED_MPS;
-
-    // A* pathfinding for journey planner
-    const openSet = new Set([originStation.id]);
-    const cameFrom = new Map();
-    const gScore = new Map([[originStation.id, 0]]); // Cost from start
-    const fScore = new Map([[originStation.id, turfDistance(originStation.coords, destStation.coords)]]); // Cost from start + heuristic
-
-    while (openSet.size > 0) {
-        let currentId = [...openSet].reduce((a, b) => (fScore.get(a) ?? Infinity) < (fScore.get(b) ?? Infinity) ? a : b);
-
-        if (currentId === destStation.id) {
-            const route = reconstructJourneyPath(cameFrom, currentId);
-            self.postMessage({ type: 'JOURNEY_PLAN_RESULT', payload: { route, walkToStationTime, walkFromStationTime } });
-            return;
-        }
-
-        openSet.delete(currentId);
-        const station = simStations[currentId];
-        
-        station.lines.forEach(lineId => {
-            const line = simLines[lineId];
-            const stationIdx = line.stationDistances.findIndex(s => s.id === currentId);
-
-            [-1, 1].forEach(dir => {
-                if ((stationIdx + dir >= 0) && (stationIdx + dir < line.stationDistances.length)) {
-                    const neighbor = line.stationDistances[stationIdx + dir];
-                    const travelDist = Math.abs(neighbor.distance - line.stationDistances[stationIdx].distance);
-                    const tentativeGScore = (gScore.get(currentId) ?? Infinity) + travelDist;
-
-                    if (tentativeGScore < (gScore.get(neighbor.id) ?? Infinity)) {
-                        cameFrom.set(neighbor.id, { from: currentId, line: lineId });
-                        gScore.set(neighbor.id, tentativeGScore);
-                        fScore.set(neighbor.id, tentativeGScore + turfDistance(simStations[neighbor.id].coords, destStation.coords));
-                        if (!openSet.has(neighbor.id)) {
-                            openSet.add(neighbor.id);
-                        }
-                    }
-                }
-            });
-        });
-    }
+function handlePlanJourney(originCoords:number[],destCoords:number[],request:number) {
+    const originStation=findNearestStation(originCoords),destStation=findNearestStation(destCoords);
+    const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...result}});
+    if(!originStation||!destStation){reply({reason:'Build and connect at least two stations first.'});return;}
+    if(originStation.id===destStation.id){reply({reason:'Both points are closest to the same station. Try a longer trip.'});return;}
+    const route=findRoute(originStation.id,destStation.id);
+    if(!route){reply({reason:'No rail connection. Link these stops or add an interchange.'});return;}
+    reply({
+        walkToStationTime:turfDistance(originCoords,originStation.coords)/WALK_SPEED_MPS,
+        walkFromStationTime:turfDistance(destCoords,destStation.coords)/WALK_SPEED_MPS,
+        route:{...route,legs:route.legs.map(leg=>{
+            const {coords}=simLines[leg.lineId];
+            const path=coords.slice(Math.min(leg.fromIndex,leg.toIndex),Math.max(leg.fromIndex,leg.toIndex)+1);
+            if(leg.fromIndex>leg.toIndex)path.reverse();
+            return {...leg,coords:path};
+        })}
+    });
 }
 
 function handleGetDemandDetails(coords: number[]) {
@@ -793,44 +732,6 @@ function isTrainGoingTowards(train: Train, targetStationId: string | number): bo
     } else {
         return targetStation.distance < train.distanceAlongLine;
     }
-}
-
-function reconstructJourneyPath(cameFrom: Map<any, any>, currentId: any): JourneyRoute {
-    const legs: JourneyLeg[] = [];
-    let rideTime = 0;
-    
-    while(cameFrom.has(currentId)) {
-        const { from, line: lineId } = cameFrom.get(currentId);
-        const line = simLines[lineId];
-        const fromStation = simStations[from];
-        const toStation = simStations[currentId];
-        
-        const fromDist = line.stationDistances.find(s => s.id === from)?.distance || 0;
-        const toDist = line.stationDistances.find(s => s.id === currentId)?.distance || 0;
-        const legDist = Math.abs(toDist - fromDist);
-        const legTime = legDist / MAX_TRAIN_SPEED;
-        rideTime += legTime;
-
-        // Extract coordinates for this leg
-        const fromIndex = line.coords.findIndex(c => c[0] === fromStation.coords[0] && c[1] === fromStation.coords[1]);
-        const toIndex = line.coords.findIndex(c => c[0] === toStation.coords[0] && c[1] === toStation.coords[1]);
-        const legCoords = line.coords.slice(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex) + 1);
-        if(fromIndex > toIndex) legCoords.reverse();
-        
-        legs.unshift({ lineId, fromStationId: from, toStationId: currentId, rideTime: legTime, coords: legCoords });
-        currentId = from;
-    }
-
-    const waitTime = legs.reduce((sum, leg) => {
-        const line = simLines[leg.lineId];
-        return sum + estimatedHeadway(line.length,line.stationDistances.length,line.targetFleet) / 2;
-    },0); // half the nominal headway for each boarding
-    return {
-        legs,
-        rideTime,
-        waitTime,
-        totalTime: rideTime + waitTime
-    };
 }
 
 })();

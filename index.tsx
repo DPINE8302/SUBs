@@ -36,7 +36,7 @@ type TrackCount = 'single' | 'parallel' | 'quad';
 type BuildMethod = 'cut-and-cover' | 'tbm' | 'viaduct';
 // FIX: Added `coords` to JourneyLeg to match the data structure sent from the worker and used for animation.
 type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; coords: number[][] };
-type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; };
+type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; transferTime:number; };
 
 type Feature<T> = { type: 'Feature'; geometry: T; properties: any; id?: number | string };
 type LineString = { type: 'LineString'; coordinates: number[][] };
@@ -80,7 +80,11 @@ let journeyAnimationId: number;
 // Journey Planner State
 let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
-let journeyResult: { walkToStationTime: number; walkFromStationTime: number, route: JourneyRoute } | null = null;
+let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;route?:JourneyRoute;reason?:string} | null = null;
+let journeyRequest=0;
+let transfersDelivered=0;
+let fareReceipts=0;
+const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
 
 // --- DOM ELEMENTS ---
 let modeHint: HTMLParagraphElement;
@@ -253,9 +257,9 @@ function togglePracticeSites() {
 function startDemo() {
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
     const sites = [
-        {name:'Wang Burapha',center:[100.5018,13.7445]},
-        {name:'Sam Yan',center:[100.5292,13.7324]},
-        {name:'Lumphini',center:[100.5445,13.7258]},
+        {name:'Wang Burapha',center:demoCoordinates[0]},
+        {name:'Sam Yan',center:demoCoordinates[1]},
+        {name:'Lumphini',center:demoCoordinates[2]},
     ];
     const coordinates = sites.map(site=>site.center);
     const cost=3*STATION_BUILD_COST + coordinates.slice(1).reduce((sum,p,i)=>sum+turfDistance(coordinates[i],p)*5000,0);
@@ -265,8 +269,10 @@ function startDemo() {
     loadScenario(normalizeLayout({
         stations:sites.map((site,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates:site.center},
             properties:{id:i+1,name:site.name,cost:STATION_BUILD_COST}})),
-        lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates},
-            properties:{id:1,color:'#54c9a0',cost:cost-3*STATION_BUILD_COST,fleet:4}}]
+        lines:coordinates.slice(1).map((end,i)=>({
+            type:'Feature',id:i+1,geometry:{type:'LineString',coordinates:[coordinates[i],end]},
+            properties:{id:i+1,color:i===0?'#46bf9b':'#8875ed',cost:turfDistance(coordinates[i],end)*5000,fleet:4}
+        }))
     }));
     removePracticeSites();
     const bounds = new maplibregl.LngLatBounds(coordinates[0] as [number,number],coordinates[2] as [number,number]);
@@ -360,6 +366,8 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     if (newMode === 'route-details') renderRouteDetailsPanel();
     if (newMode !== 'journey-planner') {
         clearJourney();
+    } else {
+        renderJourneyPlannerPanel();
     }
 }
 
@@ -502,6 +510,7 @@ function clearJourney() {
     journeyOrigin = null;
     journeyDestination = null;
     journeyResult = null;
+    journeyRequest++;
     cancelAnimationFrame(journeyAnimationId);
     updateDataSource('journey-points', { type: 'FeatureCollection', features: [] });
     updateDataSource('journey-route', { type: 'FeatureCollection', features: [] });
@@ -511,11 +520,15 @@ function clearJourney() {
 function planJourney() {
     if (!journeyOrigin || !journeyDestination) return;
 
+    journeyResult=null;
+    cancelAnimationFrame(journeyAnimationId);
+    updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
     simulationWorker.postMessage({
         type: 'PLAN_JOURNEY',
         payload: {
             origin: journeyOrigin.coordinates,
             destination: journeyDestination.coordinates,
+            request: ++journeyRequest,
         }
     });
 }
@@ -934,6 +947,8 @@ function renderRouteDetailsPanel() {
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>Line ${Number(f.id)}</option>`).join('');
         container.innerHTML = `
             <h3>Service control</h3>
+            <div class="transfer-strip"><div><small>Trips with a transfer</small><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
+            <div><small>Fares this session</small><strong data-fare-receipts>$${fareReceipts.toFixed(2)}</strong></div></div>
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line ? `<div class="fleet-card">
@@ -1041,55 +1056,59 @@ function renderDemandDetailsPanel(details: any) {
     `;
 }
 
-function renderJourneyPlannerPanel() {
-    const container = journeyPlannerPanel;
-    const originText = journeyOrigin ? `Set from map` : 'Set on map';
-    const destText = journeyDestination ? `Set from map` : 'Set on map';
-    let resultHtml = '<div class="placeholder">Set origin and destination to plan a journey.</div>';
-
-    if (journeyResult) {
-        const { walkToStationTime, walkFromStationTime, route } = journeyResult;
-        const totalTime = walkToStationTime + route.totalTime + walkFromStationTime;
-        
-        resultHtml = `
-            <h4>Options</h4>
-            <div class="journey-result">
-                <span>Total: ${formatTime(totalTime)}</span>
-                <div class="journey-breakdown">
-                    <span>🚶 ${formatTime(walkToStationTime + walkFromStationTime)}</span>
-                    <span>&nbsp;·&nbsp;</span>
-                    <span>⏳ ${formatTime(route.waitTime)}</span>
-                    <span>&nbsp;·&nbsp;</span>
-                    <span>🚇 ${formatTime(route.rideTime)}</span>
-                </div>
-            </div>
-        `;
-    }
-
-    container.innerHTML = `
-        <h3>🧭 Journey Planner</h3>
-        <div class="journey-leg">
-            <span class="leg-icon origin"></span>
-            <button id="set-origin-btn">${originText}</button>
-        </div>
-        <div class="journey-leg">
-            <span class="leg-icon dest"></span>
-            <button id="set-dest-btn">${destText}</button>
-        </div>
-        <button id="clear-journey-btn">Clear</button>
-        <div id="journey-results-container">${resultHtml}</div>
-    `;
-
-    document.getElementById('set-origin-btn').onclick = () => setMode('set-origin');
-    document.getElementById('set-dest-btn').onclick = () => setMode('set-destination');
-    document.getElementById('clear-journey-btn').onclick = clearJourney;
-
-    const features = [];
-    if(journeyOrigin) features.push({ type: 'Feature', geometry: journeyOrigin, properties: { type: 'origin' } });
-    if(journeyDestination) features.push({ type: 'Feature', geometry: journeyDestination, properties: { type: 'destination' } });
-    updateDataSource('journey-points', { type: 'FeatureCollection', features });
+function formatJourneyTime(seconds:number) {
+    const rounded=Math.round(seconds);
+    return rounded<60?`${rounded}s`:`${Math.floor(rounded/60)}m ${String(rounded%60).padStart(2,'0')}s`;
 }
-
+function renderJourneyPlannerPanel() {
+    const container=journeyPlannerPanel;
+    const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
+    const originText=at(journeyOrigin)?.properties.name ?? (journeyOrigin?'Selected on map':'Pick origin on map');
+    const destText=at(journeyDestination)?.properties.name ?? (journeyDestination?'Selected on map':'Pick destination on map');
+    const hasBoth=!!(journeyOrigin&&journeyDestination);
+    let resultHtml=`<div class="placeholder">${hasBoth?'Finding a route…':'Pick where the trip starts and ends.'}</div>`;
+    if(journeyResult?.reason) resultHtml=`<div class="placeholder" role="status">${escapeHtml(journeyResult.reason)}</div>`;
+    if(journeyResult?.route){
+        const {route}=journeyResult;
+        const walking=(journeyResult.walkToStationTime??0)+(journeyResult.walkFromStationTime??0)+route.transferTime;
+        const changes=Math.max(0,route.legs.length-1);
+        const stationName=(id:string|number)=>escapeHtml(stations.features.find(f=>f.id===id)?.properties.name??'Station '+id);
+        resultHtml=`
+          <div class="journey-result" data-transfers="${changes}">
+            <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+walking)}</strong>
+                <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
+            <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Wait ${formatJourneyTime(route.waitTime)}</span><span>Walk ${formatJourneyTime(walking)}</span></div>
+            <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
+                const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
+                const badge=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)?color:'#83bfd4';
+                return `<li><span class="itinerary-line" style="--line-color:${badge}">Line ${escapeHtml(leg.lineId)}</span>
+                <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
+                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
+            }).join('')}</ol>
+            <p class="mode-hint">Estimated using the assigned fleet, not a live timetable.</p>
+          </div>`;
+    }
+    const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
+    container.innerHTML=`
+        <h3>Journey Planner</h3>
+        <div class="journey-leg"><span class="leg-icon origin"></span><button id="set-origin-btn">${escapeHtml(originText)}</button></div>
+        <div class="journey-leg"><span class="leg-icon dest"></span><button id="set-dest-btn">${escapeHtml(destText)}</button></div>
+        <div class="journey-actions">${example?'<button id="example-trip-btn" class="primary">Try demo trip</button>':''}<button id="clear-journey-btn">Clear</button></div>
+        <div id="journey-results-container">${resultHtml}</div>`;
+    document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
+    document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
+    document.getElementById('clear-journey-btn').onclick=clearJourney;
+    const demo=document.getElementById('example-trip-btn');
+    if(demo)demo.onclick=()=>{
+        journeyOrigin={type:'Point',coordinates:demoCoordinates[0]};
+        journeyDestination={type:'Point',coordinates:demoCoordinates[2]};
+        planJourney();renderJourneyPlannerPanel();
+    };
+    const features=[];
+    if(journeyOrigin)features.push({type:'Feature',geometry:journeyOrigin,properties:{type:'origin'}});
+    if(journeyDestination)features.push({type:'Feature',geometry:journeyDestination,properties:{type:'destination'}});
+    updateDataSource('journey-points',{type:'FeatureCollection',features});
+}
 
 function renderUI() {
     const masthead = document.createElement('header');
@@ -1664,6 +1683,12 @@ function initSimulationWorker() {
         } else if (type === 'TICK') {
             if (payload.revision !== simulationRevision) return;
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
+            transfersDelivered=payload.transfersDelivered??0;
+            fareReceipts=payload.fareReceipts??0;
+            const transferText=document.querySelector('[data-transfers-delivered]');
+            const fareText=document.querySelector('[data-fare-receipts]');
+            if(transferText)transferText.textContent=formatNumber(transfersDelivered);
+            if(fareText)fareText.textContent='$'+fareReceipts.toFixed(2);
             simulationProgress = normalizeProgress({ simTime, budget });
             updateProgressDisplay();
             if (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000) {
@@ -1697,6 +1722,7 @@ function initSimulationWorker() {
         } else if (type === 'DEMAND_GRID_DATA') {
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {
+            if(payload.request!==journeyRequest||leftPanelMode!=='journey-planner')return;
             journeyResult = payload;
             renderJourneyPlannerPanel();
             if (payload.route) {

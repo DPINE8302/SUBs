@@ -549,3 +549,17 @@ button,input,select { font-family: var(--font-text); }
 .schematic-zoom button { background:#132b34; color:#e4f6ef; border:1px solid #53727b; border-radius:9px; font-size:1.15rem; width:44px; height:44px; }
 @media(min-width:701px){.schematic-zoom { left:auto;right:350px;}}
 .schematic-zoom button:focus-visible,#map-mode:focus-visible { outline:2px solid #89f0d1; outline-offset:2px; }
+
+.transfer-strip,.journey-summary {display:flex;justify-content:space-between;align-items:center;gap:10px}
+.transfer-strip { border:1px solid #38555c;border-radius:10px;padding:7px 10px;background:#142c34 }
+.transfer-strip small { display:block;color:#b9d0d3;font-size:.64rem }
+.transfer-strip strong { display:block;color:#a5ecd5;font-variant-numeric:tabular-nums;font-size:.9rem }
+.journey-actions { display:flex;gap:6px }
+.journey-actions button,.journey-leg button { flex:1 }
+.journey-summary strong {font-size:1.42rem;color:#eefdf9}
+.journey-summary span {color:#a9eed6;font-size:.75rem}
+.journey-result .journey-breakdown {flex-wrap:wrap;justify-content:flex-start;font-size:.72rem;gap:7px;margin:7px 0}
+.itinerary-steps { padding:0;list-style:none;margin:9px 0 }
+.itinerary-steps li {display:flex;align-items:flex-start;gap:8px;border-top:1px solid #334d55;padding:7px 0;font-size:.77rem}
+.itinerary-steps small {display:block;color:#b3c6c8;margin-top:3px}
+.itinerary-line {background:var(--line-color);color:#132027;padding:3px 6px;border-radius:5px;white-space:nowrap;font-weight:750}

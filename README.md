@@ -13,4 +13,6 @@ Node 22: `npm ci`, `npm run dev` to play locally, `npm test` for unit tests, and
 
 **Service control:** Choose Analyze, then select a line. Change its assigned fleet from one to eight trains while the simulation is running or paused. Crew cost is charged per dispatched train per game hour, in addition to station and distance costs. Trains marked for withdrawal finish carrying passengers and leave at a terminal. Spacing is a simplified estimate, not a live timetable.
 
-**If the street map is unavailable:** the game switches to a local schematic map with the same tracks, stops, simulation and save. Select **Simple map** at any time, or use `?map=simple` on the play URL to open it directly. **Play demo route** starts an actual three-station line on an empty network; it never replaces an existing network.
+**If the street map is unavailable:** the game switches to a local schematic map with the same tracks, stops, simulation and save. Select **Simple map** at any time, or use `?map=simple` on the play URL to open it directly. **Play demo route** starts an actual three-station, two-line interchange on an empty network; it never replaces an existing network.
+
+**Interchanges:** Start the demo, then choose **Plan → Try demo trip** to see where to change trains. The itinerary and simulated passengers use the same route choice, including an estimated wait for each train and time to change platforms. **Analyze** counts completed journeys with a transfer and fares collected in the current session.

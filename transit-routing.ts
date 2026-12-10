@@ -1,0 +1,53 @@
+import { estimatedHeadway, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet.ts';
+
+export type StopId = number | string;
+export type ServiceLine = {id:StopId; length:number; targetFleet:number; stationDistances:{id:StopId;distance:number;index?:number}[]};
+export type Ride = {lineId:StopId; fromStationId:StopId; toStationId:StopId; fromIndex:number; toIndex:number;
+    rideTime:number; waitTime:number; transferTime:number};
+export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number};
+export const TRANSFER_SECONDS=45;
+
+// Each edge is a whole boarding-to-alighting ride. A stop can therefore be
+// finalized without retaining a train identity in the search state. Frequencies
+// model expected waits rather than promising exact departure times.
+export function findFastestJourney(origin:StopId, destination:StopId, linesByStop:(id:StopId)=>Iterable<ServiceLine>):Itinerary|null {
+    if(origin===destination) return {legs:[],totalTime:0,rideTime:0,waitTime:0,transferTime:0};
+    const pending = new Map<StopId,number>([[origin,0]]);
+    const best = new Map<StopId,number>([[origin,0]]);
+    const previous = new Map<StopId,Ride>();
+    while(pending.size) {
+        let current:StopId=origin,bestCost=Infinity;
+        for(const [id,cost] of pending) if(cost<bestCost){current=id;bestCost=cost;}
+        pending.delete(current);
+        if(current===destination){
+            const legs:Ride[]=[];
+            while(current!==origin){
+                const ride=previous.get(current);
+                if(!ride)return null;
+                legs.unshift(ride);current=ride.fromStationId;
+            }
+            const rideTime=legs.reduce((n,l)=>n+l.rideTime,0);
+            const waitTime=legs.reduce((n,l)=>n+l.waitTime,0);
+            const transferTime=legs.reduce((n,l)=>n+l.transferTime,0);
+            return {legs,totalTime:rideTime+waitTime+transferTime,rideTime,waitTime,transferTime};
+        }
+        for(const line of linesByStop(current)){
+            const stops=line.stationDistances;
+            const i=stops.findIndex(s=>s.id===current);
+            if(i<0||stops.length<2||line.length<=0)continue;
+            const waitTime=estimatedHeadway(line.length,stops.length,line.targetFleet)/2;
+            const transferTime=current===origin?0:TRANSFER_SECONDS;
+            for(let j=0;j<stops.length;j++){
+                if(j===i||stops[j].id===current)continue;
+                const rideTime=Math.abs(stops[j].distance-stops[i].distance)/SERVICE_SPEED+Math.max(0,Math.abs(j-i)-1)*SERVICE_DWELL;
+                const candidate=bestCost+rideTime+1.37*waitTime+1.39*transferTime;
+                const to=stops[j].id;
+                if(candidate>=(best.get(to)??Infinity))continue;
+                best.set(to,candidate);pending.set(to,candidate);
+                previous.set(to,{lineId:line.id,fromStationId:current,toStationId:to,
+                    fromIndex:stops[i].index??i,toIndex:stops[j].index??j,rideTime,waitTime,transferTime});
+            }
+        }
+    }
+    return null;
+}
