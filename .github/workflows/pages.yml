@@ -19,19 +19,11 @@ jobs:
       url: ${{ steps.publish.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
-        env:
-          BASE_PATH: /SUBs-2.0
+      - run: cp handoff/index.html handoff/404.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: app/build
+          path: handoff
           name: github-pages-${{ github.run_attempt }}
       - name: Wait for the uploaded build to be indexed
         env:

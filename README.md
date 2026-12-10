@@ -1,14 +1,7 @@
-# Subway Builder 2.0
+# Moved to Bangkok Transit
 
-A Svelte subway-building simulator. Explore the included Bangkok demo network, build tracks and stations, and run the passenger and train simulation.
+There is one maintained game: [Bangkok Transit](https://dpine8302.github.io/SUBs/) ([source](https://github.com/DPINE8302/SUBs)).
 
-## Local development
+The previous Pages URL opens Bangkok Transit automatically. With a saved network from this edition, use **Continue an earlier network** in the same browser. It copies the layout, clock and budget without erasing the old record.
 
-Use Node.js 22 or later. From the repository root run `npm ci`, then `npm run dev`.
-Run `npm run check` to type-check the application.
-
-## Static deployment
-
-Run `npm run build` to generate the site in `app/build/`. For a project subdirectory, set `BASE_PATH` before building (the Pages workflow sets `/SUBs-2.0`). The older tracked `dist/` is not used by this build.
-
-Set the repository’s Pages source to **GitHub Actions** and run the included workflow. The site does not require an API key to begin, but OpenStreetMap tiles still require internet; an optional Mapbox token can be configured in Map Settings.
+The [earlier source](https://github.com/DPINE8302/SUBs-2.0/tree/ffdc1e34) and commit history are retained for reference. This repository no longer builds or publishes a separate game.
