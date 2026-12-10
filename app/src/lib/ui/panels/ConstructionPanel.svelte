@@ -1,5 +1,5 @@
 <script lang="ts">
-import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId, mapLoaded } from '$lib/stores';
+import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId, mapLoaded, webglUnavailable } from '$lib/stores';
 import { calculateLineCost } from '$lib/map/cost';
 import { ROUTE_COLORS } from '$lib/map/constants';
 import type { BuildMethod, TrackCount, Feature } from '$lib/types';
@@ -119,7 +119,9 @@ function selectBuildMethod(next: BuildMethod) {
 	</div>
 
 	<p class="build-hint" aria-live="polite">
-		{#if !$mapLoaded}
+		{#if $webglUnavailable}
+			Construction requires a working WebGL map.
+		{:else if !$mapLoaded}
 			Waiting for the map before construction can begin.
 		{:else if $mode === 'draw-track'}
 			{$drawingPointsStore.length === 0 ? 'Tap the map to start a route.' : $drawingPointsStore.length === 1 ? '1 point added. Tap a different point.' : `${$drawingPointsStore.length} points · Add another or finish.`}

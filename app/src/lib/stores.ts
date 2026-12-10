@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 export const mapLoaded = writable(false);
+export const webglUnavailable = writable(false);
 export const mapError = writable<string | null>(null);
 export const mode = writable<Mode>('none');
 export const leftPanelMode = writable<LeftPanelMode>('construction');

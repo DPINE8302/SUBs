@@ -8,7 +8,7 @@ import AboutModal from '$lib/ui/panels/AboutModal.svelte';
 import JourneyPlannerPanel from '$lib/ui/panels/JourneyPlannerPanel.svelte';
 import AnalyticsPanel from '$lib/ui/panels/AnalyticsPanel.svelte';
 import DemandDetailsPanel from '$lib/ui/panels/DemandDetailsPanel.svelte';
-import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode } from '$lib/stores';
+import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode, webglUnavailable } from '$lib/stores';
 import type { LeftPanelMode } from '$lib/types';
 import { onMount } from 'svelte';
 import { initSimulationBridge } from '$lib/sim/bridge';
@@ -52,6 +52,13 @@ function toggleLayers() {
 		<MapView />
 	</div>
 
+	{#if $webglUnavailable}
+		<div class="map-unavailable" role="status">
+			<strong>Map unavailable</strong>
+			<p>This browser couldn’t start WebGL. Open this page in a browser with hardware acceleration to build on the map. The demo network and simulation still run here.</p>
+		</div>
+	{/if}
+
 	<div class="dashboard">
 		<div class="workspace">
 			<section class="control-rail" aria-label="Network controls">
@@ -89,7 +96,7 @@ function toggleLayers() {
 			<p class="network-count" aria-live="polite">
 				{$linesStore.features.length} routes · {$stationsStore.features.length} stations
 			</p>
-			{#if !$mapLoaded}<p class="map-loading" role="status">Loading map…</p>{/if}
+			{#if !$mapLoaded && !$webglUnavailable}<p class="map-loading" role="status">Loading map…</p>{/if}
 			<BottomHud />
 		</div>
 	</div>
@@ -125,6 +132,8 @@ function toggleLayers() {
 	.data-panel :global(section) { margin-top: 8px; }
 	.bottom-bar { display: flex; gap: 7px; flex-direction: column; align-items: center; flex-shrink: 0; }
 	.network-count,.map-loading { margin: 0; padding: 4px 9px; font-size: .72rem; }
+	.map-unavailable { position: absolute; z-index: 1; pointer-events: none; inset: 50% auto auto 50%; transform: translate(-50%,-50%); width: min(340px, calc(100% - 32px)); padding: 16px; border-radius: 12px; background: #18212b; border: 1px solid #34404f; color: #eaf0f8; }
+	.map-unavailable p { margin: 6px 0 0; color: #bdcddd; font-size: .86rem; }
 	.dialog-layer { padding: 12px; }
 	.dialog-layer :global(.glass-panel) { max-height: calc(100dvh - 24px); overflow: auto; }
 	:global(.mapboxgl-ctrl-bottom-right) { bottom: 80px; }
@@ -139,7 +148,7 @@ function toggleLayers() {
 		.layer-rail.mobile-open { display: block; width: 100%; position: absolute; top: 105px; left: 8px; width: min(420px, calc(100% - 16px)); max-height: 34dvh; overflow: auto; }
 		.tool-content { max-height: 31dvh; }
 		.tool-content :global(section) { margin-top: 0; }
-		:global(.mapboxgl-ctrl-bottom-right) { bottom: 91px; }
+		:global(.mapboxgl-ctrl-bottom-right), :global(.mapboxgl-ctrl-bottom-left) { bottom: 91px; }
 	}
 	@media (max-height: 480px) {
 		.tool-content { max-height: 28dvh; }

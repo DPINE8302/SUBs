@@ -15,6 +15,7 @@ import {
 	demandStore,
 	usingFallbackStyle,
 	mapLoaded,
+	webglUnavailable,
 	mapError,
 	layerVisibilityStore,
 	mode,
@@ -43,6 +44,7 @@ export class MapController {
 	constructor(private container: HTMLElement) {}
 
 	init(settings: MapSettings) {
+		webglUnavailable.set(false);
 		mapboxgl.accessToken = settings.token;
 		mapError.set(null);
 		if (!settings.token && (!settings.styleUrl || settings.styleUrl.startsWith('mapbox://'))) {
@@ -86,15 +88,23 @@ export class MapController {
 
 	private instantiateFallback() {
 		this.destroy();
-		this.map = new mapboxgl.Map({
-			container: this.container,
-			style: FALLBACK_RASTER_STYLE,
-			center: DEFAULT_CENTER,
-			zoom: DEFAULT_ZOOM,
-			attributionControl: false
-		});
-		usingFallbackStyle.set(true);
-		this.registerHandlers();
+		try {
+			this.map = new mapboxgl.Map({
+				container: this.container,
+				style: FALLBACK_RASTER_STYLE,
+				center: DEFAULT_CENTER,
+				zoom: DEFAULT_ZOOM,
+				attributionControl: true
+			});
+			usingFallbackStyle.set(true);
+			this.registerHandlers();
+		} catch {
+			this.map = null;
+			usingFallbackStyle.set(false);
+			mapLoaded.set(false);
+			webglUnavailable.set(true);
+			mapError.set('The map could not start. Use a browser with WebGL and hardware acceleration.');
+		}
 	}
 
 	private registerHandlers() {
@@ -114,6 +124,16 @@ export class MapController {
 			}
 		});
 
+		this.map.on('webglcontextlost', () => {
+			mapLoaded.set(false);
+			webglUnavailable.set(true);
+			mapError.set('The graphics connection was lost.');
+		});
+		this.map.on('webglcontextrestored', () => {
+			webglUnavailable.set(false);
+			mapError.set(null);
+			mapLoaded.set(true);
+		});
 		this.map.on('mousemove', (event) => this.onMouseMove(event));
 		this.map.on('click', (event) => this.onMapClick(event));
 	}
