@@ -1,3 +1,4 @@
+import {CORRIDOR,emptyRush,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore} from './rush-hour';
 
 
 import maplibregl from 'maplibre-gl';
@@ -85,6 +86,10 @@ let journeyAnimationId: number;
 let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;route?:JourneyRoute;reason?:string} | null = null;
+const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
+let rushState:RushScore=emptyRush();
+let rushCard:HTMLElement|undefined;
+let suppressSave=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
@@ -185,7 +190,7 @@ function currentLayout(): Layout {
 }
 
 function storeLayout() {
-    if (!draftStatus) return;
+    if (!draftStatus||suppressSave) return;
     try {
         const remote = loadDraft(localStorage);
         if (remote && remote.savedAt > lastSavedTimestamp) {
@@ -479,6 +484,7 @@ function handleLayerToggle() {
 }
 
 function setPlaying(play: boolean) {
+    if (play && RUSH_MODE && rushState.done) return;
     if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
         setLeftPanelMode('construction');
         if (modeHint) modeHint.textContent = 'Connect two stations first, or tap Play demo route to try a working line.';
@@ -486,6 +492,7 @@ function setPlaying(play: boolean) {
     }
     isPlaying = play;
     renderFirstService();
+    renderRush();
     if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
     playBtn.style.display = isPlaying ? 'none' : 'block';
     pauseBtn.style.display = isPlaying ? 'block' : 'none';
@@ -948,13 +955,102 @@ function escapeHtml(text: unknown): string {
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
+function changeFleet(line:Feature<LineString>,delta:number){
+    const count=fleetSize(line.properties.fleet)+delta;
+    if(count<1||count>MAX_FLEET||rushState.done)return;
+    if(RUSH_MODE&&delta>0){
+        if(simulationProgress.budget<TRAIN_PURCHASE){
+            showErrorBanner('Not enough money for another train in this challenge.');
+            return;
+        }
+        payForConstruction(TRAIN_PURCHASE);
+    }
+    line.properties.fleet=count;
+    fleetChangeMessage=count<(serviceCounts[String(line.id)]?.active??count)
+        ? 'Trains leave service at a terminal after everyone gets off.' : '';
+    simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
+    storeLayout();renderRush();
+    if(leftPanelMode==='route-details')renderRouteDetailsPanel();
+}
+function renderRush(){
+    if(!rushCard)return;
+    const line=lines.features.find(l=>l.id===1);
+    const read=(selector:string)=>rushCard!.querySelector<HTMLElement>(selector)!;
+    const write=(selector:string,value:string)=>{const el=read(selector);if(el.textContent!==value)el.textContent=value;};
+    write('[data-rush-title]',rushState.done?(rushState.passed?'Rush hour cleared':'Rush hour missed'):isPlaying?'Rush hour in progress':'Beat the morning rush');
+    write('[data-rush-budget]',formatCurrency(simulationProgress.budget));
+    write('[data-rush-arrivals]',formatNumber(rushState.arrived)+' / '+RUSH_RIDERS);
+    write('[data-rush-share]',Math.round(railShare(rushState)*100)+'% / '+Math.round(RUSH_SHARE*100)+'%');
+    write('[data-rush-trips]',`Rail ${rushState.rail} · Drive ${rushState.car} · Walk ${rushState.walk}`);
+    write('[data-rush-fleet]',line?String(fleetSize(line.properties.fleet)):'—');
+    write('[data-rush-hint]',rushState.done?(rushState.passed?'You met the ridership, mode-share and budget targets.':'Too few commuters chose rail or arrived on time. Try more trains or shorter departures.')
+        :'Reach both targets by 07:35. Each extra train costs $18M.');
+    const plus=read('[data-rush-add]') as HTMLButtonElement;
+    plus.disabled=!line||rushState.done||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
+    const button=read('[data-rush-run]') as HTMLButtonElement;
+    button.disabled=!lines.features.length;
+    button.textContent=rushState.done?'Retry this network':isPlaying?'Pause rush hour':'Run rush hour';
+    if(playBtn)playBtn.disabled=rushState.done;
+    rushCard.dataset.outcome=rushState.done?(rushState.passed?'pass':'fail'):'active';
+}
+function prepareRush(replay=false){
+    rushState=emptyRush();
+    const budget=replay?simulationProgress.budget:RUSH_BUDGET;
+    simulationProgress={simTime:RUSH_START,budget};
+    updateProgressDisplay();
+    simulationWorker.postMessage({type:'SET_RUSH',payload:{enabled:true}});
+    simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
+    if(!replay&&lines.features.length===0&&stations.features.length===0){
+        const coords=CORRIDOR.map(s=>s.coords);
+        loadScenario(normalizeLayout({
+            stations:CORRIDOR.map(s=>({id:s.id,type:'Feature',geometry:{type:'Point',coordinates:s.coords},properties:{id:s.id,name:s.name,cost:0}})),
+            lines:[{id:1,type:'Feature',geometry:{type:'LineString',coordinates:coords},properties:{id:1,color:'#52d6a8',fleet:1,interval:360,cost:0}}]
+        }),true);
+    }else updateSimulationNetwork(false);
+    storeLayout();renderRush();
+}
+function renderRushEntry(){
+    if(!RUSH_MODE){
+        const link=document.createElement('a');
+        link.className='rush-entry';link.textContent='Play Rush Hour challenge';
+        link.href='?challenge=rush&map=simple';
+        constructionPanel.appendChild(link);return;
+    }
+    rushCard=document.createElement('section');
+    rushCard.className='rush-card';
+    rushCard.innerHTML=`<div class="mission-kicker">THON BURI → SATHON · 07:00–07:35</div>
+    <h3 data-rush-title>Beat the morning rush</h3>
+    <div class="rush-metrics"><div><small>Rail arrivals</small><strong data-rush-arrivals></strong></div>
+    <div><small>Choose rail</small><strong data-rush-share></strong></div><div><small>Budget left</small><strong data-rush-budget></strong></div></div>
+    <p data-rush-hint></p>
+    <div class="rush-controls"><button type="button" data-rush-add>+ Train · <span data-rush-fleet></span></button>
+    <button type="button" data-rush-run>Run rush hour</button></div>
+    <p data-rush-trips></p><div class="rush-links"><a href="?map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
+    constructionPanel.appendChild(rushCard);
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=()=>{
+        const line=lines.features.find(l=>l.id===1);
+        if(line)changeFleet(line,1);
+    };
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
+        if(rushState.done){prepareRush(true);return;}
+        setPlaying(!isPlaying);
+    };
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
+        try{suppressSave=true;localStorage.removeItem(DRAFT_KEY);window.location.reload();}catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
+    };
+    renderRush();
+}
 function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `Line ${line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
         connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
+    if(RUSH_MODE&&simulationProgress.budget<2*TRAIN_PURCHASE){
+        showErrorBanner('An express fleet requires two trains ($36M) in this challenge.');return;
+    }
     if(isPlaying)setPlaying(false);
+    if(RUSH_MODE)payForConstruction(2*TRAIN_PURCHASE);
     const id=nextLineId++;
     lines.features.push({type:'Feature',id,geometry:line.geometry,
         properties:{...line.properties,id,sharedWith:line.id,fleet:2,interval:0,cost:0,color:'#f0ad67'}});
@@ -983,7 +1079,7 @@ function renderRouteDetailsPanel() {
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line ? `<div class="fleet-card">
                 <p class="mode-hint" data-service-pattern></p>
-                <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':'Add express service'}</button>
+                <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
                 <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
                 <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
@@ -1014,16 +1110,7 @@ function renderRouteDetailsPanel() {
             storeLayout();renderRouteDetailsPanel();
         };
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
-            btn.onclick = () => {
-                if (!line || btn.disabled) return;
-                const count = fleetSize(line.properties.fleet) + Number(btn.dataset.fleet);
-                line.properties.fleet = count;
-                fleetChangeMessage = count < (serviceCounts[String(line.id)]?.active ?? count)
-                    ? 'Trains leave service at a terminal after everyone gets off.' : '';
-                simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
-                storeLayout();
-                renderRouteDetailsPanel();
-            };
+            btn.onclick=()=>{if(line&&!btn.disabled)changeFleet(line,Number(btn.dataset.fleet));};
         }
     }
     if (!line) return;
@@ -1199,13 +1286,14 @@ function renderUI() {
     constructionPanel.className = 'panel-content';
     leftPanelContainer.appendChild(constructionPanel);
     
-    constructionPanel.innerHTML = `<h3>Construction</h3>`;
+    constructionPanel.innerHTML = RUSH_MODE?'':`<h3>Construction</h3>`;
+    renderRushEntry();
     missionMarkup = document.createElement('div');
     missionMarkup.className = 'mission-card';
     missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p>';
     practiceButton = missionMarkup.querySelector('button');
     practiceButton.addEventListener('click', togglePracticeSites);
-    constructionPanel.appendChild(missionMarkup);
+    if(!RUSH_MODE)constructionPanel.appendChild(missionMarkup);
     demoButton = document.createElement('button');
     demoButton.className = 'demo-button';
     demoButton.type = 'button';
@@ -1218,7 +1306,7 @@ function renderUI() {
     expressDemoButton.onclick=()=>startDemo(true);
     const demoActions=document.createElement('div');
     demoActions.className='demo-actions';demoActions.append(demoButton,expressDemoButton);
-    constructionPanel.appendChild(demoActions);
+    if(!RUSH_MODE)constructionPanel.appendChild(demoActions);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -1626,6 +1714,11 @@ function initializeLayers() {
     practiceButton.disabled = false;
     demoButton.disabled = false;expressDemoButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
+    if(RUSH_MODE){
+        const bounds=new maplibregl.LngLatBounds(CORRIDOR[0].coords as [number,number], CORRIDOR[2].coords as [number,number]);
+        const phone=matchMedia('(max-width:700px)').matches;
+        map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
+    }
 }
 function startSchematic() {
     ++mapGeneration;
@@ -1769,6 +1862,11 @@ function initSimulationWorker() {
             if(fareText)fareText.textContent='$'+fareReceipts.toFixed(2);
             simulationProgress = normalizeProgress({ simTime, budget });
             updateProgressDisplay();
+            if(RUSH_MODE&&payload.rush){
+                rushState=payload.rush;
+                if(rushState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}
+                renderRush();
+            }
             if (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000) {
                 storeLayout();
             }
@@ -1869,7 +1967,10 @@ async function main() {
     } catch {
         draftStatus.textContent = 'Saved layout could not be read. Import a backup or start a new layout.';
     }
-    offerEditionMigration();
+    if(RUSH_MODE){
+        if(lines.features.length||stations.features.length)prepareRush(true);
+        else prepareRush();
+    }else offerEditionMigration();
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });

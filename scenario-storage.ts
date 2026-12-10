@@ -1,5 +1,6 @@
 import { departureInterval, fleetSize } from './service-fleet.ts';
-export const DRAFT_KEY = 'subway-builder.layout.v1';
+export const DRAFT_KEY = typeof location!=='undefined' && new URLSearchParams(location.search).get('challenge')==='rush'
+    ? 'bangkok-transit.rush.v1' : 'subway-builder.layout.v1';
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;

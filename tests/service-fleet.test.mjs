@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
 import * as shared from '../shared-service.ts';
+import * as rushService from '../rush-hour.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
@@ -15,7 +16,7 @@ function harness() {
     const messages=[];
     let tick;
     const self={postMessage:msg=>messages.push(msg),setInterval:fn=>(tick=fn,1),clearInterval:()=>{tick=null}};
-    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:name.includes("shared-service")?shared:service});
+    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -91,4 +92,28 @@ test('express uses existing geometry, skips its middle stop, and cannot exist wi
     assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].lineId,2);
     w.send('PLAN_JOURNEY',{origin:x,destination:b,request:2});
     assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].lineId,1);
+});
+
+function playRush(fleet,interval) {
+    const w=harness();
+    const corridor=rushService.CORRIDOR;
+    const stations=corridor.map(s=>({type:'Feature',id:s.id,geometry:{type:'Point',coordinates:s.coords},properties:{id:s.id,name:s.name}}));
+    const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:corridor.map(s=>s.coords)},properties:{id:1,fleet,interval}}];
+    w.send('SET_RUSH',{enabled:true});
+    w.send('RESTORE_PROGRESS',{simTime:rushService.RUSH_START,budget:rushService.RUSH_BUDGET-(fleet-1)*rushService.TRAIN_PURCHASE});
+    w.send('UPDATE_NETWORK',{lines,stations,revision:2});
+    w.send('START');
+    for(let i=0;i<175;i++)w.tick();
+    return w.last('TICK').rush;
+}
+test('rush challenge can be lost or won by changing actual service',()=>{
+    const base=playRush(1,360),improved=playRush(4,120);
+    assert.equal(base.done,true);
+    assert.equal(improved.done,true);
+    assert.equal(base.passed,false,JSON.stringify(base));
+    assert.ok(base.rail>0&&base.car>0&&base.walk>0,JSON.stringify(base));
+    assert.equal(improved.passed,true,JSON.stringify(improved));
+    assert.ok(improved.arrived>base.arrived);
+    assert.ok(improved.car<base.car);
+    assert.equal(improved.rail+improved.car+improved.walk,500);
 });

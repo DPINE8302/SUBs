@@ -577,3 +577,18 @@ button,input,select { font-family: var(--font-text); }
 .demo-actions .express-demo { background:#263741;border-color:#597881 }
 .express-control { width:100%; margin:5px 0; }
 .express-control:disabled { opacity:.58;cursor:not-allowed; }
+
+.rush-entry { display:block; padding:10px 14px; border:1px solid #5eb598; border-radius:12px; color:#f2fff8; background:#184b40; min-height:44px; text-decoration:none;font-weight:750 }
+.rush-card { background:#122f35; border:1px solid #476b68; border-radius:12px; padding:9px; }
+.rush-card h3 { margin:3px 0 7px; }
+.rush-card p { color:#c6dcdb; font-size:.72rem; margin:6px 0; line-height:1.3; }
+.rush-card[data-outcome="pass"] { border-color:#64d3a7;background:#183b32; }
+.rush-card[data-outcome="fail"] { border-color:#bb8c68; }
+.rush-metrics { display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px; }
+.rush-metrics small { display:block; color:#bad2ce; font-size:.57rem; }
+.rush-metrics strong { color:#e0fff2; font-size:.84rem; }
+.rush-controls,.rush-links {display:flex;justify-content:space-between;align-items:center;gap:6px}
+.rush-controls button { flex:1;padding:4px;min-height:44px;color:#d9fff0; }
+.rush-controls [data-rush-run] { background:#205a4a; }
+.rush-links a { color:#9eeacb; font-size:.74rem; }
+.rush-links button { background:transparent; color:#c5ded8;font-size:.66rem;min-height:34px; }

@@ -1,3 +1,4 @@
+import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { servedStops } from './shared-service';
 import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
@@ -91,6 +92,9 @@ let nextIncidentId = 1;
 let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
+let rushEnabled=false;
+let rush=emptyRush();
+let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
 
 // Economic State
@@ -204,6 +208,13 @@ self.onmessage = (e) => {
             publishServiceState();
             break;
         }
+        case 'SET_RUSH':
+            rushEnabled=payload.enabled===true;
+            rush=emptyRush();
+            rushIndex=0;
+            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;dailyStationRidership={};dailyLineRidership={};
+                totalPassengerWaitTime=0;completedTrips=0;}
+            break;
         case 'SET_INTERVAL': {
             const line=simLines[payload.id];
             if(!line)break;
@@ -360,12 +371,16 @@ function simulationTick() {
         lastDayRollover = simTime;
     }
 
-    spawnPassengers(currentHour);
+    if(rushEnabled)spawnRush();else spawnPassengers(currentHour);
     updateTrains();
     updateEconomics();
     for (let i = trains.length - 1; i >= 0; i--) if (trains[i].retired) trains.splice(i,1);
     checkForIncidents();
 
+    if(rushEnabled&&simTime>=RUSH_END&&!rush.done){
+        rush.done=true;rush.passed=rushPass(rush,budget);
+        if(simulationInterval){self.clearInterval(simulationInterval);simulationInterval=null;}
+    }
     // Prepare data for main thread
     const trainFeatures = trains.map(t => {
         const coords = getPointAlongLine(simLines[t.lineId], t.distanceAlongLine);
@@ -392,6 +407,7 @@ function simulationTick() {
             services: serviceSnapshot(),
             totalRidership,
             transfersDelivered,
+            rush:rushEnabled?{...rush}:undefined,
             fareReceipts,
             budget,
             cashflowPerHour,
@@ -520,6 +536,7 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             totalPassengerWaitTime += simTime - p.spawnTime;
             completedTrips++;
             totalRidership++;
+            if(rushEnabled)rush.arrived++;
             if(p.currentLegIndex>1) transfersDelivered++;
             delete allPassengers[p.id];
 
@@ -602,6 +619,22 @@ function sampleDemandPoint() {
     return DEMAND_GRID!.features[low];
 }
 
+function spawnRush(){
+    if(simTime<RUSH_START||simTime>RUSH_DEMAND_END||rush.done)return;
+    for(let i=0;i<4;i++){
+        const {from,to,salt}=tripFor(rushIndex++);
+        const origin=findNearestStation(from),destination=findNearestStation(to);
+        const route=origin&&destination?findRoute(origin.id,destination.id):null;
+        const access=origin&&destination?(turfDistance(from,origin.coords)+turfDistance(to,destination.coords))/WALK_SPEED_MPS:Infinity;
+        const mode=chooseMode(turfDistance(from,to),access,route,salt);
+        rush[mode]++;
+        if(mode!=='rail'||!origin||!destination||!route?.legs.length)continue;
+        const passenger:Passenger={id:nextPassengerId++,originStationId:origin.id,destinationStationId:destination.id,route,
+            currentLegIndex:0,spawnTime:simTime,readyAt:simTime};
+        allPassengers[passenger.id]=passenger;
+        stationQueues[origin.id].push(passenger);
+    }
+}
 function spawnPassengers(hour: number) {
     if (!DEMAND_GRID || Object.keys(simStations).length === 0) return;
 
