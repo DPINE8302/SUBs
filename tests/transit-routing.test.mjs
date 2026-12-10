@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {findFastestJourney,TRANSFER_SECONDS} from '../transit-routing.ts';
+import {findFastestJourney,findAccessibleJourney,TRANSFER_SECONDS} from '../transit-routing.ts';
 const line=(id,stops,length,targetFleet)=>
     ({id,length,targetFleet,stationDistances:stops.map(([id,distance,index])=>({id,distance,index}))});
 const routeWith=(...lines)=>id=>lines.filter(l=>l.stationDistances.some(s=>s.id===id));
@@ -19,4 +19,20 @@ test('frequency affects wait and disconnected stations return null',()=>{
     assert.ok(findFastestJourney(1,2,routeWith(fast)).waitTime<findFastestJourney(1,2,routeWith(slow)).waitTime);
     assert.equal(findFastestJourney(1,3,routeWith(fast)),null);
     assert.equal(findFastestJourney(2,1,routeWith(slow)).legs[0].fromStationId,2);
+});
+
+test('a slightly farther served station beats a disconnected nearest stop',()=>{
+    const link=line(9,[[4,0],[7,1800]],1800,4);
+    const route=findAccessibleJourney([{id:2,meters:40},{id:4,meters:270}],
+        [{id:7,meters:130}],(a,b)=>findFastestJourney(a,b,routeWith(link)));
+    assert.equal(route.origin,4);
+    assert.equal(route.destination,7);
+    assert.equal(route.walkIn,270/1.4);
+});
+test('access search considers the walk at both ends and ignores out-of-range stations',()=>{
+    const link=line(9,[[4,0],[5,1400],[7,1800]],1800,4);
+    const routes=(a,b)=>findFastestJourney(a,b,routeWith(link));
+    const route=findAccessibleJourney([{id:4,meters:0}],[{id:5,meters:860},{id:7,meters:60}],routes);
+    assert.equal(route.destination,7);
+    assert.equal(findAccessibleJourney([{id:4,meters:1820}],[{id:7,meters:60}],routes),null);
 });

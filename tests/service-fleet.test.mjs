@@ -118,3 +118,24 @@ test('rush challenge can be lost or won by changing actual service',()=>{
     assert.ok(improved.car<base.car);
     assert.equal(improved.rail+improved.car+improved.walk,500);
 });
+
+test('planner returns a connected walk-and-ride when the closest stop is isolated',()=>{
+    const w=harness(), near=[a[0]-.003,a[1]], isolated={...stations[0],id:3,
+        geometry:{type:'Point',coordinates:near},properties:{id:3,name:'Isolated'}};
+    w.send('UPDATE_NETWORK',{lines,stations:[...stations,isolated],revision:2});
+    w.send('PLAN_JOURNEY',{origin:near,destination:b,request:77});
+    const plan=w.last('JOURNEY_PLAN_RESULT');
+    assert.equal(plan.request,77);
+    assert.equal(plan.route.legs[0].fromStationId,1);
+    assert.ok(plan.walkToStationTime>0);
+});
+test('running costs appear on the first tick, reconcile to budget, and are not fares',()=>{
+    const w=harness();
+    const budget=5e9;
+    w.send('RESTORE_PROGRESS',{simTime:0,budget});
+    w.send('START');w.tick();
+    const t=w.last('TICK');
+    assert.equal(t.fareReceipts,0);
+    assert.ok(t.operatingSpend>0 && t.simTime<3600);
+    assert.ok(Math.abs(budget-t.budget-t.operatingSpend)<.001);
+});

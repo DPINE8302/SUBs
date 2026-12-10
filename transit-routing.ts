@@ -51,3 +51,28 @@ export function findFastestJourney(origin:StopId, destination:StopId, linesBySto
     }
     return null;
 }
+
+// Keep the same rail-access decision in the planner and Sandbox. The nearest
+// stop is not necessarily useful: it could be unserved or on the wrong line.
+export const MAX_ACCESS_METERS = 1800;
+export const WALK_SPEED_MPS = 1.4;
+export type AccessStop = {id:StopId; meters:number};
+export function findAccessibleJourney(from:readonly AccessStop[],to:readonly AccessStop[],routeFor:(a:StopId,b:StopId)=>Itinerary|null){
+    let best:{origin:StopId;destination:StopId;walkIn:number;walkOut:number;route:Itinerary}|null=null;
+    let cost=Infinity;
+    for(const a of from){
+        if(!Number.isFinite(a.meters)||a.meters<0||a.meters>MAX_ACCESS_METERS)continue;
+        for(const b of to){
+            if(a.id===b.id||!Number.isFinite(b.meters)||b.meters<0||b.meters>MAX_ACCESS_METERS)continue;
+            const walkIn=a.meters/WALK_SPEED_MPS,walkOut=b.meters/WALK_SPEED_MPS;
+            const walk=walkIn+walkOut;
+            if(walk>=cost)continue;
+            const route=routeFor(a.id,b.id);
+            if(!route?.legs.length)continue;
+            const next=walk+route.totalTime+.37*route.waitTime+.39*route.transferTime;
+            if(next>=cost)continue;
+            cost=next;best={origin:a.id,destination:b.id,walkIn,walkOut,route};
+        }
+    }
+    return best;
+}

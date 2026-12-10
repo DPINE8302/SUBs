@@ -97,6 +97,7 @@ let suppressSave=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
+let operatingSpend=0;
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
 
@@ -147,6 +148,11 @@ function formatCurrency(value: number) {
 function formatCashflow(value: number) {
     const sign = value >= 0 ? '+' : '-';
     return `${sign}${formatCurrency(Math.abs(value))}/hr`;
+}
+
+function formatLedger(value:number,signed=false) {
+    const sign=value<0?'−':signed&&value>0?'+':'';
+    return sign+'$'+Math.abs(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 }
 
 function formatNumber(value: number) {
@@ -1248,8 +1254,13 @@ function renderRouteDetailsPanel() {
             ${RUSH_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
             <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
             <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div></div>`}
-            <div class="transfer-strip"><div><small>Trips with a transfer</small><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
-            <div><small>Fares this session</small><strong data-fare-receipts>$${fareReceipts.toFixed(2)}</strong></div></div>
+            <div class="transfer-strip" aria-label="Operating accounts, this session">
+              <div><small>Ticket sales</small><strong data-fare-receipts>${formatLedger(fareReceipts)}</strong></div>
+              <div><small>Running costs</small><strong data-running-cost>${formatLedger(operatingSpend)}</strong></div>
+              <div><small>Operating net</small><strong data-operating-net>${formatLedger(fareReceipts-operatingSpend,true)}</strong></div>
+            </div>
+            <p class="mode-hint">Fares arrive when riders reach their stop. Operating net excludes construction; the capital budget pays for new tracks.</p>
+            <div class="list-item"><span>Completed transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line ? `<div class="fleet-card">
@@ -1758,7 +1769,7 @@ function renderUI() {
         <span id="ridership-display"><small>Arrivals</small><span class="value">0</span></span>
         <span id="wait-time-display" title="Average time from appearing at a station to arriving at the destination"><small>Trip time</small><span class="value">0s</span></span>
         <span><small>Trains</small><span class="value" id="trains-count">0</span></span>
-        <span id="time-display">00:00</span>
+        <span id="time-display" title="Game time: one real second is two game minutes">00:00</span>
         <div class="play-controls">
             <button id="play-btn" type="button" aria-label="Run">${icon('<path d="M9 5v14l11-7z" fill="currentColor"/>')}</button>
             <button id="pause-btn" type="button" aria-label="Pause" style="display:none">${icon('<path d="M9 5v14m6-14v14" stroke-width="3"/>')}</button>
@@ -2093,7 +2104,12 @@ function initSimulationWorker() {
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);
-            if(fareText)fareText.textContent='$'+fareReceipts.toFixed(2);
+            if(fareText)fareText.textContent=formatLedger(fareReceipts);
+            operatingSpend=payload.operatingSpend??0;
+            const runningText=document.querySelector('[data-running-cost]');
+            const netText=document.querySelector('[data-operating-net]');
+            if(runningText)runningText.textContent=formatLedger(operatingSpend);
+            if(netText)netText.textContent=formatLedger(fareReceipts-operatingSpend,true);
             simulationProgress = normalizeProgress({ simTime, budget });
             updateProgressDisplay();
             if(RUSH_MODE&&payload.rush){

@@ -1,7 +1,7 @@
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { servedStops } from './shared-service';
-import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
+import { findFastestJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
@@ -93,6 +93,7 @@ let nextIncidentId = 1;
 let totalRidership = 0;
 let transfersDelivered = 0;
 let fareReceipts = 0;
+let operatingSpend = 0;
 let sandboxModes:ModeCounts={rail:0,car:0,walk:0};
 let rushEnabled=false;
 let rush=emptyRush();
@@ -131,7 +132,7 @@ const FARE_PER_KM = 0.15; // $ per passenger-km
 const OPEX_PER_TRAIN_KM = 5; // $
 const OPEX_PER_STATION_HOUR = 50; // $
 const INCIDENT_RATE_PER_10K_KM = 0.5;
-const WALK_SPEED_MPS = 1.4;
+
 
 
 // --- HELPERS ---
@@ -214,7 +215,7 @@ self.onmessage = (e) => {
             rushEnabled=payload.enabled===true;
             rush=emptyRush();
             rushIndex=0;
-            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;dailyStationRidership={};dailyLineRidership={};
+            if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;operatingSpend=0;dailyStationRidership={};dailyLineRidership={};
                 totalPassengerWaitTime=0;completedTrips=0;}
             break;
         case 'SET_INTERVAL': {
@@ -399,7 +400,7 @@ function simulationTick() {
 
     const queueSizes: { [key: string]: number } = {};
     Object.keys(stationQueues).forEach(id => {
-        queueSizes[id] = stationQueues[id].length;
+        queueSizes[id] = stationQueues[id].reduce((count,p)=>count+Number(p.readyAt<=simTime),0);
     });
 
     self.postMessage({
@@ -415,6 +416,7 @@ function simulationTick() {
             rush:rushEnabled?{...rush}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
             fareReceipts,
+            operatingSpend,
             budget,
             cashflowPerHour,
             avgWaitTime: completedTrips > 0 ? totalPassengerWaitTime / completedTrips : 0,
@@ -660,19 +662,30 @@ function spawnPassengers(hour:number){
         }
         const distance=turfDistance(from,to);
         if(distance<50)continue;
-        const origin=findNearestStation(from),destination=findNearestStation(to);
-        const fromWalk=origin?turfDistance(from,origin.coords):Infinity,toWalk=destination?turfDistance(to,destination.coords):Infinity;
-        const route=origin&&destination&&origin.id!==destination.id&&Math.max(fromWalk,toWalk)<=1800?
-            findRoute(origin.id,destination.id):null;
-        const mode=sandboxMode(distance,(fromWalk+toWalk)/WALK_SPEED_MPS,route,Math.random(),hour);
+        const trip=accessibleRail(from,to);
+        const mode=sandboxMode(distance,trip?trip.walkIn+trip.walkOut:Infinity,trip?.route??null,Math.random(),hour);
         sandboxModes[mode]++;
-        if(mode!=='rail'||!origin||!destination||!route?.legs.length||stationQueues[origin.id].length>=1500)continue;
-        const passenger:Passenger={id:nextPassengerId++,originStationId:origin.id,destinationStationId:destination.id,
-            route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime};
+        if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
+        const passenger:Passenger={id:nextPassengerId++,originStationId:trip.origin,destinationStationId:trip.destination,
+            route:trip.route,currentLegIndex:0,spawnTime:simTime,readyAt:simTime+trip.walkIn};
         allPassengers[passenger.id]=passenger;
-        stationQueues[origin.id].push(passenger);
+        stationQueues[trip.origin].push(passenger);
     }
 }
+function nearbyServedStops(coords:number[]):AccessStop[]{
+    const candidates:AccessStop[]=[];
+    for(const station of Object.values(simStations)){
+        if(![...station.lines].some(id=>simLines[id]?.stationDistances.length>=2))continue;
+        const meters=turfDistance(coords,station.coords);
+        if(meters<=MAX_ACCESS_METERS)candidates.push({id:station.id,meters});
+    }
+    return candidates.sort((a,b)=>a.meters-b.meters).slice(0,4);
+}
+
+function accessibleRail(from:number[],to:number[]){
+    return findAccessibleJourney(nearbyServedStops(from),nearbyServedStops(to),findRoute);
+}
+
 function findRoute(originId:string|number,destId:string|number):Itinerary|null {
     const key=JSON.stringify([originId,destId]);
     if(journeyCache.has(key))return journeyCache.get(key)??null;
@@ -687,6 +700,7 @@ function findRoute(originId:string|number,destId:string|number):Itinerary|null {
 function updateEconomics() {
     const opexThisTick = (totalTrainKm * OPEX_PER_TRAIN_KM) + (Object.keys(simStations).length * OPEX_PER_STATION_HOUR + trains.length * TRAIN_CREW_PER_HOUR) / 3600 * TICK_SECONDS;
     totalOpex += opexThisTick;
+    operatingSpend += opexThisTick;
     budget -= opexThisTick;
     totalTrainKm = 0; // Reset for next tick calculation
 
@@ -746,15 +760,16 @@ function generateIncident() {
 // --- JOURNEY PLANNER & ANALYTICS ---
 
 function handlePlanJourney(originCoords:number[],destCoords:number[],request:number) {
-    const originStation=findNearestStation(originCoords),destStation=findNearestStation(destCoords);
     const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...result}});
-    if(!originStation||!destStation){reply({reason:'Build and connect at least two stations first.'});return;}
-    if(originStation.id===destStation.id){reply({reason:'Both points are closest to the same station. Try a longer trip.'});return;}
-    const route=findRoute(originStation.id,destStation.id);
-    if(!route){reply({reason:'No rail connection. Link these stops or add an interchange.'});return;}
+    const trip=accessibleRail(originCoords,destCoords);
+    if(!trip){
+        reply({reason:'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.'});
+        return;
+    }
+    const {route}=trip;
     reply({
-        walkToStationTime:turfDistance(originCoords,originStation.coords)/WALK_SPEED_MPS,
-        walkFromStationTime:turfDistance(destCoords,destStation.coords)/WALK_SPEED_MPS,
+        walkToStationTime:trip.walkIn,
+        walkFromStationTime:trip.walkOut,
         route:{...route,legs:route.legs.map(leg=>{
             const {coords}=simLines[leg.lineId];
             const path=coords.slice(Math.min(leg.fromIndex,leg.toIndex),Math.max(leg.fromIndex,leg.toIndex)+1);

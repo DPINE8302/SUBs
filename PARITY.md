@@ -16,3 +16,7 @@ Next engineering milestone: add a playable budget/operations constraint such as 
 ## Visual acceptance: paper dispatch
 
 The 390×844 and 320×640 touch walkthrough checks the real map surface with the inspector closed and with Sam Yan selected. The station sheet is 119px tall; the unobscured map above it is about 79% and 72% respectively. Verify both line badges are tappable, map settings remain reachable, saved state still reloads, and the railroad overlay is not flattened into the basemap. The rendered demo legitimately has two local services, unlike the concept's example local-and-express pairing. Central Bangkok detail is bundled for reliable first load; use Street map for broader coverage. Full-corridor camera composition and wider online style parity remain separate from gameplay parity.
+
+## Journey access and earnings
+
+Sandbox riders and the journey planner now compare up to four nearby served stops at each end (within 1.8 km), rather than rejecting the trip when the nearest stop is disconnected. The comparison includes both walks, expected wait and transfers. Sandbox riders walk to the platform before being counted as waiting. Rush Hour keeps the original fixed corridor and scoring for comparable repeats. Service control now shows ticket receipts, operating costs and operating net immediately; capital spending is separate. This does not yet make ticket revenue fund construction or implement an individual timetable.
