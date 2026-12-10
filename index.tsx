@@ -14,6 +14,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective, connectedTrackCount } from './first-service';
+import { BLUE_CORRIDOR_COST, blueCorridorLayout } from './blue-corridor';
 import { connectedStopCount } from './shared-service';
 import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
@@ -25,6 +26,9 @@ const PRACTICE_SITES = [
 let practiceMarkers: Array<{remove:()=>void}> = [];
 let demoButton: HTMLButtonElement;
 let expressDemoButton:HTMLButtonElement;
+let blueCorridorCard:HTMLElement;
+let blueCorridorButton:HTMLButtonElement;
+let blueCorridorError:HTMLElement;
 let mapModeButton: HTMLButtonElement;
 let missionMarkup: HTMLDivElement;
 let practiceButton: HTMLButtonElement;
@@ -337,10 +341,44 @@ function startDemo(express=false) {
     renderFirstService();
 }
 
+function canStartBlueCorridor() {
+    return !RUSH_MODE && !lines.features.length && !stations.features.length && mode==='none';
+}
+
+function startBlueCorridor() {
+    if (!canStartBlueCorridor() || !map?.getSource('lines')) return;
+    try {
+        const saved=loadDraft(localStorage);
+        if (saved&&(saved.savedAt>lastSavedTimestamp || saved.layout.lines.length || saved.layout.stations.length)) {
+            blueCorridorError.textContent='Another Sandbox layout is saved. Refresh to restore it; it has not been replaced.';
+            return;
+        }
+    } catch {
+        blueCorridorError.textContent='The existing browser save could not be checked. It has not been replaced.';
+        return;
+    }
+    if (BLUE_CORRIDOR_COST>simulationProgress.budget) {
+        blueCorridorError.textContent='The Sandbox balance cannot fund the Blue Line starter.';
+        return;
+    }
+    const layout=blueCorridorLayout();
+    setPlaying(false);
+    removePracticeSites();
+    payForConstruction(BLUE_CORRIDOR_COST);
+    loadScenario(layout);
+    const bounds=new maplibregl.LngLatBounds();
+    for (const point of layout.lines[0].geometry.coordinates) bounds.extend(point);
+    const phone=matchMedia('(max-width:700px)').matches;
+    map.fitBounds(bounds,{padding:phone?{top:126,bottom:220,left:28,right:28}:{top:105,bottom:120,left:100,right:90},
+        maxZoom:13.25,duration:0});
+    setPlaying(true);
+}
+
 function renderFirstService() {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
     if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
+    if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     const signature = JSON.stringify(goal);
     if (signature === missionSignature) return;
@@ -379,6 +417,7 @@ function updateDrawingUIState() {
     if (finishLineBtn) finishLineBtn.disabled = drawingLinePoints.length < 2;
     if(quickUndo)quickUndo.disabled=drawingLinePoints.length<1;
     if(quickFinish)quickFinish.disabled=drawingLinePoints.length<2;
+    if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     if(!modeHint)return;
     const hints: Record<Mode, string> = {
         none: lines.features.length && stations.features.length >= 2
@@ -1658,6 +1697,14 @@ function renderUI() {
     const demoActions=document.createElement('div');
     demoActions.className='demo-actions';demoActions.append(demoButton,expressDemoButton);
     if(!RUSH_MODE)constructionPanel.appendChild(demoActions);
+    blueCorridorCard=document.createElement('div');
+    blueCorridorCard.className='blue-corridor-card';
+    blueCorridorCard.innerHTML=`<button type="button" class="demo-button" aria-describedby="blue-corridor-note" disabled>Play MRT Blue Line corridor</button>
+      <p class="local-draft-note" id="blue-corridor-note">Hua Lamphong to Tha Phra · Six mapped stops · ${formatCurrency(BLUE_CORRIDOR_COST)} in-game build cost. Train service is simulated. <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a></p><p class="local-draft-note blue-corridor-error" role="alert"></p>`;
+    blueCorridorButton=blueCorridorCard.querySelector('button')!;
+    blueCorridorError=blueCorridorCard.querySelector('[role=alert]')!;
+    blueCorridorButton.onclick=startBlueCorridor;
+    if(!RUSH_MODE)constructionPanel.appendChild(blueCorridorCard);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -2114,7 +2161,7 @@ function initializeLayers() {
     handleLayerToggle();
     updateDrawingUIState();
     practiceButton.disabled = false;
-    demoButton.disabled = false;expressDemoButton.disabled=false;
+    demoButton.disabled = false;expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
     if(RUSH_MODE){
         const bounds=new maplibregl.LngLatBounds(CORRIDOR[0].coords as [number,number], CORRIDOR[2].coords as [number,number]);
@@ -2192,7 +2239,7 @@ async function loadPublicBasemap(fallback: unknown) {
 async function initMap(preferStreet=false) {
     const generation=++mapGeneration;
     uiContainer.dataset.mapReady='false';
-    practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;
+    practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;blueCorridorButton.disabled=true;
     if(!preferStreet&&new URLSearchParams(location.search).get('map')!=='street'&&!readMapSetting('mapStyleUrl')){startSchematic();return;}
     const styleUrl=readMapSetting('mapStyleUrl');
     const accessToken=readMapSetting('mapAccessToken');

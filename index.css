@@ -833,3 +833,11 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
  .map-actions .map-shortcuts{display:inline-flex;align-items:center;gap:5px;color:#304d45;background:#fcf8f0;border:1px solid #b5c3b8;border-radius:8px;padding:6px 8px;font-size:.7rem;white-space:nowrap}
  .map-actions .map-shortcuts kbd{border:1px solid #aeb8ac;border-bottom-width:2px;border-radius:4px;background:#fffdf6;padding:2px 5px;color:#172b37;font:700 .65rem ui-monospace,monospace}
 }
+
+.blue-corridor-card { margin:8px 0 10px }
+.blue-corridor-card .demo-button { width:100%; font-size:.8rem }
+.blue-corridor-card .local-draft-note { color:inherit; opacity:.86; margin-top:5px }
+.blue-corridor-card a { color:inherit; text-underline-offset:.16em }
+
+.blue-corridor-card .blue-corridor-error { font-weight:650 }
+.blue-corridor-error:empty { margin:0 }

@@ -17,6 +17,7 @@ import * as shared from '../shared-service.ts';
 import * as rushService from '../rush-hour.ts';
 import * as sandbox from '../sandbox-demand.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
+import {blueCorridorLayout, BLUE_CORRIDOR_COST, BLUE_CORRIDOR_INTERVAL} from '../blue-corridor.ts';
 const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
 const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1}}];
@@ -26,11 +27,11 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc,{self,URL,Math:math,exports:{},require:(name)=>name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations}); function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
-    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count};
+    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines()};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -279,4 +280,25 @@ test('a custom Bangkok line away from demo anchors attracts local riders without
     assert.equal(bad.totalRidership,0);
     assert.equal(bad.fareReceipts,0);
     assert.equal(bad.catchmentDemand.attempts,0);
+});
+
+test('the mapped MRT corridor is one timed local service serving all six stations in order',()=>{
+    const {lines,stations}=blueCorridorLayout();
+    assert.equal(lines[0].geometry.coordinates.length,90);
+    assert.equal(lines[0].properties.cost+stations.reduce((sum,s)=>sum+s.properties.cost,0),BLUE_CORRIDOR_COST);
+    const w=harness();
+    w.send('BUILD_INFRASTRUCTURE',{cost:BLUE_CORRIDOR_COST});
+    w.send('UPDATE_NETWORK',{lines,stations,revision:2});
+    const {lines:simLines,stations:simStops}=w.inspectLines();
+    const served=Array.from(simLines[1].stationDistances);
+    assert.deepEqual(served.map(stop=>simStops[stop.id].name),
+        ['BL28 Hua Lamphong','BL29 Wat Mangkon','BL30 Sam Yot','BL31 Sanam Chai','BL32 Itsaraphap','BL01 Tha Phra']);
+    assert.deepEqual(served.map(stop=>stop.index),[0,10,19,43,66,89]);
+    assert.ok(Math.abs(simLines[1].length-6163.43)<1);
+    assert.equal(w.last('SERVICE_STATE')[1].active,4);
+    w.send('START');
+    for(let i=0;i<90;i++)w.tick();
+    const events=w.last('TICK').services[1].recent;
+    assert.ok(events.some(d=>d.stationId===1)&&events.some(d=>d.stationId===6));
+    assert.ok(events.every(d=>d.at%BLUE_CORRIDOR_INTERVAL===0));
 });
