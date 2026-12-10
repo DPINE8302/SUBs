@@ -1,5 +1,5 @@
 <script lang="ts">
-import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId } from '$lib/stores';
+import { mapControllerStore, drawingPointsStore, linesStore, mode, selectedLineId, mapLoaded } from '$lib/stores';
 import { calculateLineCost } from '$lib/map/cost';
 import { ROUTE_COLORS } from '$lib/map/constants';
 import type { BuildMethod, TrackCount, Feature } from '$lib/types';
@@ -9,9 +9,9 @@ import { onDestroy } from 'svelte';
 import { get } from 'svelte/store';
 
 const buildModeButtons = [
-	{ label: '🛤️ Build Tracks', value: 'draw-track' as const },
-	{ label: '🚉 Build Station', value: 'place-station' as const },
-	{ label: '🗑️ Delete', value: 'delete' as const }
+	{ label: 'Build tracks', value: 'draw-track' as const },
+	{ label: 'Build station', value: 'place-station' as const },
+	{ label: 'Delete', value: 'delete' as const }
 ];
 
 const buildMethods: BuildMethod[] = ['cut-and-cover', 'tbm', 'viaduct'];
@@ -36,6 +36,7 @@ $: {
 
 function toggleMode(nextMode: typeof buildModeButtons[number]['value']) {
 	const current = $mode;
+	if (current === 'draw-track' && nextMode !== 'draw-track') controller?.cancelDrawing();
 	mode.set(current === nextMode ? 'none' : nextMode);
 }
 
@@ -99,13 +100,15 @@ function selectBuildMethod(next: BuildMethod) {
 	}
 </script>
 
-<div class="glass-panel space-y-5 p-6 shadow-hud" transition:fly={{ x: -12, duration: 160, easing: cubicOut }}>
-	<h3 class="panel-heading text-xl">🏗️ Construction</h3>
+<div class="glass-panel construction-panel p-4 shadow-hud" transition:fly={{ x: -12, duration: 160, easing: cubicOut }}>
 
-	<div class="grid grid-cols-1 gap-3">
+
+	<div class="build-tools grid grid-cols-3 gap-2">
 		{#each buildModeButtons as button}
 			<button
-				class="emoji-btn px-4 py-3 text-left text-sm"
+				class="emoji-btn px-1 py-2 text-sm"
+				aria-pressed={$mode === button.value}
+				disabled={!$mapLoaded}
 				class:bg-old-money={$mode === button.value}
 				class:text-white={$mode === button.value}
 				on:click={() => toggleMode(button.value)}
@@ -115,12 +118,26 @@ function selectBuildMethod(next: BuildMethod) {
 		{/each}
 	</div>
 
+	<p class="build-hint" aria-live="polite">
+		{#if !$mapLoaded}
+			Waiting for the map before construction can begin.
+		{:else if $mode === 'draw-track'}
+			{$drawingPointsStore.length === 0 ? 'Tap the map to start a route.' : $drawingPointsStore.length === 1 ? '1 point added. Tap a different point.' : `${$drawingPointsStore.length} points · Add another or finish.`}
+		{:else if $mode === 'place-station'}
+			Tap the map to place a station. Choose Build station again to stop.
+		{:else if $mode === 'delete'}
+			Tap a station or route to remove it. Choose Delete again to stop.
+		{:else}
+			Draw a route or add a station. Press Play to run the network.
+		{/if}
+	</p>
 	{#if $mode === 'draw-track'}
-		<div class="space-y-4" transition:fade={{ duration: 120 }}>
-			<div class="flex items-center justify-between text-xs text-mist">
+		<div class="track-settings" transition:fade={{ duration: 120 }}>
+			<div class="route-cost flex items-center justify-between text-xs">
 				<span>Estimated Cost</span>
 				<span class="font-mono text-gilded">≈ {formatCurrency(costEstimate)}</span>
 			</div>
+		<details class="track-options"><summary>Track options</summary>
 		<div class="space-y-2">
 			<p class="text-xs uppercase tracking-wide text-mist">Track Count</p>
 			<div class="grid grid-cols-3 gap-2 text-xs">
@@ -160,6 +177,7 @@ function selectBuildMethod(next: BuildMethod) {
 					max="0"
 					step="1"
 					bind:value={elevation}
+					aria-label="Track elevation"
 					class="w-full accent-gilded"
 				/>
 			</div>
@@ -178,10 +196,11 @@ function selectBuildMethod(next: BuildMethod) {
 				{/each}
 			</div>
 		</div>
-			<div class="grid grid-cols-3 gap-2 text-sm">
-				<button class="emoji-btn px-3 py-2" on:click={handleUndo}>↩️ Undo</button>
-				<button class="emoji-btn px-3 py-2" on:click={handleCancel}>❌ Cancel</button>
-				<button class="emoji-btn px-3 py-2" on:click={handleFinish}>✅ Finish</button>
+			</details>
+			<div class="route-actions grid grid-cols-3 gap-2 text-sm">
+				<button class="emoji-btn px-3 py-2" disabled={$drawingPointsStore.length === 0} on:click={handleUndo}>Undo</button>
+				<button class="emoji-btn px-3 py-2" on:click={handleCancel}>Cancel</button>
+				<button class="emoji-btn finish-route px-3 py-2" disabled={$drawingPointsStore.length < 2} on:click={handleFinish}>Finish</button>
 			</div>
 		</div>
 	{/if}
@@ -196,5 +215,20 @@ function selectBuildMethod(next: BuildMethod) {
 />
 
 <style>
-/* active state handled via class bindings */
+
+.construction-panel { background: #171d25; border-color: #34404f; }
+.build-tools button,.route-actions button { min-height: 42px; line-height: 1.2; }
+.build-hint { margin: 9px 0 0; min-height: 2.4em; color: #c7d4e3; font-size: .75rem; }
+.track-settings { display: grid; gap: 7px; padding-top: 4px; }
+.route-cost { color: #c7d4e3; }
+.track-options summary { padding: 5px 0; cursor: pointer; color: #d2dcdd; font-size: .78rem; }
+.track-options > div { margin: 5px 0; }
+.emoji-btn:disabled { opacity: .45; cursor: not-allowed; }
+.finish-route:not(:disabled) { background: #365b49; color: white; }
+@media (max-width: 760px), (max-height: 630px) {
+  .construction-panel { padding: 8px; }
+  .build-tools button,.route-actions button { min-height: 40px; }
+  .build-hint { margin: 6px 0 0; }
+}
+
 </style>

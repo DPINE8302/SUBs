@@ -119,6 +119,9 @@ export function initSimulationBridge(): SimulationBridge {
 	worker.addEventListener('message', (event: MessageEvent<any>) => {
 		const { type, payload } = event.data;
 		switch (type) {
+			case 'BUDGET_UPDATED':
+				budgetStore.set(payload);
+				break;
 			case 'TICK':
 				handleTick(payload);
 				break;

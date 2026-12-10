@@ -26,3 +26,8 @@ a {
 .panel-heading {
   @apply text-xl font-semibold font-display tracking-tight text-white;
 }
+
+:where(button, a, input, summary):focus-visible { outline: 2px solid #9ac8f5; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

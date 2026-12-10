@@ -17,12 +17,12 @@
 	}
 </script>
 
-<div class="glass-panel w-72 space-y-4 p-5 shadow-hud">
+<div class="glass-panel w-full space-y-4 p-4 shadow-hud">
 	<header class="flex items-center justify-between">
-		<h3 class="panel-heading text-lg">🗺️ Layers</h3>
+		<h3 class="panel-heading text-lg">Map layers</h3>
 		<div class="flex items-center gap-2">
-			<button class="emoji-btn px-3 py-1 text-base" on:click={() => dispatch('about')}>ℹ️</button>
-			<button class="emoji-btn px-3 py-1 text-base" on:click={() => dispatch('settings')}>⚙️</button>
+			<button class="emoji-btn px-3 py-1 text-base" on:click={() => dispatch('about')}>About</button>
+			<button class="emoji-btn px-3 py-1 text-base" on:click={() => dispatch('settings')}>Settings</button>
 		</div>
 	</header>
 
@@ -46,7 +46,7 @@
 		</div>
 	{:else if $usingFallbackStyle}
 		<div class="rounded-xl border border-sky-400/60 bg-sky-500/15 px-3 py-2 text-xs text-sky-100">
-			🛰️ Using fallback OpenStreetMap tiles
+			OpenStreetMap basemap
 		</div>
 	{/if}
 </div>

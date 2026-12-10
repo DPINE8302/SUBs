@@ -8,7 +8,7 @@ import AboutModal from '$lib/ui/panels/AboutModal.svelte';
 import JourneyPlannerPanel from '$lib/ui/panels/JourneyPlannerPanel.svelte';
 import AnalyticsPanel from '$lib/ui/panels/AnalyticsPanel.svelte';
 import DemandDetailsPanel from '$lib/ui/panels/DemandDetailsPanel.svelte';
-import { leftPanelMode } from '$lib/stores';
+import { leftPanelMode, linesStore, stationsStore, mapLoaded, mode } from '$lib/stores';
 import type { LeftPanelMode } from '$lib/types';
 import { onMount } from 'svelte';
 import { initSimulationBridge } from '$lib/sim/bridge';
@@ -16,63 +16,133 @@ import { loadDemoScenario } from '$lib/data/demoLoader';
 
 let showSettings = false;
 let showAbout = false;
+let showLayers = false;
+const panels = [
+	{ mode: 'construction', label: 'Build' },
+	{ mode: 'journey-planner', label: 'Journey' },
+	{ mode: 'route-details', label: 'Routes' },
+	{ mode: 'demand-details', label: 'Demand' }
+] as const;
 
 onMount(() => {
-	if (typeof window === 'undefined') return;
 	const bridge = initSimulationBridge();
 	loadDemoScenario();
-	return () => {
-		bridge.destroy();
-	};
+	return () => bridge.destroy();
 });
 
-function setLeftMode(mode: LeftPanelMode) {
-	leftPanelMode.set(mode);
+function setLeftMode(next: LeftPanelMode) {
+	if (next !== $leftPanelMode || showLayers) mode.set('none');
+	showLayers = false;
+	leftPanelMode.set(next);
+}
+function toggleLayers() {
+	mode.set('none');
+	showLayers = !showLayers;
 }
 </script>
 
-<div class="relative h-screen w-screen overflow-hidden bg-piano text-white">
+<svelte:head>
+	<title>Subway Builder 2.0 · Bangkok</title>
+	<meta name="description" content="Build Bangkok’s metro network, add stations and run your own train simulation." />
+	<meta name="theme-color" content="#10141b" />
+</svelte:head>
+
+<div class="app-shell relative overflow-hidden bg-piano text-white">
 	<div class="absolute inset-0">
 		<MapView />
 	</div>
 
-	<div class="pointer-events-none absolute inset-0 flex flex-col justify-between p-6">
-		<div class="flex justify-between gap-6">
-			<div class="pointer-events-auto flex flex-col gap-4">
-				<ConstructionPanel />
-				{#if $leftPanelMode === 'journey-planner'}
-					<JourneyPlannerPanel />
-				{:else if $leftPanelMode === 'route-details'}
-					<AnalyticsPanel />
-				{:else if $leftPanelMode === 'demand-details'}
-					<DemandDetailsPanel />
-				{/if}
-				<div class="glass-panel flex items-center gap-3 p-3 shadow-hud">
-					<button class="emoji-btn px-3 py-2" on:click={() => setLeftMode('construction')}>🏗️</button>
-					<button class="emoji-btn px-3 py-2" on:click={() => setLeftMode('journey-planner')}>🧭</button>
-					<button class="emoji-btn px-3 py-2" on:click={() => setLeftMode('route-details')}>📊</button>
-					<button class="emoji-btn px-3 py-2" on:click={() => setLeftMode('demand-details')}>🔥</button>
+	<div class="dashboard">
+		<div class="workspace">
+			<section class="control-rail" aria-label="Network controls">
+				<header class="network-heading">
+					<div><p>NETWORK SIMULATOR</p><h1>Subway Builder</h1></div>
+					<span class="city">Bangkok</span>
+				</header>
+				<nav class="view-switcher" aria-label="Map tools">
+					{#each panels as panel}
+						<button aria-pressed={!showLayers && $leftPanelMode === panel.mode} on:click={() => setLeftMode(panel.mode)}>{panel.label}</button>
+					{/each}
+					<button class="mobile-layers" aria-pressed={showLayers} on:click={toggleLayers}>Layers</button>
+				</nav>
+				<div class="tool-content">
+					<div class:mobile-hidden={showLayers || $leftPanelMode !== 'construction'}>
+						<ConstructionPanel />
+					</div>
+					<div class="data-panel" class:mobile-hidden={showLayers}>
+						{#if $leftPanelMode === 'journey-planner'}
+							<JourneyPlannerPanel />
+						{:else if $leftPanelMode === 'route-details'}
+							<AnalyticsPanel />
+						{:else if $leftPanelMode === 'demand-details'}
+							<DemandDetailsPanel />
+						{/if}
+					</div>
 				</div>
-			</div>
-			<div class="pointer-events-auto">
+			</section>
+			<aside class="layer-rail" class:mobile-open={showLayers} aria-label="Map layers">
 				<LayersPanel on:settings={() => (showSettings = true)} on:about={() => (showAbout = true)} />
-			</div>
+			</aside>
 		</div>
 
-		<div class="pointer-events-auto flex justify-center">
+		<div class="bottom-bar">
+			<p class="network-count" aria-live="polite">
+				{$linesStore.features.length} routes · {$stationsStore.features.length} stations
+			</p>
+			{#if !$mapLoaded}<p class="map-loading" role="status">Loading map…</p>{/if}
 			<BottomHud />
 		</div>
 	</div>
 
 	{#if showSettings}
-		<div class="absolute inset-0 z-20 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+		<div class="dialog-layer absolute inset-0 z-20 flex items-center justify-center bg-black/40 backdrop-blur-sm">
 			<MapSettingsPanel on:close={() => (showSettings = false)} />
 		</div>
 	{/if}
-
 	{#if showAbout}
-		<div class="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+		<div class="dialog-layer absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm">
 			<AboutModal on:close={() => (showAbout = false)} />
 		</div>
 	{/if}
 </div>
+
+<style>
+	.app-shell { height: 100vh; height: 100dvh; width: 100%; }
+	.dashboard { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 20px; pointer-events: none; }
+	.workspace { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; min-height: 0; }
+	.control-rail { min-width: 0; width: min(320px, 100%); display: grid; gap: 8px; pointer-events: auto; }
+	.network-heading,.view-switcher,.network-count,.map-loading { background: #171d25; color: #eaf0f8; border: 1px solid #34404f; border-radius: 13px; }
+	.network-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; }
+	.network-heading p { margin: 0 0 3px; font: 650 .61rem/1.2 system-ui; letter-spacing: .15em; color: #a4b5c8; }
+	h1 { margin: 0; font: 730 1.11rem/1.15 system-ui; letter-spacing: -.022em; }
+	.city { white-space: nowrap; color: #d3e4f5; background: #263548; border-radius: 20px; padding: 5px 9px; font-size: .72rem; }
+	.view-switcher { display: flex; padding: 3px; gap: 2px; }
+	.view-switcher button { flex: 1 1 auto; min-height: 36px; border-radius: 9px; padding: 4px; font-size: .76rem; color: #b5c5d6; }
+	.view-switcher button[aria-pressed="true"] { background: #33465c; color: #fff; }
+	.mobile-layers { display: none; }
+	.layer-rail { width: min(288px, 100%); pointer-events: auto; }
+	.tool-content { min-width: 0; max-height: calc(100dvh - 214px); overflow: auto; scrollbar-width: thin; }
+	.data-panel :global(section) { margin-top: 8px; }
+	.bottom-bar { display: flex; gap: 7px; flex-direction: column; align-items: center; flex-shrink: 0; }
+	.network-count,.map-loading { margin: 0; padding: 4px 9px; font-size: .72rem; }
+	.dialog-layer { padding: 12px; }
+	.dialog-layer :global(.glass-panel) { max-height: calc(100dvh - 24px); overflow: auto; }
+	:global(.mapboxgl-ctrl-bottom-right) { bottom: 80px; }
+	@media (max-width: 760px), (max-height: 630px) {
+		.dashboard { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+		.workspace { display: grid; gap: 4px; width: min(420px, 100%); }
+		.control-rail { width: 100%; gap: 5px; }
+		.network-heading { padding: 8px 10px; }
+		.view-switcher button { min-height: 42px; }
+		.mobile-layers { display: block; }
+		.mobile-hidden,.layer-rail { display: none; }
+		.layer-rail.mobile-open { display: block; width: 100%; position: absolute; top: 105px; left: 8px; width: min(420px, calc(100% - 16px)); max-height: 34dvh; overflow: auto; }
+		.tool-content { max-height: 31dvh; }
+		.tool-content :global(section) { margin-top: 0; }
+		:global(.mapboxgl-ctrl-bottom-right) { bottom: 91px; }
+	}
+	@media (max-height: 480px) {
+		.tool-content { max-height: 28dvh; }
+		.network-count { display: none; }
+	}
+</style>

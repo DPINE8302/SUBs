@@ -99,7 +99,7 @@ export class MapController {
 
 	private registerHandlers() {
 		if (!this.map) return;
-		this.map.on('load', () => {
+		this.map.once('style.load', () => {
 			this.setupSources();
 			this.setupLayers();
 			this.subscribeToStores();
@@ -124,9 +124,10 @@ export class MapController {
 		const existingStations = get(stationsStore);
 		this.nextStationId =
 			Math.max(0, ...existingStations.features.map((f) => (typeof f.id === 'number' ? f.id : Number(f.id) || 0))) + 1;
-		this.map.addSource('lines', { type: 'geojson', data: get(linesStore), generateId: true });
-		this.map.addSource('stations', { type: 'geojson', data: get(stationsStore), generateId: true });
+		this.map.addSource('lines', { type: 'geojson', data: get(linesStore) });
+		this.map.addSource('stations', { type: 'geojson', data: get(stationsStore) });
 		this.map.addSource('drawing-line', { type: 'geojson', data: empty });
+		this.map.addSource('drawing-points', { type: 'geojson', data: empty });
 		this.map.addSource('trains', { type: 'geojson', data: get(trainsStore) });
 		this.map.addSource('demand', { type: 'geojson', data: get(demandStore) });
 		this.map.addSource('station-ridership-labels', { type: 'geojson', data: empty });
@@ -252,6 +253,13 @@ export class MapController {
 		});
 
 		this.map.addLayer({
+			id: 'construction-points',
+			type: 'circle',
+			source: 'drawing-points',
+			paint: { 'circle-radius': 5, 'circle-color': '#f0c269', 'circle-stroke-width': 2, 'circle-stroke-color': '#242c34' }
+		});
+
+		this.map.addLayer({
 			id: 'trains-layer',
 			type: 'circle',
 			source: 'trains',
@@ -273,22 +281,13 @@ export class MapController {
 
 		this.map.addLayer({
 			id: 'journey-points',
-			type: 'symbol',
+			type: 'circle',
 			source: 'journey-points',
-			layout: {
-				'icon-image': ['match', ['get', 'type'], 'origin', 'marker-15', 'destination', 'marker-15', ''],
-				'text-field': ['match', ['get', 'type'], 'origin', 'Origin', 'destination', 'Destination', ''],
-				'text-font': ['Open Sans Bold'],
-				'text-size': 14,
-				'text-offset': [0, -1.8],
-				'icon-allow-overlap': true,
-				'text-allow-overlap': true
-			},
 			paint: {
-				'text-color': '#fff',
-				'text-halo-color': '#000',
-				'text-halo-width': 1,
-				'icon-color': ['match', ['get', 'type'], 'origin', '#34C759', 'destination', '#FF3B30', '#000']
+				'circle-radius': 8,
+				'circle-color': ['match', ['get', 'type'], 'origin', '#48c5bb', '#f7c25c'],
+				'circle-stroke-width': 2,
+				'circle-stroke-color': '#15222c'
 			}
 		});
 	}
@@ -305,7 +304,11 @@ export class MapController {
 			stationQueuesStore.subscribe((queues) => this.syncStationQueues(queues)),
 			journeyRoute.subscribe((route) => this.renderJourneyRoute(route)),
 			journeyOrigin.subscribe(() => this.updateJourneyPoints()),
-			journeyDestination.subscribe(() => this.updateJourneyPoints())
+			journeyDestination.subscribe(() => this.updateJourneyPoints()),
+			mode.subscribe((value) => {
+				if (value === 'none') this.map?.doubleClickZoom.enable();
+				else this.map?.doubleClickZoom.disable();
+			})
 		];
 	}
 
@@ -414,18 +417,11 @@ export class MapController {
 
 		if (currentMode === 'draw-track') {
 			const finalPoint = this.snapToStation(event) ?? clickedPoint;
+			const last = this.drawingLinePoints.at(-1);
+			if (last && Math.abs(last[0] - finalPoint[0]) < 1e-6 && Math.abs(last[1] - finalPoint[1]) < 1e-6) return;
 			this.drawingLinePoints.push(finalPoint);
-			this.updateSource('drawing-line', {
-				type: 'FeatureCollection',
-				features: [
-					{
-						type: 'Feature',
-						geometry: { type: 'LineString', coordinates: this.drawingLinePoints },
-						properties: {}
-					}
-				]
-			});
-			drawingPointsStore.set([...this.drawingLinePoints]);
+			this.syncDrawing();
+
 		} else if (currentMode === 'place-station') {
 			this.addStation(clickedPoint);
 		} else if (currentMode === 'delete') {
@@ -497,19 +493,7 @@ export class MapController {
 	public undoLastPoint = () => {
 		if (this.drawingLinePoints.length === 0) return;
 		this.drawingLinePoints.pop();
-		this.updateSource('drawing-line', {
-			type: 'FeatureCollection',
-			features: this.drawingLinePoints.length
-				? [
-					{
-						type: 'Feature',
-						geometry: { type: 'LineString', coordinates: this.drawingLinePoints },
-						properties: {}
-					}
-				  ]
-				: []
-		});
-		drawingPointsStore.set([...this.drawingLinePoints]);
+		this.syncDrawing();
 	};
 
 	public cancelDrawing = () => {
@@ -518,8 +502,22 @@ export class MapController {
 
 	private resetDrawingState() {
 		this.drawingLinePoints = [];
-		this.updateSource('drawing-line', { type: 'FeatureCollection', features: [] });
-		drawingPointsStore.set([]);
+		this.syncDrawing();
+	}
+
+	private syncDrawing() {
+		const coordinates = [...this.drawingLinePoints];
+		this.updateSource('drawing-line', {
+			type: 'FeatureCollection',
+			features: coordinates.length > 1
+				? [{ type: 'Feature', geometry: { type: 'LineString', coordinates }, properties: {} }]
+				: []
+		});
+		this.updateSource('drawing-points', {
+			type: 'FeatureCollection',
+			features: coordinates.map(point => ({ type: 'Feature', geometry: { type: 'Point', coordinates: point }, properties: {} }))
+		});
+		drawingPointsStore.set(coordinates);
 	}
 
 	private updateJourneyPoints() {

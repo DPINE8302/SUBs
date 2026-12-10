@@ -725,6 +725,7 @@ const handleDemandDetails = (coords: number[]) => {
 const handleInfrastructureBuild = (cost: number) => {
 	budget -= cost;
 	if (budget < 0) budget = Math.max(budget, -5_000_000_000);
+	postMessage('BUDGET_UPDATED', budget);
 };
 
 ctx.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
