@@ -18,7 +18,7 @@ import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFo
 import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
 import { SharedTerminalDispatcher,CONSIST_METERS } from './terminal-signals';
 import { servedStops } from './shared-service';
-import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, TRANSFER_SECONDS, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
+import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, MAX_TRANSFERS, type TransfersFrom, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
@@ -200,6 +200,16 @@ const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
 const simLines: { [id: number | string]: SimLine } = {};
 const simStations: { [id: number | string]: SimStation } = {};
+// These two distinct platform anchors are the MTA L03/635 stop positions.
+let stationTransfers:TransfersFrom=()=>[];
+function setStationTransfers(){
+    stationTransfers=()=>[];
+    if(!nycEnabled)return;
+    const platform=(lon:number,lat:number)=>Object.values(simStations).find(s=>s.lines.size&&
+        Math.abs(s.coords[0]-lon)<1e-7&&Math.abs(s.coords[1]-lat)<1e-7);
+    const l=platform(-73.99073,40.734789),six=platform(-73.989951,40.734673);
+    if(l&&six)stationTransfers=id=>id===l.id?[{to:six.id,seconds:180}]:id===six.id?[{to:l.id,seconds:180}]:[];
+}
 const stationQueues: { [stationId: string | number]: Passenger[] } = {};
 const allPassengers: { [id: number]: Passenger } = {};
 
@@ -510,6 +520,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         simLines[id] = { id, coords: lineCoords, length: lineLength, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
+    setStationTransfers();
     const keep=oldLines&&oldQueues&&Object.keys(oldLines).every(key=>{
         const before=oldLines[key],after=simLines[key];
         return after&&before.sharedWith===after.sharedWith&&before.interval===after.interval&&
@@ -853,9 +864,11 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
             budget=careerClock?postCareerCash(budget,Math.round(fare*100)):budget+fare+support;
 
         } else {
-            // Transferring, add to new station queue
-            p.readyAt=simTime+TRANSFER_SECONDS;
-            stationQueues[station.id].push(p);
+            // Walking riders retain their identity but cannot board or count
+            // as platform waiting until they reach the next platform.
+            const next=p.route.legs[p.currentLegIndex];
+            p.readyAt=simTime+next.transferTime;
+            stationQueues[next.fromStationId].push(p);
         }
     });
     
@@ -1042,7 +1055,7 @@ function scheduledProfileJourney(a:number|string,b:number|string,ready:number,la
     const {table,cache,eligible}=timedProfile;
     if(!eligible.size)return fallback;
     const key=JSON.stringify([a,b,ready]);
-    if(!cache.has(key)){if(cache.size>=4096)cache.clear();cache.set(key,chooseTimetableJourney(a,b,ready,table));}
+    if(!cache.has(key)){if(cache.size>=4096)cache.clear();cache.set(key,chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers));}
     const timed=cache.get(key)??null;
     // Don't invent an available train from nominal headways when all legs in
     // the fallback are covered by the finite-fleet projection.
@@ -1089,8 +1102,8 @@ function findRoute(originId:string|number,destId:string|number,ready?:number,las
     if(journeyCache.has(key))return journeyCache.get(key)??null;
     const clockLines=ready===undefined?null:servicesForClock();
     const byStop=(id:string|number)=>[...simStations[id].lines].map(line=>clockLines?.get(line)??simLines[line]);
-    const route=ready===undefined?findFastestJourney(originId,destId,byStop):
-        findClockJourney(originId,destId,byStop,{ready,lastTick,tick:TICK_SECONDS});
+    const route=ready===undefined?findFastestJourney(originId,destId,byStop,MAX_TRANSFERS,stationTransfers):
+        findClockJourney(originId,destId,byStop,{ready,lastTick,tick:TICK_SECONDS},MAX_TRANSFERS,stationTransfers);
     if(journeyCache.size>=4096)journeyCache.clear();
     journeyCache.set(key,route);
     return route;

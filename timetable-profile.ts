@@ -2,7 +2,7 @@
 // plan, not a real agency timetable. Projected calls assume base future dwell,
 // no new disruptions and no capacity constraint; actual boarding remains physical.
 import {SERVICE_DWELL,SERVICE_SPEED} from './service-fleet.ts';
-import {MAX_TRANSFERS,TRANSFER_SECONDS,type StopId,type Ride,type Itinerary} from './transit-routing.ts';
+import {MAX_TRANSFERS,boardingStops,noTransfers,type TransfersFrom,type StopId,type Ride,type Itinerary} from './transit-routing.ts';
 type Stop={id:StopId;distance:number;index?:number};
 export type ForecastLine={id:StopId;interval:number;stationDistances:Stop[];service:{slot:readonly number[]}};
 export type ForecastTrain={id:number;lineId:StopId;direction:1|-1;distanceAlongLine:number;speed:number;
@@ -80,16 +80,16 @@ const lowerBound=(events:Event[],at:number)=>{
 // legs can depart after the window. Prefix minimization chooses the best feasible
 // earlier arrival for a fixed boarding rather than incorrectly dropping a later
 // but cheaper feeder. Labels encode physical legs on a single vehicle run.
-export function chooseTimetableJourney(origin:StopId,dest:StopId,ready:number,table:ReturnType<typeof indexTimetable>,limit=MAX_TRANSFERS):Itinerary|null{
+export function chooseTimetableJourney(origin:StopId,dest:StopId,ready:number,table:ReturnType<typeof indexTimetable>,limit=MAX_TRANSFERS,transfers:TransfersFrom=noTransfers):Itinerary|null{
     if(!Number.isFinite(ready)||!Number.isInteger(limit)||limit<0||limit>MAX_TRANSFERS)throw new RangeError('Invalid timetable query');
     if(origin===dest)return {legs:[],rideTime:0,waitTime:0,transferTime:0,totalTime:0};
     const root:Label={at:ready,cost:0,home:0};
     let marked=new Map<StopId,Label[]>([[origin,[root]]]),best:Label|undefined,evaluated=0;
     for(let round=0;round<=limit&&marked.size;round++){
         const next=new Map<StopId,Map<number,Label>>();
-        for(const [id,labels] of marked){
+        for(const [source,labels] of marked)for(const {to:id,seconds:transfer} of boardingStops(source,round,transfers)){
             labels.sort((a,b)=>a.at-b.at);
-            const events=table.get(id)??[],transfer=round?TRANSFER_SECONDS:0;
+            const events=table.get(id)??[];
             let p=0,prior:Label|undefined,adjusted=Infinity;
             for(let i=lowerBound(events,labels[0].at+transfer);i<events.length;i++){
                 const {run,index,at}=events[i];

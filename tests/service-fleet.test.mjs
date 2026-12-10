@@ -1,6 +1,6 @@
 import * as nycMode from '../nyc-ground-mode.ts';
 import * as nyc from '../nyc-demand.ts';
-import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {gunzipSync} from 'node:zlib';
 import * as career from '../career-finance.ts';
 import * as timetable from '../timetable-profile.ts';
@@ -38,11 +38,11 @@ function harness(seed=627) {
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
-    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs)};
+    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs), journey:self.testJourney, exchange:self.testExchange};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -558,4 +558,77 @@ test('NYC L starter drives the census-weighted worker through a full morning ser
     records.push({arrived:x.totalRidership,net:x.fareReceipts+x.servicePayments-x.operatingSpend});
  }
  console.log('NYC modeled starter',records);
+});
+
+test('the actual 6 and L use separate platforms; a +168 s call is missed, +180 s boards, and one fare settles',()=>{
+    const w=harness(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const stations=[...l.stations,...six.stations],lines=[...l.lines,...six.lines];
+    w.send('SET_CITY',{city:'new-york'});
+    w.send('UPDATE_NETWORK',{lines,stations,revision:2});
+    const {lines:services,trains,queues}=w.inspectLines();
+    const route=w.journey(6,7); // Bedford Av to Grand Central via Union Sq.
+    assert.ok(route);
+    assert.deepEqual(Array.from(route.legs,leg=>[leg.lineId,leg.fromStationId,leg.toStationId,leg.transferTime]),[[1,6,3,0],[2,11,7,180]]);
+    assert.equal(w.journey(7,6).transferTime,180);
+    const feeder=trains.find(t=>t.lineId===1),onward=trains.find(t=>t.lineId===2);
+    const rider={id:9876,originStationId:6,destinationStationId:7,route,currentLegIndex:0,spawnTime:9000,readyAt:9000,quotedFareCents:290};
+    w.exchange.add(rider);feeder.passengers.push(rider);
+    w.exchange.at(10000);w.exchange.arrive(feeder,services[1],3);
+    assert.equal(queues[3].includes(rider),false);
+    assert.equal(queues[11].includes(rider),true);
+    assert.equal(rider.readyAt,10180);
+    w.send('UPDATE_NETWORK',{lines,stations:[...stations,{...stations[0],id:77,properties:{id:77,name:'Unserved'},geometry:{type:'Point',coordinates:[-74.1,40.7]}}],revision:3,additive:true});
+    const after=w.inspectLines();
+    assert.ok(after.queues[11].includes(rider));
+    onward.direction=-1;onward.currentStationIndex=4;onward.distanceAlongLine=after.lines[2].stationDistances[4].distance;
+    w.exchange.at(10168);assert.equal(w.exchange.board(onward,after.lines[2],11),0);
+    w.exchange.at(10180);assert.equal(w.exchange.board(onward,after.lines[2],11),1);
+    assert.equal(after.queues[11].includes(rider),false);
+    assert.equal(w.exchange.fares(),0);
+    w.exchange.at(10300);w.exchange.arrive(onward,after.lines[2],7);
+    assert.equal(w.exchange.fares(),2.9);
+    assert.equal(after.passengers[rider.id],undefined);
+    assert.equal(onward.passengers.includes(rider),false);
+});
+
+test('timetable planner uses the same mapped time in either boarding round',()=>{
+    const calls=(stops)=>stops.map(([stop,at],vertex)=>({stop,at,vertex}));
+    const table=timetable.indexTimetable([
+        {line:1,train:1,calls:calls([['bedford',100],['L03',300]])},
+        {line:2,train:2,calls:calls([['635',468],['grand',570]])},
+        {line:2,train:3,calls:calls([['635',480],['grand',590]])}
+    ]);
+    const transfer=(from)=>from==='L03'?[{to:'635',seconds:180}]:[];
+    const result=timetable.chooseTimetableJourney('bedford','grand',0,table,4,transfer);
+    assert.equal(result.legs[1].forecastBoarding,480);
+    assert.equal(result.legs[1].transferTime,180);
+    assert.equal(result.legs[1].waitTime,0);
+    assert.equal(timetable.chooseTimetableJourney('L03','grand',0,table,4,transfer),null);
+    assert.equal(timetable.chooseTimetableJourney('bedford','grand',0,table),null);
+});
+
+test('a scheduled Bedford rider actually rides both trains through the full simulation loop',()=>{
+    const w=harness(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    w.send('SET_CITY',{city:'new-york'});
+    w.send('UPDATE_NETWORK',{lines:[...l.lines,...six.lines],stations:[...l.stations,...six.stations],revision:2});
+    const route=w.journey(6,7),initial=w.inspectLines();
+    const rider={id:9999,originStationId:6,destinationStationId:7,route,currentLegIndex:0,spawnTime:25200,readyAt:25200,quotedFareCents:290};
+    w.exchange.add(rider);initial.queues[6].push(rider);
+    let first,walk,second,arrived;
+    w.send('START');
+    for(let i=0;i<360;i++){
+        w.tick();
+        const tick=w.last('TICK'),live=w.inspectLines(),carrier=live.trains.find(t=>t.passengers.includes(rider));
+        if(carrier?.lineId===1)first??=tick.simTime;
+        if(live.queues[11].includes(rider)){
+            walk??=tick.simTime;
+            if(tick.simTime<rider.readyAt)assert.equal(tick.stationQueues[11],0);
+        }
+        if(carrier?.lineId===2)second??=tick.simTime;
+        if(!(rider.id in live.passengers)){arrived=tick.simTime;break;}
+    }
+    assert.ok(first&&walk&&second&&arrived);
+    assert.ok(first<walk&&second-walk>=180&&arrived>second);
+    assert.equal(w.last('TICK').transfersDelivered,1);
+    assert.equal(w.last('TICK').fareReceipts,2.9);
 });

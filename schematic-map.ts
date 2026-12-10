@@ -327,6 +327,7 @@ export class SchematicMap {
                     if(l.id==='lines-glow'){ctx.globalAlpha=.21;line(f.geometry.coordinates,color,state.selected?13:9);ctx.globalAlpha=1;}
                     else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
                     else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
+                    else if(l.id==='nyc-interchange')line(f.geometry.coordinates,night?'#f5e4aa':'#594a37',3,[3,3]);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
                     else if(l.id==='journey-full-walk'){line(f.geometry.coordinates,night?'#182620':'#fff7e4',7);line(f.geometry.coordinates,night?'#b3e3a8':'#3f744a',4,[3,4]);}
                     else if(l.id==='journey-road'){line(f.geometry.coordinates,night?'#322b23':'#fff7e4',7);line(f.geometry.coordinates,night?'#edb677':'#935522',4,[7,5]);}

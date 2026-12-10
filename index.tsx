@@ -1,6 +1,6 @@
 import {installAtlasConsole,attachLineWorkspaces} from './atlas-console';
 import {ACTIVE_CITY,CITY} from './city-profile';
-import {NYC_CORRIDOR_COST,NYC_OPENING_HOUR,nycCorridorLayout} from './nyc-corridor';
+import {NYC_CORRIDOR_COST,NYC_OPENING_HOUR,NYC_SIX_COST,nycCorridorLayout,nycSixLayout} from './nyc-corridor';
 import nycWater from './assets/cities/NYC/water.json' with {type:'json'};
 import {createWaterSurvey,type WaterSurvey} from './water-survey';
 import bkkWater from './assets/cities/BKK/water.json' with {type:'json'};
@@ -39,6 +39,7 @@ const PRACTICE_SITES = [
 ];
 let practiceMarkers: Array<{remove:()=>void}> = [];
 let demoButton: HTMLButtonElement;
+let sixButton: HTMLButtonElement;
 let expressDemoButton:HTMLButtonElement;
 let blueCorridorCard:HTMLElement;
 let blueCorridorButton:HTMLButtonElement;
@@ -67,7 +68,7 @@ type LeftPanelMode = 'construction' | 'journey-planner' | 'route-details' | 'dem
 type TrackCount = 'single' | 'parallel' | 'quad';
 type BuildMethod = 'cut-and-cover' | 'tbm' | 'viaduct';
 // FIX: Added `coords` to JourneyLeg to match the data structure sent from the worker and used for animation.
-type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; scheduledBoarding?: number; forecastBoarding?:number; coords: number[][] };
+type JourneyLeg = { lineId: string | number; fromStationId: string | number; toStationId: string | number; rideTime: number; transferTime:number; scheduledBoarding?: number; forecastBoarding?:number; coords: number[][] };
 type JourneyRoute = { legs: JourneyLeg[]; totalTime: number; waitTime: number; rideTime: number; transferTime:number; homeWait?:number; timetableCandidates?:number; };
 
 type Feature<T> = { type: 'Feature'; geometry: T; properties: any; id?: number | string };
@@ -412,6 +413,43 @@ function startNewYork(){
     fitCityCorridor();
     setPlaying(true);
 }
+const unionL=[-73.99073,40.734789],unionSix=[-73.989951,40.734673];
+const samePoint=(a:number[],b:number[])=>Math.abs(a[0]-b[0])<1e-7&&Math.abs(a[1]-b[1])<1e-7;
+const mappedRouteBadge=(l:Feature<LineString>)=>!NYC_MODE||l.properties.sharedWith?null:
+    samePoint(l.geometry.coordinates[0],[-74.002578,40.739777])&&l.geometry.coordinates.some(p=>samePoint(p,unionL))?'L':
+    samePoint(l.geometry.coordinates[0],[-73.976848,40.751776])&&l.geometry.coordinates.some(p=>samePoint(p,unionSix))?'6':null;
+const usesUnion=(point:number[])=>stations.features.some(f=>samePoint(f.geometry.coordinates,point))&&
+    lines.features.some(l=>l.geometry.coordinates.some(p=>samePoint(p,point)));
+function refreshSix(){
+    if(!sixButton)return;
+    const exists=usesUnion(unionSix),hasL=usesUnion(unionL);
+    sixButton.hidden=!hasL||exists;
+    if(map?.getSource('nyc-interchange'))updateDataSource('nyc-interchange',{
+        type:'FeatureCollection',features:exists&&hasL?[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:[unionL,unionSix]}}]:[]});
+}
+function addNewYorkSix(){
+    if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||usesUnion(unionSix))return;
+    if(stations.features.length+lines.features.length+11>1000){showErrorBanner('This layout is too large to add the 6 corridor.');return;}
+    try{if((loadDraft(localStorage)?.savedAt??0)>lastSavedTimestamp){
+        showErrorBanner('A newer save exists. Refresh before adding the 6.');return;
+    }}catch{showErrorBanner('Could not check the current New York save.');return;}
+    if(NYC_SIX_COST>simulationProgress.budget){showErrorBanner('Not enough construction funds to build the 6.');return;}
+    const extension=nycSixLayout(nextStationId,nextLineId);
+    if(extension.stations.some(s=>stations.features.some(p=>samePoint(p.geometry.coordinates,s.geometry.coordinates)))){
+        showErrorBanner('An existing station occupies this corridor. It has not been replaced.');return;
+    }
+    payForConstruction(NYC_SIX_COST);
+    nextStationId+=extension.stations.length;nextLineId++;
+    stations.features.push(...extension.stations);lines.features.push(...extension.lines);
+    updateDataSource('lines',lines);updateDataSource('stations',stations);
+    updateSimulationNetwork(true,true);
+    const bounds=new maplibregl.LngLatBounds();
+    for(const p of lines.features.flatMap(l=>l.geometry.coordinates))bounds.extend(p as [number,number]);
+    map.fitBounds(bounds,{padding:{top:80,bottom:95,left:55,right:55},duration:0});
+    setSelectedLine(extension.lines[0].id);
+    if(!isPlaying)setPlaying(true);
+    showBanner('Union Square transfer opened · MTA minimum 3 min','info-banner','info-banner',7500);
+}
 function fitCityCorridor(){
     if(!map||!lines.features[0]?.geometry.coordinates.length)return;
     const b=new maplibregl.LngLatBounds();
@@ -434,7 +472,12 @@ function renderCityLaunch(){
       (NYC_MODE?'<p>Build the L corridor from 8 Av to Bedford Av. Real MTA stations and NYC commute data. Train service and individual trips are simulated.</p><p data-nyc-jobs role="status">Loading the New York commute sample…</p><a href="https://www.mta.info/developers" target="_blank" rel="noopener noreferrer">MTA source</a>':'');
     if(NYC_MODE){
         const price=document.createElement('small');price.textContent=formatCurrency(NYC_CORRIDOR_COST)+' MODELED BUILD COST';
-        panel.append(price,demoButton);
+        sixButton=document.createElement('button');
+        sixButton.type='button';sixButton.className='demo-button';sixButton.hidden=true;
+        sixButton.textContent='Add the 6 · '+formatCurrency(NYC_SIX_COST);
+        sixButton.title='Grand Central to Brooklyn Bridge, with a 3-minute L transfer at Union Square';
+        sixButton.onclick=addNewYorkSix;
+        panel.append(price,demoButton,sixButton);
     }
     constructionPanel.prepend(panel);
 }
@@ -505,6 +548,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
         }
     });
     if (persist) storeLayout();
+    refreshSix();
     if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
     renderFirstService();
 }
@@ -582,14 +626,16 @@ function renderStationDetails(){
         const ids=line.geometry.coordinates.map(c=>stations.features.find(s=>s.geometry.coordinates.every((n,i)=>n===c[i]))?.id).filter(n=>n!==undefined);
         return line.properties.sharedWith&&ids.length>2?(ids[0]===station.id||ids.at(-1)===station.id):ids.includes(station.id);
     });
+        const linked=NYC_MODE&&routes.length&&usesUnion(unionL)&&usesUnion(unionSix)&&
+            (samePoint(station.geometry.coordinates,unionL)||samePoint(station.geometry.coordinates,unionSix));
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
-          <div><h3>${escapeHtml(station.properties.name)}</h3><small>${routes.length>1?'Interchange':'Station'}</small></div>
+          <div><h3>${escapeHtml(station.properties.name)}</h3><small>${linked?'L ↔ 6 · MTA minimum 3 min':routes.length>1?'Interchange':'Station'}</small></div>
           <p><strong data-station-queue></strong> <small>waiting</small></p></div>
           <div class="station-services">${routes.map(line=>{
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
             const isExpress=!!line.properties.sharedWith;
-            return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(serviceName(line))}"><b>${isExpress?'E'+Number(line.properties.sharedWith):'L'+Number(line.id)}</b>${isExpress?'Express':'Local'}</button>`;
+            return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(serviceName(line))}"><b>${isExpress?'E'+Number(line.properties.sharedWith):(mappedRouteBadge(line)??'L'+Number(line.id))}</b>${isExpress?'Express':'Local'}</button>`;
           }).join('')||'<p class="mode-hint">No service yet</p>'}</div><button type="button" class="sf-plan">Plan a trip from here</button>`;
         stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
             setLeftPanelMode('journey-planner');journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
@@ -1530,7 +1576,8 @@ function renderRushEntry(){
     renderRush();
 }
 function serviceName(line:Feature<LineString>){
-    return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `Line ${line.id} · Local`;
+    const badge=mappedRouteBadge(line);
+    return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
@@ -1865,9 +1912,9 @@ function renderJourneyPlannerPanel() {
                 const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
                 const badge=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)?color:'#83bfd4';
                 const service=lines.features.find(l=>l.id===leg.lineId);
-                return `<li><span class="itinerary-line" style="--line-color:${badge}">${service?.properties.sharedWith?'Express':'Line '+escapeHtml(leg.lineId)}</span>
+                return `<li><span class="itinerary-line" style="--line-color:${badge}">${service?.properties.sharedWith?'Express':(service&&mappedRouteBadge(service))??'Line '+escapeHtml(leg.lineId)}</span>
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
-                <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${(leg.forecastBoarding??leg.scheduledBoarding)!==undefined?'Board ~'+formatBoardingClock((leg.forecastBoarding??leg.scheduledBoarding)!)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
+                <small>${i?((route.legs[i-1].toStationId!==leg.fromStationId?'Transfer '+formatJourneyTime(leg.transferTime)+' · ':'Change at ')+stationName(leg.fromStationId)+' · '):''}${(leg.forecastBoarding??leg.scheduledBoarding)!==undefined?'Board ~'+formatBoardingClock((leg.forecastBoarding??leg.scheduledBoarding)!)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
             <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
@@ -2361,6 +2408,11 @@ function setupMapLayers() {
     if(mappedBuildings)updateDataSource('mapped-buildings',mappedBuildings);
     map.addSource('lines', { type: 'geojson', data: lines });
     map.addSource('stations', { type: 'geojson', data: stations });
+    if(NYC_MODE){
+        map.addSource('nyc-interchange',{type:'geojson',data:emptyFc});
+        map.addLayer({id:'nyc-interchange',type:'line',source:'nyc-interchange',paint:{
+            'line-color':'#f5e4aa','line-width':3,'line-dasharray':[1,1]}});
+    }
     map.addSource('drawing-line', { type: 'geojson', data: emptyFc });
     map.addSource('drawing-guide',{type:'geojson',data:emptyFc});
     map.addSource('trains', { type: 'geojson', data: trains });

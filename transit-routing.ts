@@ -6,6 +6,11 @@ export type Ride = {lineId:StopId; fromStationId:StopId; toStationId:StopId; fro
     rideTime:number; waitTime:number; transferTime:number; scheduledBoarding?:number; forecastBoarding?:number};
 export type Itinerary = {legs:Ride[]; totalTime:number; rideTime:number; waitTime:number; transferTime:number;homeWait?:number;timetableCandidates?:number};
 export const TRANSFER_SECONDS=45;
+export type TransfersFrom=(from:StopId)=>readonly {to:StopId;seconds:number}[];
+export const noTransfers:TransfersFrom=()=>[];
+export function boardingStops(from:StopId,round:number,transfers:TransfersFrom){
+    return round?[{to:from,seconds:TRANSFER_SECONDS},...transfers(from)]:[{to:from,seconds:0}];
+}
 
 export const MAX_TRANSFERS=4;
 const freshJourney=():Itinerary=>({legs:[],totalTime:0,rideTime:0,waitTime:0,transferTime:0});
@@ -29,7 +34,7 @@ type Board={parent:Label;index:number;costOffset:number;wait:number;transfer:num
 // express skip-stops. FIFO time labels are safe for clock queries. Frequency
 // queries use generalized cost, which is additive when waits are time-invariant.
 // Adapted from the idea of route rounds in Delling, Pajor & Werneck, ALENEX 2012.
-function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock|null,limit:number):Label[]{
+function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock|null,limit:number,transfers:TransfersFrom):Label[]{
     if(!Number.isInteger(limit)||limit<0||limit>MAX_TRANSFERS)throw new RangeError('Transfer limit must be 0 to 4');
     if(clock&&(!Number.isFinite(clock.ready)||!Number.isFinite(clock.lastTick)||!Number.isFinite(clock.tick)||clock.tick<=0))
         throw new RangeError('Invalid journey clock');
@@ -40,9 +45,12 @@ function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clo
     const frontier:Label[]=[];
     for(let round=0;round<=limit&&marked.size;round++){
         const affected=new Map<StopId,ServiceLine>();
-        for(const id of marked.keys())for(const l of linesByStop(id))affected.set(l.id,l);
+        const boards=new Map<StopId,{parent:Label;transfer:number}[]>();
+        for(const [id,parent] of marked)for(const {to,seconds} of boardingStops(id,round,transfers)){
+            const options=boards.get(to)??[];options.push({parent,transfer:seconds});boards.set(to,options);
+        }
+        for(const id of boards.keys())for(const l of linesByStop(id))affected.set(l.id,l);
         const next=new Map<StopId,Label>();
-        const transfer=round?TRANSFER_SECONDS:0;
         for(const line of affected.values()){
             const stops=line.stationDistances,n=stops.length,interval=line.interval??0;
             if(n<2||line.length<=0)continue;
@@ -65,8 +73,8 @@ function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clo
                             best.set(stop.id,cost);next.set(stop.id,{cost,previous:board.parent,ride});
                         }
                     }
-                    const parent=marked.get(stop.id);
-                    if(!parent||stop.id===destination||i+dir<0||i+dir>=n)continue;
+                    if(stop.id===destination||i+dir<0||i+dir>=n)continue;
+                    for(const {parent,transfer} of boards.get(stop.id)??[]){
                     let wait=estimatedWait,scheduled:number|undefined;
                     if(clock&&interval>0&&(i===0||i===n-1)){
                         const ready=clock.ready+parent.cost+transfer;
@@ -81,6 +89,7 @@ function scanRounds(origin:StopId,destination:StopId,linesByStop:LinesByStop,clo
                     }
                     const costOffset=parent.cost+(clock?transfer+wait:1.39*transfer+1.37*wait)-offset;
                     if(!board||costOffset<board.costOffset)board={parent,index:i,costOffset,wait,transfer,scheduled};
+                    }
                 }
             }
         }
@@ -103,11 +112,11 @@ function itinerary(label:Label):Itinerary{
 function fastest(labels:Label[]):Itinerary|null{
     return labels.length?itinerary(labels[labels.length-1]):null;
 }
-export function findFastestJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,maxTransfers=MAX_TRANSFERS):Itinerary|null{
-    return fastest(scanRounds(origin,destination,linesByStop,null,maxTransfers));
+export function findFastestJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,maxTransfers=MAX_TRANSFERS,transfers:TransfersFrom=noTransfers):Itinerary|null{
+    return fastest(scanRounds(origin,destination,linesByStop,null,maxTransfers,transfers));
 }
-export function findClockJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock,maxTransfers=MAX_TRANSFERS):Itinerary|null{
-    return fastest(scanRounds(origin,destination,linesByStop,clock,maxTransfers));
+export function findClockJourney(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock,maxTransfers=MAX_TRANSFERS,transfers:TransfersFrom=noTransfers):Itinerary|null{
+    return fastest(scanRounds(origin,destination,linesByStop,clock,maxTransfers,transfers));
 }
 
 // For a flexible departure, return the Pareto set over the supplied instants:
@@ -117,14 +126,14 @@ export function findClockJourney(origin:StopId,destination:StopId,linesByStop:Li
 // passenger who has already reached the platform.
 export type DepartureOption={departAt:number;arriveAt:number;route:Itinerary};
 export function findClockRange(origin:StopId,destination:StopId,linesByStop:LinesByStop,clock:JourneyClock,
-    offsets:readonly number[],maxTransfers=MAX_TRANSFERS):DepartureOption[]{
+    offsets:readonly number[],maxTransfers=MAX_TRANSFERS,transfers:TransfersFrom=noTransfers):DepartureOption[]{
     const times=Array.from(new Set([0,...offsets])).sort((a,b)=>b-a);
     if(times.length>24||times.some(d=>!Number.isFinite(d)||d<0||d>1800))
         throw new RangeError('At most 24 instants in a 30-minute departure window');
     const result:DepartureOption[]=[];
     for(const d of times){
         const departAt=clock.ready+d;
-        for(const label of scanRounds(origin,destination,linesByStop,{...clock,ready:departAt},maxTransfers)){
+        for(const label of scanRounds(origin,destination,linesByStop,{...clock,ready:departAt},maxTransfers,transfers)){
             const route=itinerary(label),arriveAt=departAt+route.totalTime;
             if(!result.some(o=>o.route.legs.length<=route.legs.length&&o.arriveAt<=arriveAt+1e-7))
                 result.push({departAt,arriveAt,route});

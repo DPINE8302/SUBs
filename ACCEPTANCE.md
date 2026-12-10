@@ -1,4 +1,4 @@
-# Bangkok Transit: Subway Builder 1.8.0 acceptance
+# Metro Atlas: Subway Builder 1.8.0 acceptance
 Target: independently reproduce benchmark behavior, not the original code, images, UI files, branding, or undisclosed constants. The user's full specification is the acceptance baseline. This is an implementation matrix, not a parity claim.
 
 **Verified** means the stated test passed at a bounded scope in this project. **Partial** means some behavior exists but the stated gate is not closed. **Open** means not implemented or not measured. None of these states substitutes for a controlled comparison against a legitimately installed reference copy.
@@ -18,7 +18,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 | P2 | Board and alight at correct stations | Verified locally | Worker tests for direct/transfer and observed corridor, including correct reached-station totals. |
 | P3 | Express can beat an earlier local | Partial | Independent timed service evaluates forecast intermediate and terminal opportunities in the next 30 minutes; shared and automatic services retain frequency estimates. |
 | P4 | Fares affect mode choice | Verified locally | Same modeled trip sample and actual worker arrivals at multiple fares. |
-| P5 | Transfer uses a geographically valid walking path | Partial | Mapped station access and shared-station transfer time; nearby station-to-station walking transfers not integrated. |
+| P5 | Transfer uses a geographically valid walking path | Partial | Mapped street access and the official 180 s L/6 Union Square interchange work; no measured indoor path or citywide interchange graph. |
 | P6 | Passenger counts conserved throughout journeys | Partial | Every ARL tick conserves all 5,647 trips through waiting, onboard, arrivals, and unserved; no edit/save lifecycle conservation across modes yet. |
 | P7 | Overcrowding produces real queues and delay | Partial | Train capacity and visible queues; explicit capacity-delay and wider congestion calibration still needed. |
 | T1 | Realistic acceleration and braking | Partial | Fixed-step train motion and modeled acceleration/dwell; accurate traction, braking, grade and rolling-stock profiles missing. |
@@ -43,7 +43,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 
 ## Reference evidence and next comparisons
 - [Official 1.8.0 changelog](https://www.subwaybuilder.com/changelog): simulation moved to a separate process and variable dwell, vehicle physics and yard controls exist. A Web Worker is distinct from the reference desktop process model.
-- [Official simulation explanation](https://www.subwaybuilder.com/simulation): evaluates departures in a 30-minute window, includes walking transfers, and weighs travel and fares against rider income. The engine scans every boarding event in its finite-fleet, independent-service forecast, and caps transfers. Shared/automatic routes, independent walking transfers and reference calibration remain incomplete.
+- [Official simulation explanation](https://www.subwaybuilder.com/simulation): evaluates departures in a 30-minute window, includes walking transfers, and weighs travel and fares against rider income. The engine scans every boarding event in its finite-fleet, independent-service forecast, and caps transfers. Shared/automatic routes and reference calibration remain incomplete; explicit 180-second L/6 platform transfer tested.
 - [Official constants](https://www.subwaybuilder.com/docs/api-reference/constants) document the reference fare multiplier as 365×, and the [official train registry](https://www.subwaybuilder.com/docs/api-reference/trains) documents 365× on its hourly train operating charge. These do not establish a 365× scale for our separate Sandbox contracts. Observe the reference fare/cost cashflows on the same time basis before changing live tuning; do not count multiplied fares as rides or treat one-time capital charges as recurring.
 - [Official modding API](https://www.subwaybuilder.com/docs/api-reference) provides a supported observation route when a licensed reference run is available. No live-game sample or comparison is available in this release.
 - Next: reconcile affected riders across edits to existing routes, add mapped car networks and a real horizon-wide timetable for the same-city comparison. At each comparison record actual build versions, city and network geometry, demand seed/coverage, fare, service interval, simulation playback and wall time, arrivals/denied boardings, punctuality and cash deltas.
