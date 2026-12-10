@@ -516,13 +516,13 @@ button,input,select { font-family: var(--font-text); }
 .edition-migration p { margin: 10px 0; font-size: .8rem; line-height: 1.55; }
 .edition-migration button { min-height: 44px; width: 100%; }
 .hud > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.hud > span:not(#time-display) { display: inline-flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.hud > span:not(:where(#time-display)) { display: inline-flex; flex-direction: column; gap: 2px; align-items: flex-start; }
 .hud > span > small { color: #a9c4ca; font-size: .61rem; line-height: 1; font-family: var(--font-text); font-weight: 650; }
 .hud > span > .value { color: #eef9f6; }
 .hud #budget-display .value { color: #9ce9cf; }
 .hud button:focus-visible, .edition-migration summary:focus-visible { outline: 2px solid #a4ebd4; outline-offset: 2px; }
 @media (max-width: 700px) {
- .hud { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) auto; gap: 4px 9px; padding: 7px 10px; align-items: center; }
+ .hud { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) auto; gap: 4px 9px; padding: 4px 10px; align-items: center; }
  .hud #cashflow-display, .hud #wait-time-display, .hud > span:has(#trains-count) { display: none; }
  .hud #time-display { font-size: .63rem; }
 }
