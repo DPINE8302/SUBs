@@ -1,3 +1,4 @@
+import {prepareBuildingCatchments, sampleBuildingTrip, type PlacePack} from './real-places';
 import { buildStationCatchments, sampleCatchmentTrip, LOCAL_TRIP_SHARE, type CatchmentStop } from './station-catchments';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, ticketShares, type LineAccount } from './line-accounts';
 import { FARE_PLANS, DEFAULT_FARE_CENTS, fareCents, emptyFareComparison } from './fare-policy';
@@ -85,6 +86,43 @@ let TOTAL_DEMAND = 0;
 const demandCumulative: number[] = [];
 
 
+const PLACES_URL=new URL('./assets/bangkok-real-places.json.gz',import.meta.url);
+let places:PlacePack|null=null;
+let placesGraph:WalkGraph|null=null;
+let placedAccess:ReturnType<typeof prepareBuildingCatchments>=[];
+let placesState:'loading'|'ready'|'unavailable'='loading';
+let placesLoad:Promise<void>|undefined;
+function loadPlaces(){
+    return placesLoad??=Promise.all([self.fetch(PLACES_URL).then(async r=>{
+        if(!r.ok)throw Error('Mapped buildings missing');
+        const bytes=new Uint8Array(await r.arrayBuffer());
+        return (bytes[0]===31&&bytes[1]===139?
+            await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json():
+            JSON.parse(new TextDecoder().decode(bytes))) as PlacePack;
+    }),loadWalkingData()]).then(([data,graph])=>{
+        if(!graph||!data.homes.length||!data.destinations.length)throw Error('Mapped demand needs connected paths');
+        places=data;placesGraph=graph;placesState='ready';
+        generateMappedDemand();
+        refreshBuildingAccess();
+        self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+        self.postMessage({type:'PLACEMAP_DATA',payload:{footprints:data.footprints??[],roads:data.roads??[]}});
+    }).catch(()=>{placesState='unavailable';});
+}
+function generateMappedDemand(){
+    const cohort=places!.homes;
+    const sum=cohort.reduce((n,c)=>n+c[2],0);
+    TOTAL_DEMAND=0;demandCumulative.length=0;
+    DEMAND_GRID={type:'FeatureCollection',features:cohort.map(([x,y,w])=>{
+        const demand=Math.max(.1,27629*w/sum);
+        TOTAL_DEMAND+=demand;demandCumulative.push(TOTAL_DEMAND);
+        return {type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand}};
+    })};
+}
+function refreshBuildingAccess(){
+    if(!places||!placesGraph||rushEnabled)return;
+    const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
+    placedAccess=prepareBuildingCatchments(places,placesGraph,served.map(station=>({id:station.id,coords:station.coords as [number,number]})));
+}
 const WALK_URL=new URL('./assets/bangkok-walk.json.gz',import.meta.url);
 let walkingData:Promise<WalkGraph|null>|undefined;
 function loadWalkingData(){
@@ -298,8 +336,13 @@ self.onmessage = (e) => {
             budget -= payload.cost;
             break;
         case 'GET_DEMAND_GRID':
-            if (!DEMAND_GRID) createDemandGrid();
-            self.postMessage({ type: 'DEMAND_GRID_DATA', payload: DEMAND_GRID });
+            if(typeof self.fetch==='function'){
+                void loadPlaces();
+                if(DEMAND_GRID)self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+            }else{
+                if(!DEMAND_GRID)createDemandGrid();
+                self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+            }
             break;
         case 'PLAN_JOURNEY':
             if(typeof self.fetch==='function'){
@@ -368,6 +411,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     // Rebuild only when tracks or stations change, never for each passenger.
     localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));
     catchmentAttempts=0;catchmentRail=0;
+    refreshBuildingAccess();
     publishServiceState();
 }
 
@@ -471,7 +515,7 @@ function simulationTick() {
             transfersDelivered,
             rush:rushEnabled?{...rush}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
-            catchmentDemand:rushEnabled?undefined:{stops:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail},
+            catchmentDemand:rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
             servicePayments,
             fareCents:rushEnabled?undefined:sandboxFare,
@@ -731,11 +775,16 @@ function spawnPassengers(hour:number){
     if(!DEMAND_GRID)return;
     const passengersToSpawn=Math.min(84,Math.round((TOTAL_DEMAND/86400)*TICK_SECONDS*HOURLY_MULTIPLIERS[hour]*50));
     for(let i=0;i<passengersToSpawn;i++){
-        const local=localCatchments.length>=2&&Math.random()<LOCAL_TRIP_SHARE
-            ?sampleCatchmentTrip(localCatchments,Math.random):null;
+        const cover=Math.random()<LOCAL_TRIP_SHARE;
+        const building=places&&cover?sampleBuildingTrip(placedAccess,Math.random):null;
+        const local=places?building?[building.from,building.to]:null:
+            localCatchments.length>=2&&cover?sampleCatchmentTrip(localCatchments,Math.random):null;
         let from:number[],to:number[];
         if(local){
             [from,to]=local;
+        }else if(places){
+            from=sampleDemandPoint().geometry.coordinates;
+            to=places.destinations[Math.floor(Math.random()*places.destinations.length)].slice(0,2) as [number,number];
         }else{
             from=sampleDemandPoint().geometry.coordinates;to=sampleDemandPoint().geometry.coordinates;
             // The regional sample still includes short errands and pre-existing stylized corridors.
@@ -752,7 +801,9 @@ function spawnPassengers(hour:number){
         }
         const distance=turfDistance(from,to);
         if(distance<50)continue;
-        const trip=accessibleRail(from,to,simTime-TICK_SECONDS);
+        const trip=building?accessibleRail(from,to,simTime-TICK_SECONDS,
+            [{id:building.fromId,meters:building.walkIn}],[{id:building.toId,meters:building.walkOut}]):
+            places?null:accessibleRail(from,to,simTime-TICK_SECONDS);
         const salt=Math.random();
         const access=trip?trip.walkIn+trip.walkOut:Infinity;
         let mode:keyof ModeCounts='walk';
@@ -939,12 +990,20 @@ function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
     const point = DEMAND_GRID?.features.find(f =>
         turfDistance(f.geometry.coordinates, sampleCoords??coords) < 25);
     const weight = Number(point?.properties.demand ?? 0);
+    let nearestRoad='',nearestDistance=Infinity;
+    for(const [name,path] of places?.roads??[]){
+        for(const p of path){
+            const d=turfDistance(coords,p);
+            if(d<nearestDistance){nearestDistance=d;nearestRoad=name;}
+        }
+    }
+    if(nearestDistance>180)nearestRoad='';
     // Share of attempted trip starts from the same hourly model used by spawnPassengers.
     const hourlyDistribution = Array.from({ length: 12 }, (_, i) =>
         Math.round(weight * (50 / 24) * (HOURLY_MULTIPLIERS[2 * i] + HOURLY_MULTIPLIERS[2 * i + 1]))
     );
 
-    self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution, district:districtAt(coords) } });
+    self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution, district:districtAt(coords), nearestRoad } });
 }
 
 

@@ -38,6 +38,9 @@ export class SchematicMap {
     private atlas:Atlas|null=null;
     private atlasLayer=document.createElement('canvas');
     private atlasKey='';
+    private buildingLayer=document.createElement('canvas');
+    private buildingKey='';
+    private buildingData:Data|undefined;
     private removed=false;
     private labels=new Map<string,HTMLSpanElement>();
     private frame=0;
@@ -206,6 +209,29 @@ export class SchematicMap {
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
     }
+    private paintBuildings(target:CanvasRenderingContext2D,w:number,h:number,dpr:number,layer:Layer){
+        const data=this.sources.get(layer.source)?.data;
+        if(!data)return;
+        const key=[w,h,dpr,this.scale,...this.center].join(':');
+        if(key!==this.buildingKey||data!==this.buildingData){
+            this.buildingKey=key;this.buildingData=data;
+            this.buildingLayer.width=Math.round(w*dpr);this.buildingLayer.height=Math.round(h*dpr);
+            const ctx=this.buildingLayer.getContext('2d');if(!ctx)return;
+            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#b29e89a3';ctx.beginPath();
+            for(const f of this.features(layer)){
+                if(f.geometry.type!=='Polygon')continue;
+                const ring=f.geometry.coordinates[0] as Geo[];
+                if(ring.length<4)continue;
+                const a=this.project(ring[0]);
+                if(a.x< -70||a.y< -70||a.x>w+70||a.y>h+70)continue;
+                ctx.moveTo(a.x,a.y);
+                for(let i=1;i<ring.length;i++){const p=this.project(ring[i]);ctx.lineTo(p.x,p.y);}
+                ctx.closePath();
+            }
+            ctx.fill();
+        }
+        target.drawImage(this.buildingLayer,0,0,w,h);
+    }
     private paint(){
         const ctx=this.ctx,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(2,window.devicePixelRatio||1);
         if(w<=0||h<=0)return;
@@ -245,6 +271,7 @@ export class SchematicMap {
         showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
+            if(l.id==='mapped-buildings'){this.paintBuildings(ctx,w,h,dpr,l);continue;}
             for(const f of this.features(l)){
                 const prop=f.properties??{}, state=this.state(l,f);
                 if(f.geometry.type==='LineString'){

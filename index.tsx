@@ -103,7 +103,8 @@ let transfersDelivered=0;
 let fareReceipts=0;
 let servicePayments=0;
 let estimateFare=emptyFareComparison();
-let catchmentDemand={stops:0,attempts:0,rail:0};
+let mappedBuildings:unknown;
+let catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
 let stationOverhead=0;
 let lineAccounts:Record<string,LineAccount>={};
@@ -135,7 +136,7 @@ let stationSignature='';
 let buildTrackBtn: HTMLButtonElement, buildStationBtn: HTMLButtonElement, deleteBtn: HTMLButtonElement;
 let undoPointBtn: HTMLButtonElement;
 let drawingControls: HTMLDivElement;
-let tracksToggle: HTMLInputElement, stationsToggle: HTMLInputElement, trainsToggle: HTMLInputElement, depthToggle: HTMLInputElement, demandToggle: HTMLInputElement;
+let tracksToggle: HTMLInputElement, stationsToggle: HTMLInputElement, trainsToggle: HTMLInputElement, depthToggle: HTMLInputElement, demandToggle: HTMLInputElement, buildingsToggle:HTMLInputElement;
 let costDisplay: HTMLSpanElement;
 let playBtn: HTMLButtonElement, pauseBtn: HTMLButtonElement;
 let apiConfigModal: HTMLDivElement, aboutModal: HTMLDivElement;
@@ -357,7 +358,7 @@ function renderFirstService() {
 
 function updateSimulationNetwork(persist = true) {
     estimateFare=emptyFareComparison();
-    catchmentDemand={stops:0,attempts:0,rail:0};
+    catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
     simulationRevision++;
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
@@ -623,6 +624,7 @@ function handleLayerToggle() {
 
     map.setLayoutProperty('trains-layer', 'visibility', trainsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked ? 'visible' : 'none');
+    map.setLayoutProperty('mapped-buildings','visibility',buildingsToggle.checked?'visible':'none');
 }
 
 function addPlaybackControls(hud:HTMLElement){
@@ -1419,7 +1421,7 @@ function renderRouteDetailsPanel() {
         const catchment=catchmentDemand;
         const note=catchment.attempts?
             `${formatNumber(catchment.rail)} of ${formatNumber(catchment.attempts)} trips near ${catchment.stops} served stops chose rail.`:
-            'Run a connected line to see trips near your stations.';
+            ''+(catchment.source==='unavailable'?'Mapped passenger data is unavailable.':catchment.source==='loading'?'Loading mapped buildings and walks…':'Build near mapped homes and destinations to attract riders.');
         setAccountText('[data-local-demand]',note);
         const total=sandboxModes.rail+sandboxModes.car+sandboxModes.walk;
         for(const key of ['rail','car','walk'] as const){
@@ -1523,6 +1525,7 @@ function renderDemandDetailsPanel(details: any) {
 
     container.innerHTML = `
         <h3>${district?escapeHtml(district.name):'Demand point'}</h3>
+        ${details.nearestRoad?`<p class="mode-hint" data-nearby-road>Mapped road: ${escapeHtml(details.nearestRoad)}</p>`:''}
         ${district?`<div class="ledger-inline district-population"><span>${POPULATION_YEAR} registered Thai residents</span>
             <strong data-resident-count>${formatNumber(district.registeredThai)}</strong></div>
             <p class="mode-hint">Official district count. <a href="${BMA_POPULATION_SOURCE}" target="_blank" rel="noopener noreferrer">BMA statistics, table 3-1</a></p>`
@@ -1879,6 +1882,7 @@ function renderUI() {
     trainsToggle = createToggle('Trains', true, handleLayerToggle);
     depthToggle = createToggle('Cost/Depth View', false, handleLayerToggle);
     demandToggle = createToggle('Demand', false, handleLayerToggle);
+    buildingsToggle=createToggle('Mapped buildings',false,handleLayerToggle);
 
     const dock=document.createElement('nav');dock.className='transit-dock';dock.setAttribute('aria-label','Map tools');
     const icon=(path:string)=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
@@ -1973,6 +1977,10 @@ function setupMapLayers() {
     const emptyFc: FeatureCollection<any> = { type: 'FeatureCollection', features: [] };
     
     // --- SOURCES ---
+    map.addSource('mapped-buildings',{type:'geojson',data:emptyFc});
+    map.addLayer({id:'mapped-buildings',type:'fill',source:'mapped-buildings',layout:{visibility:'none'},
+        paint:{'fill-color':'#ad9783','fill-opacity':.57}});
+    if(mappedBuildings)updateDataSource('mapped-buildings',mappedBuildings);
     map.addSource('lines', { type: 'geojson', data: lines });
     map.addSource('stations', { type: 'geojson', data: stations });
     map.addSource('drawing-line', { type: 'geojson', data: emptyFc });
@@ -2309,6 +2317,10 @@ function initSimulationWorker() {
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
+        } else if(type==='PLACEMAP_DATA'){
+            mappedBuildings={type:'FeatureCollection',features:payload.footprints.map((ring:number[][])=>
+                ({type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}))};
+            updateDataSource('mapped-buildings',mappedBuildings);
         } else if (type === 'DEMAND_GRID_DATA') {
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {
