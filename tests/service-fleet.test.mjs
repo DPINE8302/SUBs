@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as service from '../service-fleet.ts';
 import * as routing from '../transit-routing.ts';
+import * as shared from '../shared-service.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
@@ -14,7 +15,7 @@ function harness() {
     const messages=[];
     let tick;
     const self={postMessage:msg=>messages.push(msg),setInterval:fn=>(tick=fn,1),clearInterval:()=>{tick=null}};
-    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:service});
+    vm.runInNewContext(workerSrc,{self,exports:{},require:(name)=>name.includes("transit-routing")?routing:name.includes("shared-service")?shared:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -74,4 +75,20 @@ test('interval choices preserve old auto saves and align even with a clock resto
     assert.equal(normalizeLayout({lines:[timed],stations}).lines[0].properties.interval,240);
     assert.equal(service.scheduledSlot(236,248,240),1);
     assert.equal(service.scheduledSlot(248,260,240),null);
+});
+
+test('express uses existing geometry, skips its middle stop, and cannot exist without its root',()=>{
+    const x=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+    const local={...lines[0],geometry:{type:'LineString',coordinates:[a,x,b]},properties:{id:1,cost:10,fleet:1}};
+    const express={...lines[0],id:2,properties:{id:2,sharedWith:1,cost:999,fleet:8}};
+    const network=normalizeLayout({lines:[local,express],stations:[...stations,{type:'Feature',id:3,geometry:{type:'Point',coordinates:x},properties:{id:3,name:'Middle'}}]});
+    assert.equal(network.lines[1].properties.cost,0);
+    assert.deepEqual(network.lines[0].geometry,network.lines[1].geometry);
+    assert.deepEqual(normalizeLayout({lines:[express],stations}).lines,[]);
+    const w=harness();
+    w.send('UPDATE_NETWORK',{...network,revision:3});
+    w.send('PLAN_JOURNEY',{origin:a,destination:b,request:1});
+    assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].lineId,2);
+    w.send('PLAN_JOURNEY',{origin:x,destination:b,request:2});
+    assert.equal(w.last('JOURNEY_PLAN_RESULT').route.legs[0].lineId,1);
 });

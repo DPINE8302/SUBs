@@ -153,8 +153,8 @@ export class SchematicMap {
         for(let x=((origin.x%grid)+grid)%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for(let y=((origin.y%grid)+grid)%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();ctx.lineCap='round';ctx.lineJoin='round';ctx.textAlign='center';
-        const line=(coords:Geo[],stroke:string,width:number,dashes:number[]=[])=>{
-            ctx.beginPath();coords.forEach((c,i)=>{const p=this.project(c);i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);});
+        const line=(coords:Geo[],stroke:string,width:number,dashes:number[]=[],offset=0)=>{
+            ctx.beginPath();coords.forEach((c,i)=>{const p=this.project(c);i?ctx.lineTo(p.x,p.y+offset):ctx.moveTo(p.x,p.y+offset);});
             ctx.setLineDash(dashes);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([]);
         };
         line(RIVER,'#255868',clamp(this.scale*.0031,9,50));
@@ -168,7 +168,7 @@ export class SchematicMap {
                 if(f.geometry.type==='LineString'){
                     const color=/^#[a-f0-9]{6}$/i.test(prop.color)?prop.color:'#60b7ec';
                     if(l.id==='lines-glow'){ctx.globalAlpha=.21;line(f.geometry.coordinates,color,state.selected?13:9);ctx.globalAlpha=1;}
-                    else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4);
+                    else if(l.id==='lines-main')line(f.geometry.coordinates,color,state.selected?6:4,prop.sharedWith?[5,3]:[],prop.sharedWith?5:0);
                     else if(l.id==='lines-depth')line(f.geometry.coordinates,prop.cost>150e6?'#cc7ee8':'#8fbbf6',4);
                     else line(f.geometry.coordinates,l.id==='journey-route'?'#eef9fa':'#6ad0ff',3,[4,4]);
                     continue;

@@ -1,3 +1,4 @@
+import { servedStops } from './shared-service';
 import { findFastestJourney, TRANSFER_SECONDS, type Itinerary } from './transit-routing';
 import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
@@ -268,11 +269,13 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
             if(matchingStation) {
                 if (stationDistances.some(stop=>stop.id===matchingStation.id)) continue;
                 stationDistances.push({ id: matchingStation.id, distance: traveled, index:i });
-                simStations[matchingStation.id].lines.add(id);
+
             }
         }
 
-        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
+        const stops=servedStops(stationDistances,Number.isInteger(f.properties.sharedWith));
+        stops.forEach(stop=>simStations[stop.id].lines.add(id));
+        simLines[id] = { id, coords: lineCoords, length: lineLength, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
     trains.length = 0;

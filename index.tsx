@@ -6,6 +6,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import { serviceObjective, connectedTrackCount } from './first-service';
+import { connectedStopCount } from './shared-service';
 import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
@@ -15,6 +16,7 @@ const PRACTICE_SITES = [
 ];
 let practiceMarkers: Array<{remove:()=>void}> = [];
 let demoButton: HTMLButtonElement;
+let expressDemoButton:HTMLButtonElement;
 let mapModeButton: HTMLButtonElement;
 let missionMarkup: HTMLDivElement;
 let practiceButton: HTMLButtonElement;
@@ -256,7 +258,7 @@ function togglePracticeSites() {
     });
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
 }
-function startDemo() {
+function startDemo(express=false) {
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
     const sites = [
         {name:'Wang Burapha',center:demoCoordinates[0]},
@@ -271,7 +273,12 @@ function startDemo() {
     loadScenario(normalizeLayout({
         stations:sites.map((site,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates:site.center},
             properties:{id:i+1,name:site.name,cost:STATION_BUILD_COST}})),
-        lines:coordinates.slice(1).map((end,i)=>({
+        lines:express?[
+            {type:'Feature',id:1,geometry:{type:'LineString',coordinates},
+                properties:{id:1,color:'#46bf9b',cost:cost-3*STATION_BUILD_COST,fleet:4}},
+            {type:'Feature',id:2,geometry:{type:'LineString',coordinates},
+                properties:{id:2,color:'#f0ad67',cost:0,fleet:4,sharedWith:1}}
+        ]:coordinates.slice(1).map((end,i)=>({
             type:'Feature',id:i+1,geometry:{type:'LineString',coordinates:[coordinates[i],end]},
             properties:{id:i+1,color:i===0?'#46bf9b':'#8875ed',cost:turfDistance(coordinates[i],end)*5000,fleet:4}
         }))
@@ -289,6 +296,7 @@ function startDemo() {
 function renderFirstService() {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
+    if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     const signature = JSON.stringify(goal);
     if (signature === missionSignature) return;
@@ -692,12 +700,12 @@ function onMapClick(e: any) {
         const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
         if (features.length === 0) return;
         
-        const featureToDelete = features[0];
+        const featureToDelete = features.find(f=>f.source!=='lines'||!f.properties?.sharedWith)??features[0];
         const sourceName = featureToDelete.source;
         const featureId = featureToDelete.properties.id;
 
         if (sourceName === 'lines') {
-            lines.features = lines.features.filter(f => f.properties.id !== featureId);
+            lines.features = lines.features.filter(f => f.properties.id !== featureId && f.properties.sharedWith!==featureId);
             updateDataSource('lines', lines);
         } else if (sourceName === 'stations') {
             stations.features = stations.features.filter(f => f.properties.id !== featureId);
@@ -940,13 +948,33 @@ function escapeHtml(text: unknown): string {
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
+function serviceName(line:Feature<LineString>){
+    return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `Line ${line.id} · Local`;
+}
+function createExpress(line:Feature<LineString>){
+    if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
+        connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
+    if(isPlaying)setPlaying(false);
+    const id=nextLineId++;
+    lines.features.push({type:'Feature',id,geometry:line.geometry,
+        properties:{...line.properties,id,sharedWith:line.id,fleet:2,interval:0,cost:0,color:'#f0ad67'}});
+    updateDataSource('lines',lines);
+    updateSimulationNetwork();setSelectedLine(id);
+}
+function removeExpress(line:Feature<LineString>){
+    if(!line.properties.sharedWith)return;
+    if(isPlaying)setPlaying(false);
+    lines.features=lines.features.filter(l=>l.id!==line.id);
+    updateDataSource('lines',lines);
+    updateSimulationNetwork();setSelectedLine(line.properties.sharedWith);
+}
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
     const lineSignature = JSON.stringify([selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length])]);
     if (lineSignature !== routePanelSignature) {
         routePanelSignature = lineSignature;
-        const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>Line ${Number(f.id)}</option>`).join('');
+        const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
             <h3>Service control</h3>
             <div class="transfer-strip"><div><small>Trips with a transfer</small><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
@@ -954,6 +982,8 @@ function renderRouteDetailsPanel() {
             ${options ? `<label class="fleet-picker">Route <select aria-label="Choose a line"><option value="">Choose a line</option>${options}</select></label>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line ? `<div class="fleet-card">
+                <p class="mode-hint" data-service-pattern></p>
+                <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':'Add express service'}</button>
                 <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
                 <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
@@ -974,6 +1004,8 @@ function renderRouteDetailsPanel() {
         `;
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
         if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
+        const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');
+        if(line&&expressAction)expressAction.onclick=()=>line.properties.sharedWith?removeExpress(line):createExpress(line);
         const intervalPicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
         if(intervalPicker&&line)intervalPicker.onchange=()=>{
             const interval=departureInterval(Number(intervalPicker.value));
@@ -995,8 +1027,9 @@ function renderRouteDetailsPanel() {
         }
     }
     if (!line) return;
-    const stationsOnLine = stations.features.filter(station =>
-        line.geometry.coordinates.some(c => c[0] === station.geometry.coordinates[0] && c[1] === station.geometry.coordinates[1]));
+    const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
+    const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
+    const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
     const count = fleetSize(line.properties.fleet);
     const running = serviceCounts[String(line.id)] ?? {active:0,retiring:0};
     const activeLine = stationsOnLine.length >= 2;
@@ -1005,6 +1038,12 @@ function renderRouteDetailsPanel() {
         if (element && element.textContent !== text) element.textContent = text;
     };
     const len = line.geometry.coordinates.reduce((sum,p,i,pts) => i === 0 ? 0 : sum + turfDistance(pts[i-1],p),0);
+    const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
+    expressAction.disabled=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
+    setText('[data-service-pattern]',line.properties.sharedWith?(localStops.length>2
+        ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
+        : 'Shared rails · no intermediate stops remain')
+        : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere. Adding express pauses and restarts trains.');
     setText('[data-fleet-target]', activeLine ? String(count) : '—');
     setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
         `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
@@ -1112,7 +1151,8 @@ function renderJourneyPlannerPanel() {
             <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
                 const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
                 const badge=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)?color:'#83bfd4';
-                return `<li><span class="itinerary-line" style="--line-color:${badge}">Line ${escapeHtml(leg.lineId)}</span>
+                const service=lines.features.find(l=>l.id===leg.lineId);
+                return `<li><span class="itinerary-line" style="--line-color:${badge}">${service?.properties.sharedWith?'Express':'Line '+escapeHtml(leg.lineId)}</span>
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
                 <small>${i?'Change at '+stationName(leg.fromStationId)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
@@ -1171,8 +1211,14 @@ function renderUI() {
     demoButton.type = 'button';
     demoButton.textContent = 'Play demo route';
     demoButton.disabled = true;
-    demoButton.onclick = startDemo;
-    constructionPanel.appendChild(demoButton);
+    demoButton.onclick = ()=>startDemo();
+    expressDemoButton=document.createElement('button');
+    expressDemoButton.type='button';expressDemoButton.className='demo-button express-demo';
+    expressDemoButton.textContent='Try express demo';expressDemoButton.disabled=true;
+    expressDemoButton.onclick=()=>startDemo(true);
+    const demoActions=document.createElement('div');
+    demoActions.className='demo-actions';demoActions.append(demoButton,expressDemoButton);
+    constructionPanel.appendChild(demoActions);
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
@@ -1500,7 +1546,8 @@ function setupMapLayers() {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 
             'line-color': ['get', 'color'], 
-            'line-width': ['case', ['boolean', ['feature-state', 'selected'], false], 5, 3]
+            'line-width': ['case', ['boolean', ['feature-state', 'selected'], false], 5, 3],
+            'line-offset': ['case', ['has','sharedWith'], 4, 0]
         },
     });
     map.addLayer({
@@ -1577,7 +1624,7 @@ function initializeLayers() {
     handleLayerToggle();
     updateDrawingUIState();
     practiceButton.disabled = false;
-    demoButton.disabled = false;
+    demoButton.disabled = false;expressDemoButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
 }
 function startSchematic() {
@@ -1645,7 +1692,7 @@ async function loadPublicBasemap(fallback: unknown) {
 async function initMap() {
     const generation=++mapGeneration;
     uiContainer.dataset.mapReady='false';
-    practiceButton.disabled=true;demoButton.disabled=true;
+    practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;
     if (new URLSearchParams(location.search).get('map')==='simple' && generation===1) { startSchematic(); return; }
     const styleUrl=readMapSetting('mapStyleUrl');
     const accessToken=readMapSetting('mapAccessToken');

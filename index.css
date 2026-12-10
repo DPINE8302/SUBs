@@ -571,3 +571,9 @@ button,input,select { font-family: var(--font-text); }
 .departure-log summary { cursor:pointer; min-height:30px; align-content:center; }
 .departure-row { display:flex; gap:8px; margin:4px 0; white-space:normal; }
 .departure-row time { color:#9ee5cb; font-variant-numeric:tabular-nums; }
+
+.demo-actions { display:flex; gap:6px }
+.demo-actions .demo-button { flex:1; font-size:.76rem }
+.demo-actions .express-demo { background:#263741;border-color:#597881 }
+.express-control { width:100%; margin:5px 0; }
+.express-control:disabled { opacity:.58;cursor:not-allowed; }
