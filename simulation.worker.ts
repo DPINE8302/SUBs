@@ -164,7 +164,16 @@ function loadNycExtension(){
 const DRIVE_URL=new URL('./assets/bangkok-drive.json.gz',import.meta.url);
 const NYC_DRIVE_URL=new URL('./assets/cities/NYC/nyc-drive.json.gz',import.meta.url);
 let driveLoad:Promise<DriveGraph|null>|undefined;
-function loadDrivingData(){
+function loadDrivingData(retry=false):Promise<DriveGraph|null>{
+    if(retry&&driveLoad){
+        const failed=driveLoad;
+        return failed.then(graph=>{
+            if(graph)return graph;
+            if(driveLoad===failed)driveLoad=undefined;
+            // Concurrent retries join the replacement; never cascade on a second failure.
+            return loadDrivingData();
+        });
+    }
     return driveLoad??=self.fetch(nycEnabled?NYC_DRIVE_URL:DRIVE_URL).then(async r=>{
         if(!r.ok)return null;
         const bytes=new Uint8Array(await r.arrayBuffer());
@@ -214,7 +223,16 @@ function refreshBuildingAccess(){
 const WALK_URL=new URL('./assets/bangkok-walk.json.gz',import.meta.url);
 const NYC_WALK_URL=new URL('./assets/cities/NYC/nyc-walk.pack.gz',import.meta.url);
 let walkingData:Promise<WalkGraph|null>|undefined;
-function loadWalkingData(){
+function loadWalkingData(retry=false):Promise<WalkGraph|null>{
+    if(retry&&walkingData){
+        const failed=walkingData;
+        return failed.then(graph=>{
+            if(graph)return graph;
+            if(walkingData===failed)walkingData=undefined;
+            // Concurrent retries join the replacement; never cascade on a second failure.
+            return loadWalkingData();
+        });
+    }
     return walkingData??=self.fetch(nycEnabled?NYC_WALK_URL:WALK_URL).then(async response=>{
         if(!response.ok)return null;
         const bytes=new Uint8Array(await response.arrayBuffer());
@@ -490,13 +508,13 @@ self.onmessage = (e) => {
             break;
         }
         case 'PLAN_FULL_WALK':
-            if(typeof self.fetch==='function')void loadWalkingData().then(graph=>{
+            if(typeof self.fetch==='function')void loadWalkingData(payload.retryGraph===true).then(graph=>{
                 const walk=graph?.plan(payload.origin,[payload.destination],false,8000)[0]??null;
                 self.postMessage({type:'FULL_WALK_RESULT',payload:{request:payload.request,walk}});
             });
             break;
         case 'PLAN_DRIVE':
-            if(typeof self.fetch==='function')void loadDrivingData().then(graph=>{
+            if(typeof self.fetch==='function')void loadDrivingData(payload.retryGraph===true).then(graph=>{
                 const road=graph?.plan(payload.origin,payload.destination)??null;
                 self.postMessage({type:'DRIVE_PLAN_RESULT',payload:{request:payload.request,road}});
             });

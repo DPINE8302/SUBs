@@ -91,7 +91,7 @@ function replay({purpose='destination',reply=true,station=false,cancel='input',e
         addEventListener(){},get activeElement(){return active;}};
     const ctx={document:doc,navigator:{platform:'Linux'},HTMLButtonElement:E,HTMLElement:E,getComputedStyle:e=>({visibility:e.visibility}),
         visibleLayerControl:e=>e.isConnected&&!!e.getClientRects().length&&!e.disabled&&!e.closest('[hidden],[inert]'),
-        masthead,journeyPlannerPanel:journey,hasVisibleJourneyAlternative:()=>false,stationDetailsPanel:stationPanel,finder:null,map:{getSource:()=>({})},mode:'none',
+        masthead,journeyPlannerPanel:journey,hasVisibleJourneyAlternative:()=>false,focusedJourneyRetry:()=>undefined,stationDetailsPanel:stationPanel,finder:null,map:{getSource:()=>({})},mode:'none',
         stations:{features:network.stations},journeyOrigin:station?null:network.stations[0].geometry,
         journeyDestination:station?null:network.stations.at(-1).geometry,journeyResult:null,CITY:{name:'New York'},NYC_MODE:true,RUSH_MODE:false,
         journeyRequest:14,dispatchRevision:2,tripChecking:!station,tripNeedsRefresh:false,tripAutoRetry:true,tripRefreshFocus:false,

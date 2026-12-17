@@ -8,6 +8,7 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {captureMapView} from '../map-handoff.ts';
+import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from '../track-elevation.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(raw).importedFiles){
@@ -17,41 +18,68 @@ for(const {fileName} of ts.preProcessFile(raw).importedFiles){
 }
 const worker=ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
-function engine(city,layout={lines:[],stations:[]}){
-    const pending=new Map(),self={postMessage(m){pending.get(m.type)?.(m.payload);},
-        async fetch(url){assert.equal(url.protocol,'file:');return new Response(gunzipSync(readFileSync(url)));}};
+function engine(city,layout={lines:[],stations:[]},fetchGraph){
+    const pending=new Map(),self={postMessage(m){
+        const key=m.type+':'+m.payload?.request, resolve=pending.get(key);
+        if(resolve){pending.delete(key);resolve(m.payload);}
+    },async fetch(url){
+        assert.equal(url.protocol,'file:');
+        const packaged=()=>new Response(gunzipSync(readFileSync(url)));
+        return fetchGraph?fetchGraph(url,packaged):packaged();
+    }};
     vm.runInNewContext(worker,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     send('SET_CITY',{city});send('UPDATE_NETWORK',{revision:1,...layout,persist:false});
-    return (type,result,payload)=>new Promise(resolve=>{pending.set(result,resolve);send(type,payload);});
+    return (type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);});
 }
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const part=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i+a.length);assert.ok(i>=0&&j>i);return app.slice(i,j);};
 const lifecycle=ts.transpile([
-    part('function mapFullWalk(', 'function requestFullWalk('),
-    part('function clearDrive(', 'function requestDrive('),
+    part('function mapFullWalk(', 'function hideTripMap('),
     part('function hideTripMap(', 'function clearJourney('),
     part('function planJourney(', 'function invalidateTrip('),
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
     'function renderJourneyPlannerPanel(){let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
+    part('    const retryFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    if(hasBoth&&journeyResult&&!RUSH_MODE){', '    const example=demoCoordinates'),
-    'witness.html=resultHtml;}',
+    'witness.render(resultHtml);',
+    part('        const active=document.activeElement;\n        if(retryFocus', '        if(tripChecking&&tripRefreshFocus'),
+    '}',
     'function receive(type,payload){if(false){',
     part("        } else if(type==='FULL_WALK_RESULT'){","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
-    'globalThis.harness={hideTripMap,resumeTripView,planJourney,receive};',
+    'globalThis.harness={hideTripMap,resumeTripView,planJourney,receive,requestDrive,requestFullWalk};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function view({city,journey,drive,walk,origin,destination,lines=[]}){
-    const layers={},witness={},requests=[],ny=city==='new-york';
+    const layers={},requests=[],ny=city==='new-york';
+    const body={name:'body',isConnected:true},document={body,activeElement:body};
+    const focus=[],controls=new Map();
+    const witness={html:'',render(html){
+        this.html=html;
+        for(const node of controls.values()){
+            node.isConnected=false;
+            if(document.activeElement===node)document.activeElement=body;
+        }
+        controls.clear();
+        for(const key of ['#set-origin-btn','#set-dest-btn']){
+            controls.set(key,{isConnected:true,label:key,focus(){focus.push(key);document.activeElement=this;}});
+        }
+        for(const match of html.matchAll(/<button ([^>]+)>([^<]*)<\/button>/g)){
+            const [_,attrs,label]=match,node={isConnected:true,label,attrs,focus(){focus.push(label);document.activeElement=this;}};
+            for(const key of attrs.matchAll(/(data-[\w-]+)(?:="([^"]+)")?/g)){
+                controls.set('['+key[1]+(key[2]?'="'+key[2]+'"':'')+']',node);
+            }
+        }
+    }};
     const ctx={journeyResult:journey,tripNeedsRefresh:false,tripChecking:false,tripAutoRetry:true,
         journeyRequest:5,dispatchRevision:0,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
         RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},
-        leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:()=>null},witness,
+        panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
         simulationWorker:{postMessage:m=>requests.push(m)},formatJourneyTime:n=>n+'s',
         updateDataSource:(id,fc)=>{layers[id]=fc.features;}};
     vm.runInNewContext(lifecycle,ctx);
-    return {...ctx.harness,ctx,witness,layers,requests,counts:()=>({
+    return {...ctx.harness,ctx,witness,layers,requests,controls,focus,document,counts:()=>({
         road:layers['journey-road']?.length??0,walk:layers['journey-full-walk']?.length??0,rail:layers['journey-route']?.length??0,
     })};
 }
@@ -116,7 +144,6 @@ const rendererLifecycle=ts.transpile([
     'let mapRidership=false,panelOpen=true,leftPanelMode="journey-planner",cohortOverlayActive=false;',
     'const tracksToggle={checked:!NYC_MODE},stationsToggle={checked:false},depthToggle={checked:true},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:NYC_MODE};',
     'let stations={features:layout.stations},lines={features:layout.lines},trains={features:[]};',
-    app.match(/const DEPTH_COLORS=[^;]+;/)[0],
     part('function updateDataSource(', '// --- LOGIC ---'),
     part('function updateRidershipVisibility()','function addPlaybackControls('),
     part('function mapFullWalk(','function requestFullWalk('),
@@ -125,7 +152,7 @@ const rendererLifecycle=ts.transpile([
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('type JourneyFocusMap', 'function fitJourney()'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
-    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null;',
+    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null,retryFocus=undefined;',
     app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
@@ -158,7 +185,7 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=7
     class Street extends Renderer {constructor(opts){super(opts.container);native.push(this);}}
     const document={activeElement:null,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
     const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
-       captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,
+       captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,
        document,
        localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://app.invalid/?map=simple'},URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://source.invalid/',
        fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),setTimeout:()=>1,matchMedia:q=>({matches:q==='(max-width:1099px)'&&width<=1099}),
@@ -245,5 +272,93 @@ test('renderer readiness updates the existing Journey Fit capability without ste
         assert.strictEqual(f.document.activeElement,expected);
         assert.equal(f.focusMoves.length,moved?1:0);
         assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+    }
+});
+
+test('only an explicit failed-graph retry fetches again; same-mode callers join it, healthy graphs stay cached',{timeout:15000},async()=>{
+    const point={origin:[-74.002578,40.739777],destination:[-73.99099,40.73448]};
+    for(const stillOfflineOnFirstRetry of [false,true]){
+        const calls=[];let offline=true;
+        const go=engine('new-york',undefined,(url,packaged)=>{
+            const graph=/nyc-walk\./.test(url.pathname)?'walk':'drive';
+            calls.push([graph,offline?503:200]);
+            return offline?new Response(null,{status:503}):packaged();
+        });
+        const road=(request,retryGraph=false)=>go('PLAN_DRIVE','DRIVE_PLAN_RESULT',{...point,request,retryGraph});
+        const walk=(request,retryGraph=false)=>go('PLAN_FULL_WALK','FULL_WALK_RESULT',{...point,request,retryGraph});
+        const rail=request=>go('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{...point,request,dispatchRevision:0});
+        assert.match((await rail(1)).reason,/No connected rail trip/);
+        assert.equal((await road(1)).road,null);assert.equal((await walk(1)).walk,null);
+        assert.deepEqual(calls,[['walk',503],['drive',503]]);
+        if(stillOfflineOnFirstRetry){
+            const dropped=await Promise.all([road(2,true),road(3,true)]);
+            assert.ok(dropped.every(p=>p.road===null));
+            assert.deepEqual(calls,[['walk',503],['drive',503],['drive',503]]);
+        }
+        offline=false;
+        assert.match((await rail(4)).reason,/No connected rail trip/);
+        assert.equal((await road(4)).road,null);assert.equal((await walk(4)).walk,null);
+        const previousCount=calls.length;
+        const roads=await Promise.all([road(5,true),road(6,true),road(7,true)]);
+        assert.ok(roads.every(p=>p.road.state==='routed'));assert.equal(roads[0].road.coords.length,100);
+        assert.equal((await walk(7)).walk,null,'road recovery must not touch walking cache');
+        assert.deepEqual(calls.slice(previousCount),[['drive',200]]);
+        const walks=await Promise.all([walk(8,true),walk(9,true)]);
+        assert.ok(walks.every(p=>p.walk.state==='routed'));assert.equal(walks[0].walk.coords.length,48);
+        assert.deepEqual(calls.slice(previousCount),[['drive',200],['walk',200]]);
+        const outside=await go('PLAN_DRIVE','DRIVE_PLAN_RESULT',{...point,origin:[0,0],request:10,retryGraph:true});
+        assert.equal(outside.road.state,'uncovered');
+        assert.equal((await walk(10,true)).walk.state,'routed','healthy memo is reused even if caller supplies explicit permission');
+        assert.deepEqual(calls.slice(previousCount),[['drive',200],['walk',200]]);
+    }
+});
+
+test('comparison retry preserves a healthy rail + sibling, retains only owned focus and ignores old pins',{timeout:15000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+    const p=await options('new-york',origin,destination,network);
+    assert.ok(p.journey.route);
+    for(const mode of ['drive','walk']){
+        const isRoad=mode==='drive', failed=isRoad?{drive:null}:{walk:null};
+        const retry='[data-graph-retry="'+mode+'"]', toggle=isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]';
+        const post=isRoad?'requestDrive':'requestFullWalk', reply=isRoad?'DRIVE_PLAN_RESULT':'FULL_WALK_RESULT';
+        const response=request=>({request,[isRoad?'road':'walk']:isRoad?p.drive:p.walk});
+        for(const focused of ['retry','external','#set-origin-btn','#set-dest-btn']){
+            const f=view({...p,...failed}); f.resumeTripView();
+            const sibling=isRoad?f.ctx.fullWalk:f.ctx.driveResult;
+            const original=f.ctx.journeyResult;
+            assert.equal(f.controls.get(retry).label,isRoad?'Retry mapped driving':'Retry mapped walking');
+            assert.match(f.witness.html,isRoad?/The local road graph could not be loaded/:/The walking graph could not be loaded/);
+            f.controls.get(retry).focus();f[post]();f[post]();
+            assert.match(f.witness.html,isRoad?/Retrying the local road graph/:/Retrying the local walking graph/);
+            assert.match(f.controls.get(retry).attrs,/aria-disabled="true"/);
+            assert.equal(f.document.activeElement,f.controls.get(retry));
+            assert.equal(f.requests.length,1);assert.equal(f.requests[0].payload.retryGraph,true);
+            const foreign={isConnected:true,label:'Map layers'};
+            if(focused!=='retry')f.document.activeElement=focused==='external'?foreign:f.controls.get(focused);
+            f.receive(reply,response(4));
+            assert.equal(f.controls.has(toggle),false,'late reply from a different trip changes nothing');
+            f.receive(reply,response(5));
+            assert.equal(f.document.activeElement,focused==='retry'?f.controls.get(toggle):focused==='external'?foreign:f.controls.get(focused));
+            assert.equal(f.ctx.journeyResult,original);
+            assert.equal(isRoad?f.ctx.fullWalk:f.ctx.driveResult,sibling);
+            assert.deepEqual(f.counts(),{rail:1,road:isRoad?0:1,walk:isRoad?1:0});
+            assert.equal(f.requests.length,1,'a successful retry does not trigger a replan');
+        }
+        const closed=view({...p,...failed});closed.resumeTripView();closed[post]();
+        const hiddenControl={isConnected:true,label:'Map layers'};
+        closed.ctx.panelOpen=false;closed.document.activeElement=hiddenControl;
+        const painted=closed.counts();
+        closed.receive(reply,response(5));
+        assert.equal(closed.document.activeElement,hiddenControl);
+        assert.equal(isRoad?closed.ctx.driveResult:closed.ctx.fullWalk,isRoad?p.drive:p.walk);
+        assert.deepEqual(closed.counts(),painted,'a completed comparison never auto-enables its overlay');
+        const canceled=view({...p,...failed});canceled.resumeTripView();canceled[post]();
+        const freshDestination=[destination[0]+.001,destination[1]];
+        canceled.ctx.journeyDestination={coordinates:freshDestination};canceled.planJourney();
+        canceled.receive(reply,response(5));
+        assert.equal(canceled.ctx.journeyDestination.coordinates,freshDestination);
+        assert.equal(canceled.ctx.journeyRequest,6);
+        assert.equal(canceled.ctx.driveResult,undefined);assert.equal(canceled.ctx.fullWalk,undefined);
+        assert.deepEqual(canceled.counts(),{rail:0,road:0,walk:0});
     }
 });
