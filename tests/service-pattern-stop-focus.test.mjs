@@ -9,15 +9,22 @@ import {departureInterval,estimatedHeadway,MAX_FLEET,INTERVAL_OPTIONS,fleetSize,
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {activeStationService} from '../station-service-context.ts';
 import {CityCamera,fitGroundBox} from '../city-camera.ts';
+import {schematicScaleForZoom} from '../map-handoff.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8'), consoleSrc=readFileSync(new URL('../atlas-console.ts',import.meta.url),'utf8'), css=readFileSync(new URL('../index.css',import.meta.url),'utf8');
 const fn=(source,name)=>{const f=ts.createSourceFile('app.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);const d=f.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert.ok(d,name);return d.getText(f).replace(/^export /,'');};
 assert.match(css,/\.left-panel \.panel-content:not\(\.active\)\{visibility:hidden\}/);
 const layerSrc=readFileSync(new URL('../layers-focus.ts',import.meta.url),'utf8');
+const mapSource=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
+const mapAST=ts.createSourceFile('schematic-map.ts',mapSource,ts.ScriptTarget.Latest,true);
+const model=mapAST.statements.find(x=>ts.isClassDeclaration(x)&&x.name?.text==='SchematicMap');
+assert.ok(model);
+const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setSceneView','resize'].map(name=>{const m=model.members.find(x=>x.name?.getText(mapAST)===name);assert.ok(m,name);return m.getText(mapAST);}).join('\n');
+const mapProgram=ts.transpile("globalThis.MapModel=class {"+mapMethods+"}",{target:ts.ScriptTarget.ES2022});
 const program=ts.transpile([
  fn(layerSrc,'visibleLayerControl'),
  ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','renderStationDetails','setLeftPanelMode','setSelectedLine','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
  fn(consoleSrc,'attachLineWorkspaces'),
- 'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;',
+ 'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true}={}){
  const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
@@ -57,13 +64,17 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
  service.presentClass.add('active');
  const camera=new CityCamera(), size=[width,610], base=city==='BKK'?[100.540695,13.7454]:[-73.96,40.73];
  camera.update(base,25000,1,0,0,...size);
- const map={getLayer:()=>true,getSource:id=>id==='stations',setFeatureState:(t,s)=>state.push([t,s]),resize:noop,fitBounds(bounds,opts){
-   const safe={left:opts.padding.left,top:opts.padding.top,right:size[0]-opts.padding.right,bottom:size[1]-opts.padding.bottom};
-   const proposal=fitGroundBox(camera,[...bounds.sw,...bounds.ne],safe,1700,125000);
-   calls.push({sw:bounds.sw,ne:bounds.ne,to:proposal?.center});if(proposal)camera.update(proposal.center,proposal.zoomScale,1,0,0,...size);
- }};
+ const mapCtx={CITY:{longitudeScale:city==='BKK'?1:.78},fitGroundBox,schematicScaleForZoom,clamp:(v,a,b)=>Math.max(a,Math.min(b,v))};
+ vm.runInNewContext(mapProgram,mapCtx);
+ const map=new mapCtx.MapModel();
+ Object.assign(map,{camera,center:[...base],pitch:0,bearing:0,scale:25000,scaleMin:1700,scaleMax:370000,canvas:{clientWidth:size[0],clientHeight:size[1]},
+ getLayer:()=>true,getSource:id=>id==='stations',setFeatureState:(t,s)=>state.push([t,s]),draw:noop});
+ const fit=map.fitBounds.bind(map);map.fitBounds=(bounds,opts)=>{
+  const before=[...map.center], out=fit(bounds,opts);
+  calls.push({before,to:[...map.center],scale:map.scale,sw:bounds.sw,ne:bounds.ne});return out;
+ };
  const watch=[], toggles=[];
- const ctx={document,activeStationService,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
+ const ctx={document,activeStationService,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
    routePanelSignature:'',stationSignature:'',renderedServiceId:null,simulationRevision:1,mapQueueSignature:'',fleetChangeMessage:'',
    map,nycConnectedChoices:false,mapRidership:false,stationsToggle:{checked:stopsOn},handleLayerToggle:()=>toggles.push('changed'), leftPanelMode:'route-details',panelOpen:true,mode:'none', uiContainer:root,
    routeDetailsPanel:service, stationDetailsPanel:station, journeyPlannerPanel:journey, constructionPanel:build,demandDetailsPanel:demand,leftPanelContainer:left,
@@ -77,14 +88,18 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
    renderFareComparison:noop,renderServiceQueues:noop,renderLiveInspector:noop,updateFundingDisplay:noop,pendingFittedService:null,resumeTripView:noop,setMode:noop,
    fleetSize,departureInterval,estimatedHeadway,formatJourneyTime:String,serviceScheduleFeedback:createServiceScheduleFeedback(),sandboxCrewReadout:()=>null,
    updateDataSource:noop, requestAnimationFrame:f=>frames.push(f),matchMedia:q=>({matches:width<=700&&q.includes('max-width')}),
-   maplibregl:{LngLatBounds:class {constructor(sw,ne){this.sw=sw;this.ne=ne;}}}
+   maplibregl:{LngLatBounds:class {constructor(sw,ne){this.sw=sw;this.ne=ne;}getWest(){return this.sw[0];}getEast(){return this.ne[0];}getSouth(){return this.sw[1];}getNorth(){return this.ne[1];}}}
  };
  vm.runInNewContext(program,ctx);ctx.open();
  function descendants(n){return [n,...n.children.flatMap(descendants)];}
- const target=layout.stations[2], chip=descendants(service).find(n=>n.attrs['aria-label']==='Inspect '+target.properties.name);
- assert.ok(chip);chip.panel=service;
- document.activeElement=startsFocused?chip:external;
- chip.onclick({isTrusted:trusted,detail,currentTarget:chip});
+ function inspect(target){
+  const chip=descendants(service).find(n=>n.attrs['aria-label']==='Inspect '+target.properties.name);
+  assert.ok(chip);chip.panel=service;
+  document.activeElement=startsFocused?chip:external;
+  chip.onclick({isTrusted:trusted,detail,currentTarget:chip});
+  return chip;
+ }
+ const target=layout.stations[2],chip=inspect(target);
  assert.equal(ctx.leftPanelMode,'station-details');assert.equal(ctx.selectedStationId,target.id);assert.equal(ctx.selectedLineId,null);
  assert.ok(station.markup.includes('<h3 tabindex="-1" data-station-heading>'+target.properties.name+'</h3>'));
  assert.equal(chip.visible,false);
@@ -93,7 +108,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
  assert.equal(toggles.length,stopsOn?0:1);assert.equal(ctx.stationsToggle.checked,true);
  assert.equal(watch.at(-1)[0],target.id);assert.equal(watch.at(-1)[1],null);
  assert.ok(state.some(([feature,value])=>feature.source==='stations'&&feature.id===target.id&&value.selected));
- return {target,frames,calls,chip,document,focus,heading,external,base};
+ return {target,frames,calls,chip,document,focus,heading,external,base,map,ctx,inspect};
 }
 test('owning the keyboard stop chip focuses the actual Sam Yot and Union Square headings without scrolling',()=>{
  for(const [city,layout,width] of [['BKK',blueCorridorLayout(),390],['NYC',nycCorridorLayout(),768]]){
@@ -106,6 +121,8 @@ test('owning the keyboard stop chip focuses the actual Sam Yot and Union Square 
    f.frames.shift()();
    assert.equal(f.calls.length,1);
    assert.ok(f.calls[0].to);
+   const baseline=city==='BKK'?[100.50224182430745,13.741035969976016]:[-74.00078972350403,40.73443974550446];
+   assert.ok(f.calls[0].to.every((n,i)=>Math.abs(n-baseline[i])<1e-8),'preserve exact normal camera fit');
    assert.ok(Math.abs(f.calls[0].sw[0]-(f.target.geometry.coordinates[0]-.01))<1e-9);
   }
  }
@@ -119,5 +136,50 @@ test('pointer, synthetic, a different active control, external focus after repai
   assert.equal(f.document.activeElement,f[expected]);
   assert.equal(f.focus.length,0);
   f.frames.shift()();assert.equal(f.calls.length,1);
+ }
+});
+
+test('a queued stop fit cannot move a real same-city camera after Journey, Close, another tool, layout or renderer',()=>{
+ for(const [city,layout,width] of [['BKK',blueCorridorLayout(),390],['NYC',nycCorridorLayout(),768]]){
+  for(const change of [
+   f=>f.ctx.go('journey-planner'),
+   f=>f.ctx.close(),
+   f=>{f.map.resize=()=>{f.ctx.go('journey-planner');return f.map;};},
+   f=>{f.ctx.mode='set-origin';},
+   f=>{f.ctx.simulationRevision++;},
+   f=>{f.ctx.stations.features=f.ctx.stations.features.map(s=>s===f.target?structuredClone(s):s);},
+   f=>{f.ctx.map={getLayer:()=>true, asNewRenderer:true};}
+  ]){
+   const f=setup(layout,city,width);
+   change(f);
+   f.frames.shift()();
+   assert.equal(f.calls.length,0);
+   assert.deepEqual(f.map.center,f.base);
+   assert.equal(f.map.scale,25000);
+  }
+ }
+});
+test('the latest stop alone fits, including two selections that return to the same station before the next frame',()=>{
+ for(const [city,layout,width] of [['BKK',blueCorridorLayout(),390],['NYC',nycCorridorLayout(),768]]){
+  const different=setup(layout,city,width);
+  different.ctx.go('route-details');different.ctx.selectRoute(1);
+  const other=layout.stations[3];different.inspect(other);
+  assert.equal(different.ctx.selectedStationId,other.id);
+  different.frames.shift()();
+  assert.equal(different.calls.length,0);
+  different.frames.shift()();
+  assert.equal(different.calls.length,1);
+  assert.deepEqual([...different.calls[0].sw],[other.geometry.coordinates[0]-.01,other.geometry.coordinates[1]-.007]);
+  assert.notDeepEqual(different.map.center,different.base);
+
+  const same=setup(layout,city,width);
+  same.ctx.go('route-details');same.ctx.selectRoute(1);same.inspect(other);
+  same.ctx.go('route-details');same.ctx.selectRoute(1);same.inspect(same.target);
+  same.frames.shift()();same.frames.shift()();
+  assert.equal(same.calls.length,0);
+  same.frames.shift()();
+  assert.equal(same.calls.length,1);
+  assert.deepEqual([...same.calls[0].sw],[same.target.geometry.coordinates[0]-.01,same.target.geometry.coordinates[1]-.007]);
+  assert.notDeepEqual(same.map.center,same.base);
  }
 });
