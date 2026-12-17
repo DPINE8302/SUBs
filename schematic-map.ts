@@ -91,6 +91,8 @@ export class SchematicMap {
         restoredTerminals?:readonly FittedTerminal[];
     }|null=null;
     private pickingPointer='';
+    private hoverClientX=NaN;
+    private hoverClientY=NaN;
     private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
     private frame=0;
     private moveTimer=0;
@@ -180,6 +182,7 @@ export class SchematicMap {
         },{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
             if(e.button!==0&&e.button!==2) return;
+            this.hoverClientX=NaN;
             const rect=this.canvas.getBoundingClientRect();
             if (!this.gesture.size){
                 this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;
@@ -189,7 +192,10 @@ export class SchematicMap {
         });
         this.canvas.addEventListener('pointermove',e=>{
             const to=this.relative(e), from=this.gesture.get(e.pointerId);
-            if(!from) {this.emit('mousemove',to);return;}
+            if(!from) {
+                this.hoverClientX=e.clientX;this.hoverClientY=e.clientY;
+                this.emit('mousemove',to);return;
+            }
             if(this.orbit&&this.gesture.size===1){
                 this.cancel=true;this.moved=true;this.moving();
                 this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
@@ -225,18 +231,28 @@ export class SchematicMap {
                 try{this.emit('click',{x:e.clientX-rect.left,y:e.clientY-rect.top});}finally{this.pickingPointer='';}
             }
         };
+        this.canvas.addEventListener('pointerleave',()=>{this.hoverClientX=NaN;});
         this.canvas.addEventListener('contextmenu',e=>e.preventDefault());
         this.canvas.addEventListener('keydown',e=>{
             if(e.altKey||e.metaKey||e.ctrlKey)return;
-            if(e.key==='+'||e.key==='='){e.preventDefault();this.zoomIn();return;}
-            if(e.key==='-'){e.preventDefault();this.zoomOut();return;}
+            if(e.key==='+'||e.key==='='||e.key==='-'){
+                e.preventDefault();const scale=this.scale;
+                if(e.key==='-')this.zoomOut();else this.zoomIn();
+                if(this.scale!==scale)this.onKeyboardOrbitOrZoom?.();
+                return;
+            }
             if(e.key==='Home'){e.preventDefault();this.resetView();return;}
             const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
             if(delta){
                 e.preventDefault();
                 // Keyboard pan/orbit keeps the same quick live backdrop and exact idle redraw as dragging.
                 this.moving();
-                if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
+                if(e.shiftKey){
+                    const {bearing,pitch}=this;
+                    this.setSceneView({bearing:bearing+delta[0]/4,pitch:pitch-delta[1]/4});
+                    if(this.bearing!==bearing||this.pitch!==pitch)this.onKeyboardOrbitOrZoom?.();
+                    return;
+                }
                 const [lng,lat]=this.center;
                 const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});
                 this.setSceneView({center:g});
@@ -249,6 +265,12 @@ export class SchematicMap {
         this.syncCamera();this.draw();
     }
     onKeyboardPan?:()=>void;
+    onKeyboardOrbitOrZoom?:()=>void;
+    stationaryPointerForKeyboard(){
+        if(this.gesture.size||!Number.isFinite(this.hoverClientX)||!Number.isFinite(this.hoverClientY))return;
+        const rect=this.canvas.getBoundingClientRect(),x=this.hoverClientX-rect.left,y=this.hoverClientY-rect.top;
+        if(x>=0&&y>=0&&x<rect.width&&y<rect.height)return {x,y};
+    }
     getCanvas(){return this.canvas;}
     getStyle(){return {glyphs:'schematic'};}
     on(event:string,callback:(event:any)=>void){

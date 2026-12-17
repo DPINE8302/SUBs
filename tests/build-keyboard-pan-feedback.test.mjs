@@ -20,34 +20,36 @@ const part=(s,from,to)=>{const start=s.indexOf(from),end=s.indexOf(to,start+from
 const code=ts.transpile([
     'const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));',
     'let mode="draw-track",hoveredStationId=null,drawingLinePoints=[prev],moveDraftHandle=-1,draftUndo=[],draftRedo=[];',
-    'class Simple{camera=new CityCamera();sources=new Map();states=new Map();center=[...start];scale=58000;pitch=41;bearing=-28;',
-    'scaleMin=1700;scaleMax=370000;routeFitTerminals=null;stationLabelTargets=[];listeners=new Map();',
+    'class Simple{camera=new CityCamera();sources=new Map();states=new Map();center=[...start];scale=startScale;pitch=startPitch;bearing=-28;',
+    'scaleMin=1700;scaleMax=370000;routeFitTerminals=null;stationLabelTargets=[];listeners=new Map();gesture=new Map();',
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}}; constructor(surface){this.canvas=surface;this.syncCamera();',
-    part(renderer,"        this.canvas.addEventListener('keydown',e=>{","        this.canvas.addEventListener('pointerup',end);"),'}',
+    part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
     'moving(){motion();} draw(){} getLayer(){return {};} getCanvas(){return this.canvas;} rebuildHeadings(){}',
-    ...['on','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','emit'].map(n=>named(cls.members,n)),
+...['on','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
+    cls.members.find(n=>n.name?.getText()==='stationaryPointerForKeyboard')?.getText()??'',
     '} let map;function setup(surface){map=new Simple(surface);',
     'map.addSource("stations",{data:stations});map.addSource("drawing-guide",{data:empty()});',
     part(app,"        map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);","        uiContainer.dataset.mapMode='simple';"),
     'return map;}',
     ...['turfDistance','updateDataSource','clearStationHover','nearestBuildStation','onMapMouseMove','onMapClick'].map(n=>named(a.statements,n)),
     'function refreshDraftEditor(){refresh();}',
-    'globalThis.p={setup,geo:()=>drawingLinePoints,undo:()=>draftUndo,redo:()=>draftRedo,arm:i=>{moveDraftHandle=i;},armed:()=>moveDraftHandle,tool:m=>{mode=m;},turfDistance,',
-    'pointer:p=>map.emit("mousemove",p),click:p=>map.emit("click",p)};',
+    'globalThis.p={setup,geo:()=>drawingLinePoints,undo:()=>draftUndo,redo:()=>draftRedo,arm:i=>{moveDraftHandle=i;},armed:()=>moveDraftHandle,tool:m=>{mode=m;},turfDistance,get map(){return map;}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const empty=()=>({type:'FeatureCollection',features:[]});
 const plain=x=>JSON.parse(JSON.stringify(x));
-function fixture(city){
+function fixture(city,{startScale=58000,startPitch=41,offCenter=false}={}){
     const layout=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
     const stop=layout.stations.find(f=>city==='bangkok'?f.properties.name.includes('Sam Yot'):f.properties.name==='14 St-Union Sq');
-    const start=stop.geometry.coordinates,prev=layout.lines[0].geometry.coordinates[0],stations={...empty(),features:layout.stations};
+    const station=stop.geometry.coordinates,prev=layout.lines[0].geometry.coordinates[0],stations={...empty(),features:layout.stations};
     const w=city==='bangkok'?390:1120,h=city==='bangkok'?740:680;
+    const reference=new CityCamera();reference.update(station,startScale,CITY_PROFILES[city].longitudeScale,startPitch,-28,w,h);
+    const offset=reference.inverse({x:w*.74,y:h*.73}),start=offCenter?station.map((v,i)=>v+(v-offset[i])):station;
     const document={activeElement:null},writes=[],motions=[],refreshes=[];
     function surface(){
         return {clientWidth:w,clientHeight:h,style:{},events:new Map(),addEventListener(k,fn){this.events.set(k,fn);},
-            focus(){document.activeElement=this;}};
+            getBoundingClientRect:()=>({left:13,top:21,width:w,height:h}),setPointerCapture(){},focus(){document.activeElement=this;}};
     }
-    const ctx={start,prev,CityCamera,CITY:CITY_PROFILES[city],stations,stationLabelTarget,editTrackDraft,SNAP_THRESHOLD:15,empty,document,
+    const ctx={start,prev,startScale,startPitch,CityCamera,CITY:CITY_PROFILES[city],stations,stationLabelTarget,editTrackDraft,SNAP_THRESHOLD:15,empty,document,
         refresh:()=>refreshes.push(1),motion:()=>motions.push(1),matchMedia:()=>({matches:false}),inspectMapHit:()=>null};
     vm.runInNewContext(code,ctx);
     const p=ctx.p;
@@ -58,12 +60,18 @@ function fixture(city){
         return map;
     }
     const map=create();map.canvas.focus();
+    const mouse=(type,pixel)=>{
+        const canvas=p.map.canvas,r=canvas.getBoundingClientRect();
+        canvas.events.get(type)({type,pointerId:1,pointerType:'mouse',button:0,clientX:r.left+pixel.x,clientY:r.top+pixel.y});
+    };
+    p.pointer=pixel=>mouse('pointermove',pixel);
+    p.click=pixel=>{mouse('pointerdown',pixel);mouse('pointerup',pixel);};
     const target={source:'stations',id:stop.id};
     const key=(key,options={})=>{
         let consumed=false;map.canvas.events.get('keydown')({key,preventDefault(){consumed=true;},...options});return consumed;
     };
     const info=()=>({guide:plain(map.getSource('drawing-guide').data),state:plain(map.getFeatureState(target)),cursor:map.canvas.style.cursor});
-    return {p,map,target,key,stop,start,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
+    return {p,map,target,key,stop,start:station,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
 }
 
 for(const city of ['bangkok','new-york'])test(`${city}: keyboard pan cannot leave a stale Construction snap at a stationary pointer`,()=>{
@@ -110,4 +118,67 @@ test('armed Move stays armed; modifiers, other tools and retired renderer cannot
     map.onKeyboardPan();
     assert.equal(f.writes.length,writes);assert.deepEqual(plain(next.getSource('drawing-guide').data),snapshot);
     assert.equal(next.getFeatureState(f.target).hover,true);
+});
+
+
+for(const city of ['bangkok','new-york'])test(`${city}: real off-center orbit and keyboard zoom discard only a now-mismatching guide`,()=>{
+    const cases=[['ArrowRight',true],['ArrowUp',true],['+',false],['=',false],['-',false]];
+    for(const [key,shiftKey] of cases){
+        const f=fixture(city,{offCenter:true}),{p,map}=f,pixel=map.project(f.start),stroke=p.geo();
+        p.pointer(pixel);assert.deepEqual(f.info().guide.geometry.coordinates,[f.prev,f.start]);
+        assert.equal(f.info().state.hover,true);f.writes.length=0;
+        assert.equal(f.key(key,{shiftKey}),true);
+        assert.deepEqual(f.info(),{guide:empty(),state:{hover:false},cursor:'crosshair'},key);
+        assert.deepEqual(f.writes,[['state',{hover:false}],['guide',empty()]],key);
+        assert.strictEqual(p.geo(),stroke);assert.strictEqual(f.document.activeElement,map.canvas);
+        const clicked=plain(map.unproject(pixel));p.click(pixel);
+        assert.deepEqual(plain(p.geo()),[f.prev,clicked]);assert.ok(p.turfDistance(clicked,f.start)>94);
+        p.pointer(map.project(f.start));assert.equal(f.info().state.hover,true);
+        assert.deepEqual(f.info().guide.geometry.coordinates,[clicked,f.start]);
+    }
+});
+
+test('a centered exact snap remains valid, while clamped zoom and pitch do not even recheck it',()=>{
+    const cases=[
+        {key:'+',changed:true},{key:'ArrowRight',shiftKey:true,changed:true},
+        {key:'ArrowUp',shiftKey:true,startPitch:59,offCenter:true},{key:'ArrowDown',shiftKey:true,startPitch:0,offCenter:true},
+        {key:'+',startScale:370000,offCenter:true},{key:'-',startScale:1700,offCenter:true},
+    ];
+    for(const {key,shiftKey=false,changed=false,...pose} of cases){
+        const f=fixture('new-york',pose),{p,map}=f,pixel=map.project(f.start);
+        const base=[...map.center,map.scale,map.pitch,map.bearing];
+        p.pointer(pixel);const feedback=f.info();f.writes.length=0;
+        const original=map.onKeyboardOrbitOrZoom;let checks=0;
+        if(original)map.onKeyboardOrbitOrZoom=()=>{checks++;original();};
+        assert.equal(f.key(key,{shiftKey}),true);
+        if(original)assert.equal(checks,Number(changed));
+        if(!changed)assert.deepEqual([...map.center,map.scale,map.pitch,map.bearing],base);
+        assert.deepEqual(f.info(),feedback);assert.deepEqual(f.writes,[]);
+        p.click(pixel);assert.deepEqual(plain(p.geo()),[f.prev,f.start]);
+    }
+});
+
+test('an unsnapped guide is compared with normal click projection, not just station identity',()=>{
+    const f=fixture('bangkok',{offCenter:true}),{p,map}=f;
+    const pixel={x:f.centerPixel.x+24,y:f.centerPixel.y-25};
+    p.pointer(pixel);const shown=f.info();assert.equal(shown.cursor,'crosshair');
+    assert.ok(shown.guide.geometry.coordinates.length===2);assert.equal(shown.state.hover,undefined);
+    f.writes.length=0;f.key('+');assert.deepEqual(f.writes,[['guide',empty()]]);
+    p.pointer(f.centerPixel);const anchored=f.info();f.writes.length=0;
+    assert.equal(f.key('ArrowRight',{shiftKey:true}),true);
+    assert.deepEqual(f.writes,[]);assert.deepEqual(f.info(),anchored);
+});
+
+
+test('a slightly off-center platform still inside the exact snap threshold keeps its valid feedback',()=>{
+    const f=fixture('bangkok'),{p,map}=f,c=f.centerPixel;
+    const off=map.unproject({x:c.x+8,y:c.y+4});
+    map.setSceneView({center:f.start.map((v,i)=>v+(v-off[i]))});
+    const old=map.project(f.start);p.pointer(old);const feedback=f.info();
+    assert.equal(feedback.state.hover,true);f.writes.length=0;
+    f.key('+');
+    const anchor=map.project(f.start),delta=Math.hypot(anchor.x-old.x,anchor.y-old.y);
+    assert.ok(delta>2&&delta<15);
+    assert.deepEqual(f.info(),feedback);assert.deepEqual(f.writes,[]);
+    p.click(old);assert.deepEqual(plain(p.geo()),[f.prev,f.start]);
 });

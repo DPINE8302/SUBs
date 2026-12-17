@@ -138,6 +138,7 @@ const serviceScheduleFeedback=createServiceScheduleFeedback();
 // Crew rates continue to use a layout already seen in a real simulation tick.
 let confirmedServiceRevision=-1;
 let routePanelSignature = '';
+let pendingServiceStopFit:object|null=null;
 let renderedServiceId:number|string|null=null;
 let mapQueueSignature = '';
 let fleetChangeMessage = '';
@@ -3022,6 +3023,8 @@ function renderRouteDetailsPanel() {
             const calls=line.properties.sharedWith&&all.length>2?[all[0],all.at(-1)!]:all;
             attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:event=>{
                 if(station.id===undefined||!map)return;
+                const owner=map,revision=simulationRevision,request={};
+                pendingServiceStopFit=request;
                 const source=event.currentTarget;
                 const ownsFocus=event.isTrusted&&event.detail===0&&source instanceof HTMLButtonElement&&
                     panelOpen&&leftPanelMode==='route-details'&&selectedLineId===line.id&&container.contains(source)&&
@@ -3037,7 +3040,17 @@ function renderRouteDetailsPanel() {
                         heading.focus({preventScroll:true});
                 }
                 const [lng,lat]=station.geometry.coordinates;const phone=matchMedia('(max-width:700px)').matches;
-                requestAnimationFrame(()=>{map.resize?.();map.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});});
+                requestAnimationFrame(()=>{
+                    // A queued fit belongs to this scene and stop, not a newer workspace.
+                    const ownsFit=()=>pendingServiceStopFit===request&&map===owner&&simulationRevision===revision&&
+                        panelOpen&&leftPanelMode==='station-details'&&mode==='none'&&selectedStationId===station.id&&
+                        stations.features.includes(station);
+                    if(!ownsFit())return;
+                    owner.resize?.();
+                    if(!ownsFit())return;
+                    pendingServiceStopFit=null;
+                    owner.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});
+                });
             }})),line.properties.color);
         }
         const ridershipToggle=container.querySelector<HTMLButtonElement>('[data-map-ridership]');
@@ -4550,7 +4563,7 @@ function startSchematic() {
         for (const surface of Array.from(uiContainer.children)) (surface as HTMLElement).inert=false;
         map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);
         const renderer:SchematicMap=map;
-        renderer.onKeyboardPan=()=>{
+        const clearBuildPointerFeedback=()=>{
             if(map!==renderer||mode!=='draw-track')return;
             // The camera moved under a stationary pointer. Don't advertise the old snap.
             clearStationHover();
@@ -4558,6 +4571,19 @@ function startSchematic() {
             if(cursor.cursor==='pointer')cursor.cursor='crosshair';
             const guide=renderer.getSource('drawing-guide');
             if(guide&&'geometry' in guide.data)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+        };
+        renderer.onKeyboardPan=clearBuildPointerFeedback;
+        renderer.onKeyboardOrbitOrZoom=()=>{
+            if(map!==renderer||mode!=='draw-track')return;
+            const guide=renderer.getSource('drawing-guide')?.data;
+            if(!guide||!('geometry' in guide)||guide.geometry.type!=='LineString'||guide.geometry.coordinates.length!==2)return;
+            const pointer=renderer.stationaryPointerForKeyboard();
+            if(!pointer)return;
+            const snapped=nearestBuildStation(pointer);
+            const target=snapped?.geometry.coordinates??renderer.unproject(pointer);
+            // At the focal point, an actual orbit or zoom can leave the shown snap correct.
+            if((snapped?.id??null)===hoveredStationId&&turfDistance(guide.geometry.coordinates[1],target)<.001)return;
+            clearBuildPointerFeedback();
         };
         uiContainer.dataset.mapMode='simple';
         mapModeButton.disabled=false;
