@@ -18,14 +18,14 @@ const cls=b.statements.find(n=>ts.isClassDeclaration(n)&&n.name.text==='Schemati
 const named=(nodes,name)=>{const node=nodes.find(n=>n.name?.getText()===name);assert.ok(node,name);return node.getText();};
 const part=(s,from,to)=>{const start=s.indexOf(from),end=s.indexOf(to,start+from.length);assert.ok(start>=0&&end>start);return s.slice(start,end);};
 const code=ts.transpile([
-    'const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));',
+    'const HOME=CITY.center,clamp=(v,min,max)=>Math.min(max,Math.max(min,v));',
     'let mode="draw-track",hoveredStationId=null,drawingLinePoints=[prev],moveDraftHandle=-1,draftUndo=[],draftRedo=[];',
     'class Simple{camera=new CityCamera();sources=new Map();states=new Map();center=[...start];scale=startScale;pitch=startPitch;bearing=-28;',
     'scaleMin=1700;scaleMax=370000;routeFitTerminals=null;stationLabelTargets=[];listeners=new Map();gesture=new Map();',
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}}; constructor(surface){this.canvas=surface;this.syncCamera();',
     part(renderer,"        this.canvas.addEventListener('wheel'","    onKeyboardPan?:()=>void;"),
     'moving(){motion();} draw(){} getLayer(){return {};} getCanvas(){return this.canvas;} rebuildHeadings(){}',
-...['on','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
+...['on','resetView','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
     cls.members.find(n=>n.name?.getText()==='stationaryPointerForKeyboard')?.getText()??'',
     '} let map;function setup(surface){map=new Simple(surface);',
     'map.addSource("stations",{data:stations});map.addSource("drawing-guide",{data:empty()});',
@@ -33,7 +33,7 @@ const code=ts.transpile([
     'return map;}',
     ...['turfDistance','updateDataSource','clearStationHover','nearestBuildStation','onMapMouseMove','onMapClick'].map(n=>named(a.statements,n)),
     'function refreshDraftEditor(){refresh();}',
-    'globalThis.p={setup,geo:()=>drawingLinePoints,undo:()=>draftUndo,redo:()=>draftRedo,arm:i=>{moveDraftHandle=i;},armed:()=>moveDraftHandle,tool:m=>{mode=m;},turfDistance,get map(){return map;}};',
+    'globalThis.p={setup,geo:()=>drawingLinePoints,undo:()=>draftUndo,redo:()=>draftRedo,arm:i=>{moveDraftHandle=i;},armed:()=>moveDraftHandle,tool:m=>{mode=m;},turfDistance,nearestBuildStation,get map(){return map;}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const empty=()=>({type:'FeatureCollection',features:[]});
 const plain=x=>JSON.parse(JSON.stringify(x));
@@ -234,5 +234,72 @@ test('wheel leaves correct, clamped and armed Move feedback on its existing path
         assert.deepEqual(f.info(),feedback);assert.deepEqual(f.writes,[]);
         assert.strictEqual(f.document.activeElement,map.canvas);
         if(control==='move')assert.equal(p.armed(),0);
+    }
+});
+
+for(const city of ['bangkok','new-york'])test(`${city}: Home leaves the true same-pointer append and cannot advertise an old station snap`,t=>{
+    const f=fixture(city,{offCenter:true}),{p,map,target}=f,profile=CITY_PROFILES[city];
+    const pix=map.project(f.start),drawing=p.geo(),undo=p.undo(),redo=p.redo();
+    assert.ok(pix.x>0&&pix.x<map.canvas.clientWidth&&pix.y>0&&pix.y<map.canvas.clientHeight);
+    map.paintedTapViewport=[map.canvas.clientWidth,map.canvas.clientHeight];
+    map.setFeatureState(target,{selected:true,queueSize:11});p.pointer(pix);
+    assert.equal(f.info().state.hover,true);
+    assert.deepEqual(f.info().guide.geometry.coordinates,[f.prev,f.start]);
+    f.writes.length=0;
+    assert.equal(f.key('Home'),true);
+    assert.deepEqual(plain(map.center),[...profile.center]);assert.equal(map.scale,profile.scale);
+    assert.equal(map.bearing,0);assert.equal(map.pitch,0);
+    const targetAfterHome=p.nearestBuildStation(pix);
+    assert.equal(targetAfterHome?.properties.name,city==='new-york'?'Bedford Av':undefined);
+    const placed=plain(targetAfterHome?.geometry.coordinates??map.unproject(pix)),delta=p.turfDistance(f.start,placed);
+    assert.ok(delta>1000,'the painted old guide is nowhere near the actual recovered world point');
+    t.diagnostic(`${f.stop.properties.name}: old advertised station is ${Math.round(delta)}m from the actual same-pixel Home click.`);
+    assert.deepEqual(f.info(),{guide:empty(),state:{selected:true,queueSize:11,hover:false},cursor:'crosshair'});
+    assert.deepEqual(f.writes,[['state',{hover:false}],['guide',empty()]]);
+    assert.strictEqual(p.geo(),drawing);assert.strictEqual(p.undo(),undo);assert.strictEqual(p.redo(),redo);
+    assert.equal(f.refreshes.length,0);assert.equal(f.motions.length,0);
+    assert.strictEqual(f.document.activeElement,map.canvas);
+    p.click(pix);
+    assert.deepEqual(plain(p.geo()),[f.prev,placed]);assert.equal(p.undo().length,1);assert.equal(p.redo().length,0);
+    assert.equal(f.refreshes.length,1);
+});
+
+test('Home leaves a true centered preview, no-op and modified Home, armed Move and other tools unchanged',()=>{
+    for(const city of ['bangkok','new-york']){
+        const f=fixture(city),{p,map}=f,profile=CITY_PROFILES[city],pix=f.centerPixel;
+        map.setSceneView({center:profile.center});p.pointer(pix);
+        const truthful=f.info(),projection=plain(map.unproject(pix));
+        assert.deepEqual(truthful.guide.geometry.coordinates,[f.prev,projection]);
+        let checks=0;const recheck=map.onKeyboardOrbitOrZoom;
+        map.onKeyboardOrbitOrZoom=()=>{checks++;recheck();};
+        f.writes.length=0;
+        assert.equal(f.key('Home',{ctrlKey:true}),false);assert.equal(f.key('Home',{metaKey:true}),false);
+        assert.equal(f.key('Home',{altKey:true}),false);assert.equal(checks,0);
+        assert.equal(map.scale,58000);assert.deepEqual(f.writes,[]);
+        assert.equal(f.key('Home'),true);assert.equal(checks,1);
+        assert.deepEqual(f.info(),truthful);assert.deepEqual(f.writes,[]);
+        assert.equal(f.key('Home'),true);assert.equal(checks,1);
+        p.click(pix);assert.deepEqual(plain(p.geo()),[f.prev,projection]);assert.equal(f.refreshes.length,1);
+        const snap=fixture(city);
+        snap.map.setSceneView({center:profile.center,zoomScale:profile.scale,bearing:0,pitch:1});
+        const stationPixel=snap.map.project(snap.start);
+        snap.p.pointer(stationPixel);const stillSnapped=snap.info();
+        assert.equal(stillSnapped.state.hover,true);
+        assert.deepEqual(stillSnapped.guide.geometry.coordinates,[snap.prev,snap.start]);
+        snap.writes.length=0;
+        assert.equal(snap.key('Home'),true);assert.equal(snap.map.pitch,0);
+        assert.deepEqual(snap.info(),stillSnapped);assert.deepEqual(snap.writes,[]);
+        snap.p.click(stationPixel);assert.deepEqual(plain(snap.p.geo()),[snap.prev,snap.start]);
+        for(const mode of ['armed Move','none','place-station','delete','set-origin']){
+            const next=fixture(city),point=next.map.project(next.start);
+            if(mode==='armed Move')next.p.arm(0);
+            next.p.pointer(point);const before=next.info();
+            if(mode!=='armed Move')next.p.tool(mode);
+            const drawing=next.p.geo();next.writes.length=0;
+            assert.equal(next.key('Home'),true);assert.deepEqual(next.info(),before,mode);
+            assert.deepEqual(next.writes,[]);assert.strictEqual(next.p.geo(),drawing);
+            if(mode==='armed Move')assert.equal(next.p.armed(),0);
+            assert.strictEqual(next.document.activeElement,next.map.canvas);
+        }
     }
 });
