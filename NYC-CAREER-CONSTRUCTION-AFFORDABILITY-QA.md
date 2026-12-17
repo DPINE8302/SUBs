@@ -1,0 +1,12 @@
+# NYC Career first construction and station affordability
+
+Entering Place Station hides the Construction inspector. Before this fix, the real station click at $24,999,999.99 with the inspector closed correctly refused the $25M station without spending, but only the hidden inspector showed the error. The visible live map label continued to ask players to tap to place a station. Now that label reports the cost and shortfall. The mode, accessible map status, canvas focus and exact guard are retained. A successful later placement restores ordinary hints. No changes to price, finance, save, Run, CSS or any workflow outside station feedback.
+
+Actual NYC Career init and production action functions run against the real simulation worker (seed 627, 124,492 packaged NYC job links), with a DOM stub and an in-memory save round-trip.
+
+- **Station at 07:13:12:** $24,999,999.99 is refused with “Station costs $25.0M. $0.01 short.” No station, packet debit, or time movement. Exactly $25,000,000 buys one and leaves $0. Keeping the same tool and canvas focus through rejection → success clears the warning without adding a control.
+- **Packaged L:** $191,407,470, made up of $41,407,470 track and six $25M stations. $191,407,469.99 is refused; exact funds pay once and leave $0 at the restored 07:13:12 clock. With the fresh $3B Career balance, the same one-time debit leaves $2,808,592,530. The layout has three assigned trains.
+- **First fleet adjustment and reload:** Assigning a fourth train changes the service target without an upfront debit. At 07:15 the worker posts $45,625 for four trains' first quarter, $48 track and $75 stations. Seven completed fares total $7,665 and the bank is $2,808,554,447. Saving through the project's layout format and opening a fresh worker restores the four-train assignment, clock and bank, with no further construction or immediate next-tick costs. Trains restart fresh.
+- Subway Builder documents [separate stock purchases and train assignment](https://www.subwaybuilder.com/docs/api-reference/build) and [starting heavy-metro cars](https://www.subwaybuilder.com/docs/api-reference/constants). Metro Atlas Career's service assignment and recurring charges are not an owned-vehicle purchasing workflow. This audit does not claim one-for-one fleet purchase parity or add a new price.
+
+No browser or user saved data used. The three exact-path automation cases cover route affordability, station affordance and recovery, and first build-to-reload receipts.
