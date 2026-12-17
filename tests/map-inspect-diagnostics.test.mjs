@@ -31,7 +31,7 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
     const canvas={clientWidth:width,clientHeight:height,style:{cursor:''}},layerTable=new Map(),effects=[],queries=[];
     const visible=new Set(views.map(n=>({normal:'lines-main',depth:'lines-depth',speed:'lines-speed'}[n])));
     for(const name of ['lines-main','lines-depth','lines-speed','stations-points','blueprint-armed-handle','demand-bubbles']){
-        const source=name==='stations-points'?'stations':name==='lines-main'||name==='lines-depth'?'lines':name,
+        const source=name==='stations-points'?'stations':name==='lines-main'||name==='lines-depth'?'lines':name==='demand-bubbles'?'demand-grid':name,
             show=name==='stations-points'?stationsOn:name==='blueprint-armed-handle'?true:
             name==='demand-bubbles'?demand:tracks&&visible.has(name);
         layerTable.set(name,{id:name,source,layout:{visibility:show?'visible':'none'}});
@@ -40,10 +40,10 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
     const sample={geometry:{type:'Point',coordinates:railPoint},properties:{id:88}};
     const sources=new Map([['lines',{data:lines}],['stations',{data:stations}],
         ['lines-speed',{data:{features:[ribbon]}}],['blueprint-armed-handle',{data:{features:[sample]}}],
-        ['demand-bubbles',{data:{features:[sample]}}]]);
+        ['demand-grid',{data:{features:[sample]}}]]);
     const ctx={mode,camera,pointer,canvas,layerTable,sources,lines,stations,CITY:city,DEG_M,corridorMetrics,corridorHitRadius,
       trackPath,speedPath,speedParent,platformFootprint,STATION_DOT_CORE_RADIUS,
-      matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,
+      matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,
       tracksToggle:{checked:tracks},stationsToggle:{checked:stationsOn},demandToggle:{checked:demand},
       setLeftPanelMode:m=>effects.push(['panel',m]),setSelectedLine:id=>effects.push(['route',id]),
       selectStationForInspection:id=>effects.push(['station',id]),renderStationDetails:()=>{},

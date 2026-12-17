@@ -108,9 +108,13 @@ if(spec.operation==='fit'){
     if(spec.setBeforeHide){vars.storeLayout();fault=undefined;}
     listeners.pagehide?.();
 }else if(spec.operation==='reset'){
+    if(spec.running)vars.isPlaying=true;
     if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
-    if(spec.choice==='confirm')dialog?.querySelector('[data-reset-confirm]').onclick();
+    if(spec.choice==='confirm'){
+        if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+        dialog?.querySelector('[data-reset-confirm]').onclick();
+    }
     if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='rush-compare'){
     if(spec.baselineAttach!==undefined)data.set(saves.RUSH_BASELINE_KEY,spec.baselineAttach);

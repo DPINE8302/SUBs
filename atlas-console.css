@@ -67,6 +67,7 @@ html.atlas-console #ui-container #map-inspector .map-dismiss{top:1px;right:2px;w
 .atlas-console #map-inspector .panel-content :is(button,select,.rush-entry,.metro-city-links a,.sf-pick,.sf-plan,.construction-quote,.journey-point,.segmented-control label),.atlas-console #network-layers :is(button,.layer-toggle){background:#24323d;color:var(--ac-text);border-color:#445563;border-radius:5px}
 .atlas-console #map-inspector .panel-content :is(button.active,[aria-pressed=true],a[aria-current],input:checked+label){background:#375347;color:#d0f6c5;border-color:#648673}
 .atlas-console #map-inspector .panel-content :is(a,.departure-row time,.mission-title,.line-account header span){color:var(--ac-mint)}
+.atlas-console #map-inspector .panel-content .metro-city-links>span[aria-current=location]{background:#375347;color:var(--ac-mint);border-color:#648673;border-radius:5px}
 .atlas-console #map-inspector :is(.list-item,.fare-comparison td,.fare-comparison th,.line-account-net,.departure-log,.journey-leg){color:var(--ac-text);border-color:var(--ac-line)}
 .atlas-console #map-inspector :is(.list-item total,.list-container,.arl-grid div,.line-account dl,.fleet-metrics,.rush-metrics>div,.sandbox-save-actions,.fleet-picker,.segmented-control,.blue-corridor-card){background:transparent;border-color:var(--ac-line)}
 .atlas-console #map-inspector :is([data-sign=positive],.line-account [data-sign=positive]){color:#a4e8ad}.atlas-console #map-inspector :is([data-sign=negative],[data-over-budget=true]){color:#ffb198}

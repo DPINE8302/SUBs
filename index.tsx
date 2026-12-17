@@ -35,7 +35,7 @@ import {captureMapView,currentFittedTerminals,rememberFittedService,sameHandoffC
 import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BANGKOK_MODE_LINK } from './launch-selection';
-import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
@@ -154,6 +154,7 @@ let stationQueueObservation:StationQueueObservation|null=null;
 let selectedLineId: number | string | null = null;
 let mapRidership=false;
 let selectedDemandPointCoords: number[] | null = null;
+let pendingDemandTap:object|null=null;
 
 
 // Journey Planner State
@@ -774,9 +775,11 @@ function setStarterPreview(show:boolean){
 }
 function renderCityLaunch(){
     const panel=document.createElement('section');panel.className='metro-city-card';
+    const cityChoice=(id:'new-york'|'bangkok',name:string)=>id===ACTIVE_CITY
+      ? '<span aria-current="location">'+name+'</span>'
+      : '<a href="?city='+id+'">'+name+'</a>';
     panel.innerHTML='<small>METRO ATLAS · CITY NETWORKS</small><strong>'+CITY.name+'</strong>'+
-      '<div class="metro-city-links"><a href="?city=new-york"'+(NYC_MODE?' aria-current="page"':'')+'>New York</a>'+
-      '<a href="?city=bangkok"'+(NYC_MODE?'':' aria-current="page"')+'>Bangkok</a></div>'+
+      '<div class="metro-city-links">'+cityChoice('new-york','New York')+cityChoice('bangkok','Bangkok')+'</div>'+
       (NYC_MODE?'<p>Build the L corridor from 8 Av to Bedford Av. Real MTA stations and NYC commute data. Train service and individual trips are simulated.</p><p data-nyc-jobs role="status">Loading the New York commute sample…</p><a href="https://www.mta.info/developers" target="_blank" rel="noopener noreferrer">MTA source</a>':'');
     if(NYC_MODE){
         const price=document.createElement('small');price.textContent=formatCurrency(NYC_CORRIDOR_COST)+' MODELED BUILD COST';
@@ -1947,6 +1950,7 @@ function onMapMouseMove(e: any) {
 
 
 function onMapClick(e: any) {
+    pendingDemandTap=null;
     if (!map?.getLayer('lines-main')) return;
     const clickedPoint = [e.lngLat.lng, e.lngLat.lat];
 
@@ -1989,8 +1993,16 @@ function onMapClick(e: any) {
         if (demandToggle.checked) {
             const demandFeatures = map.queryRenderedFeatures(e.point, { layers: ['demand-bubbles'] });
             const sampleCoords=demandFeatures[0]?.geometry?.coordinates;
-            // Let the tap's synthesized click finish before placing close buttons under it.
+            const tap={owner:map,source:map.getSource('demand-grid'),workspace:leftPanelMode,open:panelOpen,
+                station:selectedStationId,line:selectedLineId};
+            pendingDemandTap=tap;
+            // Let the tap's synthesized click finish, but don't let an old
+            // tap open Demand over a newer tap, tool or workspace.
             requestAnimationFrame(()=>{
+                if(pendingDemandTap!==tap)return;
+                pendingDemandTap=null;
+                if(map!==tap.owner||map.getSource('demand-grid')!==tap.source||mode!=='none'||!demandToggle.checked||
+                    leftPanelMode!==tap.workspace||panelOpen!==tap.open||selectedStationId!==tap.station||selectedLineId!==tap.line)return;
                 setLeftPanelMode('demand-details');
                 selectedDemandPointCoords=clickedPoint;
                 if(NYC_MODE){
@@ -2635,22 +2647,54 @@ function initializeRushBaseline(){
     }catch{/* Keep the local run available, without assuming unreadable storage is empty. */}
 }
 
-function resetRushChallenge(){
-    const setup=draftWriteGuard?.revisionStatus();
+function resetRushChallenge(report=showErrorBanner){
     const blocked='Could not check the local challenge. Nothing was reset.';
     const changed='Rush setup or comparison changed in another tab. Nothing was reset. Export any layout you want to keep, then reload before resetting.';
-    if(setup==='conflict'){showErrorBanner(changed);return;}
-    if(setup!=='current'||rushBaselineObserved===undefined){showErrorBanner(blocked);return;}
+    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||suppressSave){report(blocked);return;}
+    const setup=draftWriteGuard?.revisionStatus();
+    if(setup==='conflict'){report(changed);return;}
+    if(setup!=='current'||rushBaselineObserved===undefined){report(blocked);return;}
     try{
-        if(localStorage.getItem(RUSH_BASELINE_KEY)!==rushBaselineObserved){showErrorBanner(changed);return;}
-    }catch{showErrorBanner(blocked);return;}
+        if(localStorage.getItem(RUSH_BASELINE_KEY)!==rushBaselineObserved){report(changed);return;}
+    }catch{report(blocked);return;}
     // Like normal Web Storage saves, this check protects observable conflicts, not an atomic transaction.
     try{
         suppressSave=true;
         localStorage.removeItem(DRAFT_KEY);
         localStorage.removeItem(RUSH_BASELINE_KEY);
         window.location.reload();
-    }catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
+    }catch{suppressSave=false;report('Could not reset the local challenge.');}
+}
+
+function openRushReset(){
+    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||suppressSave||document.getElementById('rush-reset-confirmation'))return;
+    const openedGuard=draftWriteGuard,openedComparison=rushBaselineObserved;
+    const dialog=document.createElement('dialog');
+    dialog.id='rush-reset-confirmation';
+    dialog.className='sandbox-save-dialog';
+    dialog.setAttribute('aria-labelledby','rush-reset-title');
+    dialog.setAttribute('aria-describedby','rush-reset-consequence');
+    dialog.innerHTML=`<h2 id="rush-reset-title">Reset Rush Hour?</h2>
+        <p id="rush-reset-consequence">Erase your saved Rush Hour tracks, stations, purchased trains and first-run comparison. Start again at 07:00 with ${formatCurrency(RUSH_BUDGET)}. Other game saves are untouched.</p>
+        <p data-reset-error role="alert" hidden></p>
+        <div class="sandbox-dialog-actions"><button type="button" data-reset-cancel autofocus>Cancel</button>
+        <button type="button" data-reset-confirm>Erase and start fresh</button></div>`;
+    document.body.append(dialog);
+    const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
+    const confirm=dialog.querySelector<HTMLButtonElement>('[data-reset-confirm]')!;
+    const error=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
+    const report=(message:string)=>{error.textContent=message;error.hidden=false;};
+    cancel.onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    confirm.onclick=event=>{
+        if(!dialog.open||suppressSave||!event.isTrusted||event.currentTarget!==confirm)return;
+        if(openedGuard!==draftWriteGuard||openedComparison!==rushBaselineObserved){
+            report('Rush setup or comparison changed while this dialog was open. Nothing was reset. Close it and check the current setup.');
+            return;
+        }
+        resetRushChallenge(report);
+    };
+    dialog.showModal();cancel.focus();
 }
 
 function renderRushEntry(){
@@ -2785,7 +2829,7 @@ function renderRushEntry(){
         renderRush();
         rushCard!.querySelector<HTMLElement>('[data-rush-run]')?.focus();
     };
-    rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=resetRushChallenge;
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>openRushReset();
     renderRush();
 }
 function serviceName(line:Feature<LineString>){
@@ -4795,20 +4839,29 @@ function addProgressReset(){
     const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
     const errorBox=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
     function ask(){
-        if(isPlaying)setPlaying(false);
         errorBox.hidden=true;dialog.showModal();cancel.focus();
     }
     open.onclick=ask;
     cancel.onclick=()=>dialog.close();
     confirm.onclick=()=>{
+        if(draftWriteGuard?.revisionStatus()==='conflict'){
+            errorBox.textContent='Another tab changed this save. Reload before resetting.';
+            errorBox.hidden=false;
+            return;
+        }
         // Do not let the old tab's pause/pagehide callbacks save wiped progress again.
         suppressSave=true;
         try{
             resetGameProgress(localStorage);
-            location.reload();
         }catch{
             suppressSave=false;
             errorBox.textContent='Game progress could not be fully erased in this browser.';
+            errorBox.hidden=false;
+            return;
+        }
+        if(isPlaying)setPlaying(false);
+        try{location.reload();}catch{
+            errorBox.textContent='Game progress was erased. Reload the page to start fresh.';
             errorBox.hidden=false;
         }
     };

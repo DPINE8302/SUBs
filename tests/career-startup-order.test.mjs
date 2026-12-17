@@ -259,3 +259,24 @@ test('the current city button closes the dialog without rebooting live Career, R
         }
     }
 });
+
+test('Construction shows the active city as a non-navigation label and only links to the other city',()=>{
+    const start=app.indexOf('function renderCityLaunch('),end=app.indexOf('function canStartBlueCorridor(',start);
+    assert.ok(start>=0&&start<end);
+    const source=ts.transpile(app.slice(start,end)+'\nrenderCityLaunch();',{target:ts.ScriptTarget.ES2022});
+    for(const [active,other,names] of [['new-york','bangkok',['New York','Bangkok']],['bangkok','new-york',['Bangkok','New York']]]){
+        const launch=parseLaunchSelection(`?city=${active}&rules=career&map=simple`);
+        let ui='';
+        class Element{append(){}}
+        const noop=()=>{};
+        vm.runInNewContext(source,{ACTIVE_CITY:launch.city,CITY:{name:names[0]},NYC_MODE:active==='new-york',
+            document:{createElement:()=>new Element()},constructionPanel:{append:n=>ui=n.innerHTML},
+            formatCurrency:String,NYC_CORRIDOR_COST:0,NYC_SIX_COST:0,addNewYorkSix:noop,addNewYorkQ:noop,sixButton:null,qButton:null,demoButton:null});
+        const options=ui.match(/<div class="metro-city-links">([\s\S]*?)<\/div>/)?.[1];
+        assert.ok(options);
+        assert.ok(options.includes(`<span aria-current="location">${names[0]}</span>`));
+        assert.deepEqual([...options.matchAll(/<a href="([^\"]+)">([^<]+)<\/a>/g)].map(m=>m.slice(1)),[[`?city=${other}`,names[1]]]);
+        assert.equal(parseLaunchSelection(`?city=${other}`).city,other);
+        assert.equal(launch.career,true);
+    }
+});

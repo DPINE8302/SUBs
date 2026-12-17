@@ -890,8 +890,8 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .metro-city-card>small{font-size:.65rem;letter-spacing:.08em;font-weight:750}
 .metro-city-card p{margin:0;font-size:.78rem;line-height:1.4}
 .metro-city-links{display:flex;gap:6px}
-.metro-city-links a{display:inline-grid;place-items:center;min-height:44px;padding:0 12px;color:#23453a;border:1px solid #aabcae;border-radius:9px;text-decoration:none;background:#faf8ed}
-.metro-city-links a[aria-current]{background:#12674f;color:#fff;border-color:#12674f}
+.metro-city-links>:is(a,span){display:inline-grid;place-items:center;min-height:44px;padding:0 12px;color:#23453a;border:1px solid #aabcae;border-radius:9px;text-decoration:none;background:#faf8ed}
+.metro-city-links>span[aria-current=location]{background:#12674f;color:#fff;border-color:#12674f}
 .subway-title small{color:#426259;font-size:.59em;margin-inline-start:4px;font-weight:650;letter-spacing:0}
 html[data-city=new-york] #map-inspector :is(.practice-options,.first-service,.express-demo){display:none}
 .walk-plan{background:#edf1e2;border-color:#bbc6a9;color:#35503d}
