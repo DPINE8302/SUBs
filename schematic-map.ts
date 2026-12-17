@@ -4,7 +4,7 @@ import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView,type FittedTerminal} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
-import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
+import {paintCorridor,paintPlatform,platformFootprint,STATION_DOT_CORE_RADIUS,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 import {trackElevationColor} from './track-elevation';
@@ -495,6 +495,40 @@ export class SchematicMap {
     private features(l:Layer){
         const d=this.sources.get(l.source)?.data;return d?'features' in d?d.features:[d]:[];
     }
+    private displayedStationHeading(f:Feature){
+        const heading=this.headingIndex.get(f.geometry.coordinates.map((n:number)=>n.toFixed(5)).join(','));
+        const bearing=f.properties?.bearing;
+        return heading??(Number.isFinite(bearing)?Number(bearing)*Math.PI/180:undefined);
+    }
+    // Remove may prefer the visible platform surface, not its larger touch halo.
+    renderedStationCoreAt(point:XY){
+        const layer=this.getLayer('stations-points');
+        if(!layer||layer.layout?.visibility==='none')return;
+        let closest=Infinity,id:number|undefined;
+        for(const f of this.features(layer)){
+            const stationId=f.properties?.id;
+            if(f.geometry.type!=='Point'||typeof stationId!=='number')continue;
+            const coord=f.geometry.coordinates,ground=this.project(coord);
+            // Match the scene painter's viewport cull before testing an otherwise visible deck.
+            if(ground.x<-40||ground.y<-40||ground.x>this.canvas.clientWidth+40||ground.y>this.canvas.clientHeight+40)continue;
+            const heading=this.displayedStationHeading(f);
+            const deck=heading===undefined?null:platformFootprint(this.camera,coord,heading,!!this.state(layer,f).selected,f.properties?.platformLengthM);
+            const center=this.camera.project(coord,deck&&this.camera.sp?4:0);
+            const distance=Math.hypot(point.x-center.x,point.y-center.y);
+            if(distance>closest)continue;
+            let inside=distance<=STATION_DOT_CORE_RADIUS;
+            if(deck){
+                // Use only the actual top face, not extruded side faces or its stroke.
+                inside=false;
+                for(let i=0,j=deck.top.length-1;i<deck.top.length;j=i++){
+                    const a=deck.top[i],b=deck.top[j];
+                    if((a.y>point.y)!==(b.y>point.y)&&point.x<(b.x-a.x)*(point.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+                }
+            }
+            if(inside){id=stationId;closest=distance;}
+        }
+        return id;
+    }
     queryRenderedFeatures(point:XY,opts:{layers:string[]}){
         const hits:Array<Feature & {source:string;distance:number}>=[];
         for(const id of opts.layers){
@@ -763,11 +797,10 @@ export class SchematicMap {
                     ctx.save();ctx.fillStyle='#fff';ctx.font='600 11px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(prop.ridership??riders),p.x,p.y);ctx.restore();continue;
                 }
                 if(l.id==='stations-points'){
-                    let angle=this.headingIndex.get(f.geometry.coordinates.map((n:number)=>n.toFixed(5)).join(','));
-                    if(angle===undefined&&Number.isFinite(prop.bearing))angle=Number(prop.bearing)*Math.PI/180;
+                    const angle=this.displayedStationHeading(f);
                     if(angle!==undefined&&paintPlatform(ctx,this.camera,f.geometry.coordinates,angle,night,!!state.selected,prop.platformLengthM))continue;
                 }
-                let radius=4.6,fill='#fffdf5',outline='#1a3441';
+                let radius=STATION_DOT_CORE_RADIUS,fill='#fffdf5',outline='#1a3441';
                 if(l.id==='station-queues'){if(!state.queueSize)continue;radius=clamp(7+state.queueSize*.12,8,21);fill='#dfab5470';outline='';}
                 if(l.id==='stations-halo'){if(!state.hover)continue;radius=10;fill='#7dd6bd99';}
                 if(l.id==='station-selected'){if(!state.selected)continue;radius=11;fill='#7dd6bd99';outline='#277861';}
