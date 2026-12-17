@@ -920,20 +920,32 @@ function renderBlueprintMemory(){
     const note=`Unbuilt track paused · ${summary.points} point${summary.points===1?'':'s'}${summary.canRedo?' · redo available':''}`;
     if(title.textContent!==note)title.textContent=note;
 }
-function stationPlacementHint(){
+function rushStationRestartHint(){
+    return `Placing a new ${formatCurrency(STATION_BUILD_COST)} station restarts Rush Hour at 07:00.`;
+}
+function stationPlacementHint(includeRushRestart=true){
+    if(includeRushRestart&&RUSH_MODE&&rushStarted&&!rushState.done&&simulationWorker&&map?.getLayer('lines-main')&&
+        simulationProgress.budget>=STATION_BUILD_COST&&lines.features.length+stations.features.length<1000)return rushStationRestartHint();
     return stations.features.length>=2&&!lines.features.length
         ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
         : 'Tap a location on the map to place a station.';
 }
 
 function clearResolvedStationBudgetHint(budget:number){
-    if(mode!=='place-station'||budget<STATION_BUILD_COST||!mapHint)return;
+    if(mode!=='place-station'||!mapHint)return;
     const refusal=mapHint.dataset.stationBudgetRefusal;
-    if(refusal===undefined)return;
-    delete mapHint.dataset.stationBudgetRefusal;
-    const hint=stationPlacementHint();
-    if(mapHint.textContent===refusal)mapHint.textContent=hint;
-    if(modeHint?.textContent===refusal)modeHint.textContent=hint;
+    if(refusal!==undefined){
+        if(budget<STATION_BUILD_COST)return;
+        delete mapHint.dataset.stationBudgetRefusal;
+        const hint=stationPlacementHint();
+        if(mapHint.textContent===refusal)mapHint.textContent=hint;
+        if(modeHint?.textContent===refusal)modeHint.textContent=hint;
+        return;
+    }
+    if(!RUSH_MODE)return;
+    // The live bank can cross the price while Stop stays armed. Do not overwrite refusals.
+    const ordinary=stationPlacementHint(false),warning=rushStationRestartHint(),hint=stationPlacementHint();
+    for(const node of [mapHint,modeHint])if(node&&node.textContent!==hint&&(node.textContent===ordinary||node.textContent===warning))node.textContent=hint;
 }
 
 function updateDrawingUIState() {
@@ -3240,8 +3252,10 @@ function renderJourneyPlannerPanel() {
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
     const clear=container.querySelector<HTMLButtonElement>('#clear-journey-btn')!;
     clear.onclick=event=>{
-        const owned=event.isTrusted&&event.detail===0&&event.currentTarget===clear&&panelOpen&&
-            leftPanelMode==='journey-planner'&&document.activeElement===clear;
+        const explicit=event.isTrusted&&event.currentTarget===clear&&clear.isConnected&&panelOpen&&leftPanelMode==='journey-planner';
+        const owned=explicit&&event.detail===0&&document.activeElement===clear;
+        // An explicit Clear also cancels a pending map pick; internal callers can still set up their next pin.
+        if(explicit&&(mode==='set-origin'||mode==='set-destination'))setMode('none');
         clearJourney();
         if(!owned||clear.isConnected||!panelOpen||leftPanelMode!=='journey-planner')return;
         const active=document.activeElement;
@@ -4089,6 +4103,42 @@ function restoreDrawnJourneyMap(){
 }
 let prefetchingStreet=false;
 let streetRendererHost:HTMLElement|undefined;
+let cancelPendingCanvasFocus:(()=>void)|null=null;
+function canTransferCanvasFocus(){
+    return document.hasFocus()&&document.visibilityState!=='hidden'&&
+        !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
+}
+function rememberRetiringCanvasFocus(renderer:typeof map){
+    const canvas=renderer?.getCanvas?.();
+    if(!canvas||document.activeElement!==canvas)return;
+    cancelPendingCanvasFocus?.();
+    if(!canTransferCanvasFocus())return;
+    // A replacement can take time to start. Any intervening user ownership wins.
+    const cancel=()=>{
+        document.removeEventListener('focusin',onFocus,true);
+        document.removeEventListener('pointerdown',cancel,true);
+        document.removeEventListener('visibilitychange',onVisibility);
+        window.removeEventListener('blur',cancel);
+        if(cancelPendingCanvasFocus===cancel)cancelPendingCanvasFocus=null;
+    };
+    const onFocus=(event:FocusEvent)=>{
+        if(event.target!==document.body&&event.target!==document.documentElement)cancel();
+    };
+    const onVisibility=()=>{if(document.visibilityState==='hidden')cancel();};
+    cancelPendingCanvasFocus=cancel;
+    document.addEventListener('focusin',onFocus,true);
+    document.addEventListener('pointerdown',cancel,true);
+    document.addEventListener('visibilitychange',onVisibility);
+    window.addEventListener('blur',cancel);
+}
+function restoreReadyCanvasFocus(renderer:typeof map){
+    if(!cancelPendingCanvasFocus||renderer!==map||uiContainer.dataset.mapReady!=='true')return;
+    cancelPendingCanvasFocus();
+    const active=document.activeElement,canvas=renderer?.getCanvas?.();
+    if((active&&active!==document.body&&active!==document.documentElement)||!canTransferCanvasFocus()||
+       !canvas?.isConnected||canvas.tabIndex<0||canvas.closest('[inert]'))return;
+    canvas.focus({preventScroll:true});
+}
 function syncRendererButton(){
     const waiting=prefetchingStreet||uiContainer.dataset.mapReady!=='true';
     mapModeButton.textContent=waiting?'Loading map…':map instanceof SchematicMap?'Street map':'City atlas';
@@ -4191,9 +4241,11 @@ function initializeLayers() {
     }
     restoreDrawnJourneyMap();
     syncRendererButton();
+    restoreReadyCanvasFocus(map);
 }
 function removeActiveRenderer(){
     const previous=map,host=streetRendererHost;
+    rememberRetiringCanvasFocus(previous);
     map=undefined;streetRendererHost=undefined;
     try{previous?.remove();}catch{}finally{host?.remove();}
 }
@@ -4238,6 +4290,7 @@ async function reloadMap(errorMessage?: string,preferStreet=false) {
 }
 
 function showMapUnavailable() {
+    cancelPendingCanvasFocus?.();
     if (document.getElementById('map-unavailable')) return;
     uiContainer.dataset.mapReady = 'false';
     const notice = document.createElement('section');
@@ -4313,6 +4366,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
     }
     if(preserveSimple){
         rememberRendererView();removePracticeSites();
+        rememberRetiringCanvasFocus(preserveSimple);
         try{preserveSimple.remove();}catch{}
         uiContainer.dataset.mapReady='false';
     }
