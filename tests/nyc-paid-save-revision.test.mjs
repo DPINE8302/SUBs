@@ -74,6 +74,7 @@ for(const name of ['6','Q']){
         const cost=name==='Q'?198646800:294746650;
         assert.equal(f.changes.filter(x=>x===cost).length,1);
         assert.equal(f.changes.filter(x=>x==='update').length,1);
+        assert.equal(f.changes.includes('play'),false,'paid expansion must not start paused playback');
         assert.equal(f.flags.simulationProgress.budget,f.progress.budget-cost);
         assert.equal(f.flags.lines.features.length,f.length+1);
         assert.deepEqual(f.writes,[DRAFT_KEY]);

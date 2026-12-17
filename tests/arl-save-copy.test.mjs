@@ -52,7 +52,7 @@ function tab(localStorage,{arl=true,rush=false,career=false}={}){
     vm.runInNewContext(compiled,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps.get(n)});
     const send=(type,payload)=>{messages.push({type,payload:structuredClone(payload)});self.onmessage({data:{type,payload}});};
     const context={
-        ARL_MODE:arl,RUSH_MODE:rush,CAREER_MODE:career,NYC_MODE:false,ACTIVE_CITY:'bangkok',
+        ARL_MODE:arl,RUSH_MODE:rush,CAREER_MODE:career,NYC_MODE:false,ACTIVE_CITY:'bangkok',pendingSandboxFare:undefined,
         localStorage,createDraftWriteGuard:saves.createDraftWriteGuard,normalizeProgress:saves.normalizeProgress,
         ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,arlState:null,
         rushOpeningProgress,rushCapitalBudget:72000000,completedSessionTrips:0,playBtn:{disabled:false},
