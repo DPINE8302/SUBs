@@ -12,7 +12,7 @@ import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
 import {servedStops} from '../shared-service.ts';
 
 const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
-const targets=['canExtendNYCSave','addNewYorkSix','addNewYorkQ','turfDistance','nycLayoutInterchanges'];
+const targets=['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','turfDistance','nycLayoutInterchanges'];
 const functions=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&targets.includes(node.name?.text));
 assert.equal(functions.length,targets.length);
 const code=ts.transpile(functions.map(node=>node.getText(source)).join('\n'),{target:ts.ScriptTarget.ES2022});

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {visibleLayerControl} from '../layers-focus.ts';
 import {manualSaveKey} from '../save-shortcut.ts';
 
@@ -31,7 +32,7 @@ const keyHandler=app.slice(keyBegin,keyEnd+'\n    });'.length);
 const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,
-    protectedArl=false,protectedRush=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false,
+    protectedArl=false,protectedRush=false,nyc=false,career=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false,
     missingEndpoint=false,preFocusOutside=false}={}){
     const work=[],focusCalls=[],worker=[],keyEvents=new Map(),noop=()=>{};
     const doc={activeElement:null,body:null};
@@ -80,10 +81,10 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     doc.querySelector=key=>modal&&key==='dialog[open],.modal-backdrop[style*="flex"]'?panel:null;
     doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
-    const layout=blueCorridorLayout();
+    const layout=nyc?nycCorridorLayout():blueCorridorLayout();
     const ctx={document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
-        NYC_MODE:false,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
+        NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:journeySheet,routeDetailsPanel:new Node('service'),
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,
@@ -107,7 +108,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         const build=ui.querySelector('#ac-build'),done=ui.querySelector('[data-map-cancel]');
         const activate=(node,settings={})=>node.onclick({currentTarget:node,detail:settings.detail??detail,isTrusted:settings.trusted??trusted});
         const seen=()=>({mode:ctx.mode,sheetHidden:panel.hidden,sheetInert:panel.inert,doneVisible:done.visible,
-            focus:doc.activeElement?.visible?doc.activeElement.name:null,directFocusCalls:focusCalls.slice()});
+            focus:doc.activeElement?.visible?doc.activeElement.name:null,directFocusCalls:focusCalls.slice(),hint:ctx.mapHint?.textContent});
         if(journey||escapeTarget){
             const source=journey==='destination'?'set-destination':journey?'set-origin':'delete';
             ctx.journeyOrigin=layout.stations[0].geometry;ctx.journeyDestination=layout.stations.at(-1).geometry;
@@ -241,4 +242,20 @@ test('Journey cancel does not reopen through unrelated, hidden, synthetic, modal
     assert.equal(ordinary.journey.mode,'none');assert.equal(ordinary.journey.sheetHidden,true);
     assert.equal(ordinary.journey.focus,'canvas');assert.equal(ordinary.unchanged,true);
     assert.deepEqual(ordinary.worker,[]);
+});
+
+
+test('NYC Sandbox Remove warns before a hit clears active service just like Bangkok Sandbox',()=>{
+    for(const width of [320,768]){
+        const newYork=exercise({nyc:true,width}),bangkok=exercise({width});
+        assert.equal(newYork.entered.mode,'delete');
+        assert.match(newYork.entered.hint,/remaining trains restart.*waiting and onboard riders are cleared/);
+        assert.equal(newYork.entered.hint,bangkok.entered.hint);
+        assert.notEqual(newYork.exited.hint,newYork.entered.hint);
+        assert.deepEqual([newYork.lineCount,newYork.stationCount,newYork.budget],[1,6,5e9]);
+    }
+    for(const extra of [{nyc:true,career:true},{career:true},{protectedRush:true}]){
+        assert.equal(exercise(extra).entered.hint,'Tap an existing track or station to remove it.');
+    }
+    assert.equal(exercise({protectedArl:true}).entered.mode,'none');
 });

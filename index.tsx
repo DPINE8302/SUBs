@@ -688,8 +688,39 @@ function canExtendNYCSave(){
         :'Could not check the current New York save. Nothing was built or charged.');
     return false;
 }
+function selectAndFitNYCExtension(scene:NonNullable<typeof map>,source:unknown,route:Feature<LineString>,combined:boolean){
+    const compact=matchMedia('(max-width:700px)').matches;
+    const measured=compact&&scene instanceof SchematicMap;
+    if(!measured){
+        if(map===scene){
+            const bounds=new maplibregl.LngLatBounds();
+            const points=combined?lines.features.flatMap(line=>line.geometry.coordinates):route.geometry.coordinates;
+            for(const point of points)bounds.extend(point as [number,number]);
+            if(combined)scene.fitBounds(bounds,{padding:{top:80,bottom:95,left:55,right:55},duration:0});
+            else scene.fitBounds(bounds,{padding:compact?{top:75,bottom:110,left:30,right:45}:{top:85,bottom:100,left:280,right:70},
+                duration:0,retainPadding:false,maxZoom:13.3});
+        }
+        setSelectedLine(route.id);
+        return;
+    }
+
+    const revision=simulationRevision;
+    setSelectedLine(route.id);
+    // Keep the sheet open and only fit the live purchase in its current Simple scene.
+    if(map!==scene||!source||scene.getSource('lines')!==source||uiContainer.dataset.mapReady!=='true'||
+        simulationRevision!==revision||selectedLineId!==route.id||route.id===undefined||
+        !lines.features.includes(route)||!panelOpen||leftPanelMode!=='construction'||mode!=='none')return;
+    const lineId=combined?null:route.id;
+    const geometry=serviceFitGeometry(lines.features,lineId);
+    const padding=serviceFitInsets(scene.getCanvas().getBoundingClientRect(),leftPanelContainer.getBoundingClientRect());
+    if(!geometry||!padding)return;
+    const {points,bounds}=geometry;
+    scene.fitRoutePath(points,padding,combined?15:13.3,(bounds.north+bounds.south)/2,lineId);
+}
 async function addNewYorkQ(){
-    if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
+    if(!NYC_MODE)return;
+    const scene=map,source=scene?.getSource('lines');
+    if(!scene||!source||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
     if(!qPack){
         qLoading=true;refreshSix();
         try{
@@ -716,11 +747,7 @@ async function addNewYorkQ(){
     nextStationId+=layout.stations.length;nextLineId++;
     stations.features.push(...layout.stations);lines.features.push(...layout.lines);
     updateDataSource('lines',lines);updateDataSource('stations',stations);updateSimulationNetwork(true,true);
-    const bounds=new maplibregl.LngLatBounds();
-    for(const p of layout.lines[0].geometry.coordinates)bounds.extend(p);
-    const padding=matchMedia('(max-width:700px)').matches?{top:75,bottom:110,left:30,right:45}:{top:85,bottom:100,left:280,right:70};
-    map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:13.3});
-    setSelectedLine(layout.lines[0].id);
+    selectAndFitNYCExtension(scene,source,layout.lines[0],false);
     const qPlatforms=[NYC_PLATFORM.R20,NYC_PLATFORM.Q01];
     const qLinks=nycLayoutInterchanges().links.filter(({a,b})=>qPlatforms.some(p=>samePlatformPoint(a.coords,p)||samePlatformPoint(b.coords,p))).length;
     showBanner(qLinks===3?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks?
@@ -728,7 +755,9 @@ async function addNewYorkQ(){
         'info-banner','info-banner',7000);
 }
 function addNewYorkSix(){
-    if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||usesUnion(unionSix))return;
+    if(!NYC_MODE)return;
+    const scene=map,source=scene?.getSource('lines');
+    if(!scene||!source||!usesUnion(unionL)||usesUnion(unionSix))return;
     if(stations.features.length+lines.features.length+11>1000){showErrorBanner('This layout is too large to add the 6 corridor.');return;}
     if(NYC_SIX_COST>simulationProgress.budget){showErrorBanner('Not enough construction funds to build the 6.');return;}
     const extension=nycSixLayout(nextStationId,nextLineId);
@@ -741,10 +770,7 @@ function addNewYorkSix(){
     stations.features.push(...extension.stations);lines.features.push(...extension.lines);
     updateDataSource('lines',lines);updateDataSource('stations',stations);
     updateSimulationNetwork(true,true);
-    const bounds=new maplibregl.LngLatBounds();
-    for(const p of lines.features.flatMap(l=>l.geometry.coordinates))bounds.extend(p as [number,number]);
-    map.fitBounds(bounds,{padding:{top:80,bottom:95,left:55,right:55},duration:0});
-    setSelectedLine(extension.lines[0].id);
+    selectAndFitNYCExtension(scene,source,extension.lines[0],true);
     showBanner(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
         '6 corridor added. No Union Square transfer to the L is available on this layout.','info-banner','info-banner',7500);
 }
@@ -1019,7 +1045,7 @@ function updateDrawingUIState() {
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
         'place-station': stationPlacementHint(),
-        delete: !NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
+        delete: !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
             ? 'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.'
             : 'Tap an existing track or station to remove it.',
         'set-origin': 'Tap the map to set your starting point.',
@@ -5008,8 +5034,9 @@ function offerEditionMigration() {
         const prior=readSecondEdition({getItem:()=>legacyBytes});
         if (!prior || (!prior.layout.stations.length && !prior.layout.lines.length && !prior.progress.simTime)) return;
         const current = loadDraft(localStorage);
-        info.textContent = `${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
-        if (current) info.textContent += ' This switches away from your current network and keeps a recovery copy.';
+        const summary=`${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
+        const replacement=' This replaces your current Bangkok Sandbox save. A new recovery copy is made only if none exists when you switch. An existing copy will be kept instead. Export layout keeps tracks and stations, not balance or clock.';
+        info.textContent=summary+(current?replacement:'');
         button.onclick = () => {
             try {
                 const revision=draftWriteGuard?.revisionStatus();
@@ -5021,7 +5048,8 @@ function offerEditionMigration() {
                     simulationProgress.budget!==INITIAL_PROGRESS.budget;
                 if(button.dataset.confirm!=='yes'&&(existing||hasLocalWork)){
                     button.dataset.confirm='yes';button.textContent='Confirm switch';
-                    if(!existing)info.textContent='This tab has unsaved work. Export layout first to keep built tracks and stations. Balance, time, and unfinished drawings are not included.';
+                    if(existing)info.textContent=summary+replacement;
+                    else info.textContent='This tab has unsaved work. Export layout first to keep built tracks and stations. Balance, time, and unfinished drawings are not included.';
                     return;
                 }
                 const switched=draftWriteGuard?.save(()=>{
