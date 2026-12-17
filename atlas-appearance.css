@@ -971,3 +971,16 @@ html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel [d
   overflow-y:auto;overscroll-behavior-y:contain;
  }
 }
+
+/* An elapsed forecast is an actionable state, not another provenance note. */
+html.atlas-console #map-inspector #journey-planner-panel .journey-result [data-journey-age]:not(:empty){
+ margin:4px 0 6px;padding:6px 8px;overflow-wrap:anywhere;
+ background:var(--atlas-hold-paper);color:var(--atlas-hold-ink);
+ border:1px solid var(--atlas-hold-rule);border-inline-start-width:3px;border-radius:5px;
+ font:700 12px/1.36 var(--ap-font);
+}
+@media (max-width:1099px), (pointer:coarse){
+ html.atlas-console #map-inspector #journey-planner-panel .journey-map-controls .trip-refresh-button{
+  min-height:44px;max-width:100%;overflow-wrap:anywhere;
+ }
+}
