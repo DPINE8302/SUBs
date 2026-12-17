@@ -9,7 +9,10 @@ const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx'
 const names=['handleExportScenario','handleImportScenario'];
 const handlers=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&names.includes(node.name?.text));
 assert.equal(handlers.length,2);
-const js=ts.transpile(handlers.map(node=>node.getText(source)).join('\n'),{target:ts.ScriptTarget.ES2022});
+const selection=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(
+    declaration=>declaration.name.getText(source)==='latestImportSelection'));
+assert.ok(selection);
+const js=ts.transpile([selection,...handlers].map(node=>node.getText(source)).join('\n'),{target:ts.ScriptTarget.ES2022});
 
 test('a large UTF-8 layout round-trips through the app export and the unchanged import limit',()=>{
     const routes=89,points=500;

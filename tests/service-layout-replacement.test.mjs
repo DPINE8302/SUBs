@@ -88,7 +88,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost}={}){
   requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:rush,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,
   rushStarted:false,rushState:emptyRush(),mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
   rushCard:rush?{dataset:{},querySelector:setupNode}:null,playBtn:{style:{}},pauseBtn:{style:{}},rushPlan:undefined,rushPreparedReplay:undefined,
-  rushBaseline:null,rushFirstStudy:null,rushOperations:undefined,rushCompared:false,rushCapitalBudget:budget,
+  rushBaseline:null,rushFirstStudy:null,rushOperations:undefined,rushFinalWaiting:null,rushCompared:false,rushCapitalBudget:budget,
   TRAIN_PURCHASE,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,rushReport,rushShareText,rushChallengeLine,rushNetworkKey,rushCapitalAfterBuild,
   previewRushSetup,rushOpeningProgress,renderArl:noop,matchMedia:()=>({matches:false}),showPanel:noop,
   connectedTrackCount:l=>Number(l.lines.length>0&&l.stations.length>=2),
