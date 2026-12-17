@@ -3892,9 +3892,10 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
 function initSimulationWorker() {
     simulationWorker = new Worker(new URL('./simulation.worker.ts', import.meta.url), { type: 'module' });
 
-    simulationWorker.postMessage({type:'SET_CITY',payload:{city:ACTIVE_CITY}});
+    // Career must be enabled before SET_CITY initializes New York's clock.
     if(CAREER_MODE)simulationWorker.postMessage({type:'SET_CAREER'});
-    else if(NYC_MODE)simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
+    simulationWorker.postMessage({type:'SET_CITY',payload:{city:ACTIVE_CITY}});
+    if(!CAREER_MODE&&NYC_MODE)simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
         if (type === 'CHECKPOINT') {
