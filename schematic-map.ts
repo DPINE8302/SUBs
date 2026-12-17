@@ -1,4 +1,4 @@
-import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints} from './city-camera';
+import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox} from './city-camera';
 import {mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
@@ -329,24 +329,18 @@ export class SchematicMap {
         return out;
     }
     fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
-        const {top=0,right=0,left=0,bottom=0}=options.padding??{};
+        const value=options.padding;
+        const inset=(edge:string)=>{const n=typeof value==='number'?value:value?.[edge];return Number.isFinite(n)?Math.max(0,n):0;};
         const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
+        const rect={left:inset('left'),top:inset('top'),right:w-inset('right'),bottom:h-inset('bottom')};
+        if(!w||!h||rect.right-rect.left<16||rect.bottom-rect.top<16)return this;
         const west=bounds.getWest(),east=bounds.getEast(),south=bounds.getSouth(),north=bounds.getNorth();
-        const mid:Geo=[(west+east)/2,(south+north)/2];
-        this.center=mid;
-        // Measure all four projected corners so fitBounds works after rotating or pitching.
-        let lo=this.scaleMin,hi=125000;
-        const pts=[[west,south],[west,north],[east,south],[east,north]];
-        for(let i=0;i<14;i++){
-            this.scale=(lo+hi)/2;this.syncCamera();const a=pts.map(q=>this.project(q));
-            if(Math.max(...a.map(p=>p.x))-Math.min(...a.map(p=>p.x))<=Math.max(64,w-left-right)&&
-                Math.max(...a.map(p=>p.y))-Math.min(...a.map(p=>p.y))<=Math.max(64,h-top-bottom))lo=this.scale;else hi=this.scale;
-        }
-        this.scale=lo;this.syncCamera();
-        // Shift the midpoint to the usable viewport, not the whole window.
-        const pt=this.unproject({x:w*.5+(left-right)*.5,y:h*.5+(top-bottom)*.5});
-        this.center=[2*mid[0]-pt[0],2*mid[1]-pt[1]];this.syncCamera();
-        this.draw();
+        this.syncCamera();
+        // Measure the translated view, not a centred fit followed by a perspective-distorting shift.
+        const min=this.scaleMin,max=Number.isFinite(options.maxZoom)?
+            clamp(schematicScaleForZoom(options.maxZoom,(north+south)*.5),min,this.scaleMax):125000;
+        const result=fitGroundBox(this.camera,[west,south,east,north],rect,min,max);
+        return result?this.setSceneView(result):this;
     }
     addMarker(el:HTMLElement,coords:Geo){
         el.classList.add('schematic-marker');this.host.append(el);this.markers.set(el,coords);this.draw();
