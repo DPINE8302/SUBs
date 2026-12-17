@@ -57,6 +57,9 @@ const code=ts.transpile([
     part('function setSelectedLine(', 'let driveResult:'),
     part('function fitServiceOnMap(', 'function setStarterPreview('),
     part('function selectStationForInspection(', 'function stationServiceStop('),
+    'function attachPickerWitness(container){',
+    part("        const picker = container.querySelector<HTMLSelectElement>('select[aria-label=\"Choose a line\"]');","        const expressAction=container.querySelector"),
+    '}',
     'function attachFitWitness(container){',
     part("    const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');", '    updateFundingDisplay();'),
     '}',
@@ -64,7 +67,7 @@ const code=ts.transpile([
     part('function escapeHtml(', 'function changeFleet('),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
-    'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,selectStationForInspection,attachFitWitness,get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
+    'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,selectStationForInspection,attachFitWitness,attachPickerWitness,postLayoutRevision(){simulationRevision++;},openWorkspace(next){leftPanelMode=next;},closeWorkspace(){panelOpen=false;},replaceReturnContext(){stationService={};},get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
 function fixture(city='new-york',initialArmedHandle=-1,wide=false){
@@ -95,7 +98,8 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
     querySelectorAll(){return [];}addEventListener(name,fn){this.events.set(name,fn);}
     getBoundingClientRect(){return this.rect??box(0,0,0,0);}
  }
- const fitButton={disabled:false},fitPanel={querySelector:k=>k==='[data-fit-city]'?fitButton:null};
+ const fitButton={disabled:false,isConnected:true};let currentFit=fitButton;
+ const fitPanel={querySelector:k=>k==='[data-fit-city]'?currentFit:null};
  const body=new Node(),external=new Node();body.connected=true;body.append(external);
  const root=new Node(),uiContainer=new Node(),legend=new Node(),modeBtn=new Node(),tilt=new Node(),status={dataset:{}};
  root.connected=true;uiContainer.dataset={panel:'open',inspector:'route-details'};
@@ -145,7 +149,7 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
    fetch(){return new Promise(resolve=>styleReleases.push(()=>resolve({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})})));},requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},OPENFREEMAP_STYLE:'https://qa.invalid/style',URL,URLSearchParams,AbortSignal,setTimeout:()=>1,matchMedia:()=>({matches:false}),
    onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,removePracticeSites:noop,showErrorBanner:noop,showApiConfigPanel:noop,showBanner:noop,
    metrics:{measureText(text){return {width:text==='Atlantic Av-Barclays Ctr'?130:text==='34 St-Herald Sq'?83:text.length*6.2};}}};
- vm.runInNewContext(code,ctx);ctx.p.attachFitWitness(fitPanel);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame,fitButton,frames,status,uiContainer,document,external,focusMoves,win,activeWindow,modal,key(name){const event={key:name,preventDefault(){this.cancelled=true;}};document.activeElement.events.get('keydown')?.(event);return !!event.cancelled;}};
+ vm.runInNewContext(code,ctx);ctx.p.attachFitWitness(fitPanel);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame,fitButton,frames,status,uiContainer,document,external,focusMoves,win,activeWindow,modal,refreshFit(){ctx.p.attachFitWitness(fitPanel);},replaceFit(){currentFit={disabled:false,isConnected:true};ctx.p.attachFitWitness(fitPanel);return currentFit;},key(name){const event={key:name,preventDefault(){this.cancelled=true;}};document.activeElement.events.get('keydown')?.(event);return !!event.cancelled;}};
 }
 
 function fitted(f,city){
@@ -380,4 +384,57 @@ test('renderer readiness never grants default focus or steals pointer, modal, ou
         assert.equal(f.focusMoves.length,focusCount,scenario);
         assert.equal(f.document.listenerCount(),0,scenario);assert.equal(f.win.listenerCount(),0,scenario);
     }
+});
+
+
+test('a queued named Q Fit cannot fit a newly selected L (or All routes) before paint',()=>{
+    for(const select of ['1','']){
+        const f=fixture('new-york'),canvas=f.p.current;
+        canvas.jumpTo({center:[-73.99116,40.71367],zoom:15.2,pitch:0,bearing:15});
+        f.p.setSelectedLine(3);
+        const initial=f.p.view;
+        f.fitButton.onclick();assert.equal(f.frames.length,1);
+        const chooser={value:select,focus(){}};
+        f.p.attachPickerWitness({querySelector:()=>chooser});chooser.onchange();
+        assert.deepEqual(f.p.view,initial,'the actual picker only changes the route before the queued frame');
+        f.frames.shift()();assert.deepEqual(f.p.view,initial,'the stale named Q action owns no route');
+        assert.equal(canvas.fittedTerminalPoints(1),null);assert.equal(canvas.fittedTerminalPoints(3),null);
+        assert.equal(f.frames.length,0);
+        const current=f.replaceFit();current.onclick();f.frames.shift()();
+        assert.notDeepEqual(f.p.view,initial,'a new explicit Fit action runs once for its current target');
+        if(select){
+            const l=f.layout.lines.find(l=>l.id===1);
+            assert.deepEqual(JSON.parse(JSON.stringify(canvas.fittedTerminalPoints(1))),[l.geometry.coordinates[0],l.geometry.coordinates.at(-1)]);
+            assert.equal(canvas.fittedTerminalPoints(3),null);
+        }else assert.equal(canvas.fittedTerminalPoints(1),null,'whole network fit has no single line terminals');
+    }
+});
+
+test('queued Fit uses current owned button, save revision and visible Service context only',()=>{
+    const scenarios={
+        'new layout revision':f=>f.p.postLayoutRevision(),
+        'other workspace':f=>f.p.openWorkspace('journey-planner'),
+        'closed workspace':f=>f.p.closeWorkspace(),
+        'new station return context':f=>f.p.replaceReturnContext(),
+        'replaced rendered Fit':f=>f.replaceFit(),
+        'detached Fit':f=>{f.fitButton.isConnected=false;},
+    };
+    for(const [name,interrupt] of Object.entries(scenarios)){
+        const f=fixture('new-york'),p=f.p;
+        p.current.jumpTo({center:[-73.99116,40.71367],zoom:15.2,pitch:0,bearing:15});
+        p.setSelectedLine(3);const before=p.view;
+        f.fitButton.onclick();interrupt(f);f.frames.shift()();
+        assert.deepEqual(p.view,before,name);
+        assert.equal(p.current.fittedTerminalPoints(3),null);
+        assert.equal(f.status.textContent??'','',name+' does not overwrite the newly visible status');
+    }
+    const stable=fixture('new-york'),p=stable.p;
+    p.current.jumpTo({center:[-73.99116,40.71367],zoom:15.2,pitch:0,bearing:15});
+    p.setSelectedLine(3);const before=p.view;
+    stable.fitButton.onclick();stable.refreshFit();stable.frames.shift()();
+    assert.notDeepEqual(p.view,before,'data updates may rebind the same named button without canceling its fit');
+    assert.equal(p.current.fittedTerminalPoints(3).length,2);
+    assert.equal(p.view.bearing,before.bearing);assert.equal(p.view.pitch,before.pitch);
+    const inactive=fixture('new-york');inactive.p.closeWorkspace();inactive.fitButton.onclick();
+    assert.equal(inactive.frames.length,0,'a hidden Service control cannot schedule a fit');
 });
