@@ -12,7 +12,7 @@ const mapSource=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf
 const part=(src,start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a+start.length);assert.ok(a>=0&&b>a,start);return src.slice(a,b);};
 const source=ts.transpile([
     "let selectedStationId=null,hoveredStationId=null,selectedLineId=1,stationService=null,lines={features:[]},stations={features:[]};",
-    "let nextLineId=1,nextStationId=1,leftPanelMode='station-details',panelOpen=true;",
+    "let nextLineId=1,nextStationId=1,leftPanelMode='station-details',panelOpen=true,simulationRevision=1;",
     "let mode='draw-track',drawingLinePoints=[[100.48,13.73],[100.49,13.74]],draftUndo=[[[100.48,13.73]]],draftRedo=[],moveDraftHandle=-1;",
     "class MapState {states=new Map();center=[100.48,13.73];canvas={style:{},listeners:new Map(),addEventListener(k,f){this.listeners.set(k,f);}};getCanvas(){return this.canvas;}getSource(){return true;}getLayer(){return true;}draw(){}project(c){return {x:(c[0]-this.center[0])*2000,y:(c[1]-this.center[1])*2000};}",
     part(mapSource,'    setFeatureState(target:', '    private features(l:Layer)'),
@@ -32,7 +32,7 @@ function fixture(){
     let file;
     const noop=()=>{},mapUpdates=[],networkUpdates=[],context={updateDataSource:(id,d)=>mapUpdates.push({id,d}),updateSimulationNetwork:(...args)=>networkUpdates.push(args),renderRouteDetailsPanel:noop,
         matchMedia:()=>({matches:false}),SNAP_THRESHOLD:14,normalizeLayout,MAX_IMPORT_BYTES:2_000_000,
-        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,
+        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:false,
         document:{createElement(kind){assert.equal(kind,'input');return {click(){this.onchange({target:{files:[file]}});}};}},
         FileReader:class {readAsText(file){this.onload({target:{result:file.text}});}},
         activeStationService,uiContainer:{dataset:{}},draftStatus:{}};
