@@ -23,7 +23,7 @@ import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-s
 import { SharedTerminalDispatcher,CONSIST_METERS } from './terminal-signals';
 import { servedStops } from './shared-service';
 import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, MAX_TRANSFERS, type TransfersFrom, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
-import { departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
+import { DispatchReliability, type DispatchReliabilityStats, departureInterval, scheduledSlot, fleetSize, TRAIN_CREW_PER_HOUR, SERVICE_SPEED, SERVICE_DWELL } from './service-fleet';
 // FIX: Wrap the entire worker in an IIFE to prevent global scope pollution and identifier conflicts.
 (() => {
 
@@ -54,11 +54,11 @@ interface SimLine {
     stationDistances: { id: number | string; distance: number; index: number }[];
 }
 
-type Departure = {at:number;stationId:number|string;direction:1|-1;boarded:number};
+type Departure = {at:number;stationId:number|string;direction:1|-1;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number};
 type LineService = {slot:[number,number];last:[number,number];spacingSum:number;spacingSamples:number;
-    waitSum:number;waitSamples:number;missed:number;recent:Departure[]};
+    waitSum:number;waitSamples:number;missed:number;recent:Departure[];dispatch:DispatchReliability};
 const newService=():LineService=>({slot:[-1,-1],last:[-1,-1],spacingSum:0,spacingSamples:0,
-    waitSum:0,waitSamples:0,missed:0,recent:[]});
+    waitSum:0,waitSamples:0,missed:0,recent:[],dispatch:new DispatchReliability()});
 
 interface Passenger {
     id: number;
@@ -274,7 +274,7 @@ let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
 const clockServices=new Map<string|number,ServiceLine>();
 let clockServicesTime=-1;
-let timedProfile:{base:number;eligible:Set<string|number>;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
+let timedProfile:{base:number;eligible:Set<string|number>;needsNominalFallback:boolean;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
 function clearJourneyCache(){timedProfile=null;journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
 
 
@@ -365,7 +365,10 @@ self.onmessage = (e) => {
         case 'RESTORE_PROGRESS':
             if (simulationInterval) break;
             if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
-                if(simTime!==payload.simTime)inspector.reset(payload.simTime);
+                if(simTime!==payload.simTime){
+                    inspector.reset(payload.simTime);
+                    for(const line of Object.values(simLines))line.service.dispatch=new DispatchReliability();
+                }
                 simTime = payload.simTime;
                 clearJourneyCache();
                 lastDayRollover = Math.floor(simTime / 86400) * 86400;
@@ -572,11 +575,12 @@ function arrangeFleet(line: SimLine) {
 
 function serviceSnapshot() {
     const counts:Record<string,{active:number;retiring:number;headway:number|null;platformWait:number|null;
-        missed:number;recent:Departure[];signalHeld:number;signalSeconds:number;runningLimited:number}>={};
+        missed:number;recent:Departure[];signalHeld:number;signalSeconds:number;runningLimited:number;dispatchReliability?:DispatchReliabilityStats}>={};
     for(const line of Object.values(simLines)){
         const s=line.service;
         counts[line.id]={active:0,retiring:0,headway:s.spacingSamples?s.spacingSum/s.spacingSamples:null,
-            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id),runningLimited:line.runningLimited??0};
+            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id),runningLimited:line.runningLimited??0,
+            ...(line.interval>0?{dispatchReliability:s.dispatch.snapshot()}:{})};
     }
     for(const t of trains){
         const count=counts[t.lineId];
@@ -707,14 +711,17 @@ function publishInspector(force=false){
 function terminalIndex(train:Train,line:SimLine){
     return train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
 }
-function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number){
+function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number,slot:number|null){
     const stats=line.service;
     if(stats.last[terminal]>=0){
         stats.spacingSamples++;stats.spacingSum+=simTime-stats.last[terminal];
     }
     stats.last[terminal]=simTime;
+    // The scheduled clock can be off phase after a load: e.g. the 120 s
+    // slot can first be processed at 124 s. Count only delay beyond that tick.
+    const delay=slot===null?0:Math.max(0,Math.floor((simTime-slot*line.interval)/TICK_SECONDS)*TICK_SECONDS);
     stats.recent=[...stats.recent.slice(-5),{at:simTime,stationId:line.stationDistances[train.currentStationIndex].id,
-        direction:train.direction,boarded}];
+        direction:train.direction,boarded,...(slot===null?{}:{scheduledAt:simTime-delay,scheduleDelaySeconds:delay})}];
 }
 
 function updateTrains() {
@@ -740,19 +747,20 @@ function updateTrains() {
                 const terminal=terminalIndex(t,line);
                 if(terminal!==-1){
                     if(t.retiring&&!t.passengers.length){t.retired=true;return;}
-                    let boarded=0;
+                    let boarded=0,completedSlot:number|null=null;
                     if(terminalDispatcher.protected(line.id)){
                         const clearance=clearances.get(t.id);
                         if(!clearance)return;
-                        if(clearance.slot!==null)line.service.slot[terminal]=clearance.slot;
+                        completedSlot=clearance.slot;
+                        if(completedSlot!==null)line.service.slot[terminal]=completedSlot;
                         boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }else if(line.interval>0){
                         const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
                         if(slot===null||line.service.slot[terminal]===slot)return;
-                        line.service.slot[terminal]=slot;
+                        completedSlot=slot;line.service.slot[terminal]=slot;
                         boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }
-                    recordDeparture(t,line,terminal,boarded);
+                    recordDeparture(t,line,terminal,boarded,completedSlot);
                 }
                 const departedStop=line.stationDistances[t.currentStationIndex];
                 if(departedStop)inspector.event(departedStop.id,{kind:'departure',at:simTime,trainId:t.id,lineId:line.id,
@@ -809,9 +817,14 @@ function updateTrains() {
         if(!careerClock)account(line.id).movement+=billedMeters/1000*OPEX_PER_TRAIN_KM;
     });
     for(const line of Object.values(simLines)){
-        if(line.stationDistances.length<2)continue;
-        const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
-        if(slot!==null)for(const seen of line.service.slot)if(seen!==slot)line.service.missed++;
+        if(line.interval<=0||line.stationDistances.length<2)continue;
+        const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval),shared=terminalDispatcher.protected(line.id);
+        if(slot===null&&!shared)continue;
+        for(const terminal of [0,1] as const){
+            const seen=line.service.slot[terminal];
+            if(slot!==null&&seen!==slot)line.service.missed++;
+            line.service.dispatch.update(terminal,simTime,slot,seen,shared?terminalDispatcher.heldSlot(line.id,terminal):null);
+        }
     }
     totalTrainKm += distanceTraveledThisTick / 1000;
 }
@@ -1106,18 +1119,25 @@ function nearbyServedStops(coords:number[]):AccessStop[]{
 // than projecting thousands of ticks for every commuter. Topology, service and
 // restored-clock edits invalidate the snapshot immediately.
 function scheduledProfileJourney(a:number|string,b:number|string,ready:number,lastTick:number):Itinerary|null{
-    const fallback=findRoute(a,b,ready,lastTick);
-    if(rushEnabled||arlEnabled)return fallback;
+    if(rushEnabled||arlEnabled)return findRoute(a,b,ready,lastTick);
     if(!timedProfile||lastTick<timedProfile.base||lastTick-timedProfile.base>=60){
-        const eligible=Object.values(simLines).filter(l=>l.interval>0&&!terminalDispatcher.protected(l.id)&&l.stationDistances.length>=2);
-        const table=indexTimetable(forecastRuns(eligible,trains,lastTick,TICK_SECONDS,lastTick+3*3600));
-        timedProfile={base:lastTick,eligible:new Set(eligible.map(l=>l.id)),table,cache:new Map()};
+        const lines=Object.values(simLines);
+        const projected=lines.filter(l=>l.interval>0&&!terminalDispatcher.protected(l.id)&&l.stationDistances.length>=2);
+        const eligible=new Set(projected.map(l=>l.id));
+        const table=indexTimetable(forecastRuns(projected,trains,lastTick,TICK_SECONDS,lastTick+3*3600));
+        // The nominal router skips unserved and zero-length lines. If every
+        // other line is covered, no nominal itinerary can add an eligible
+        // connection; it would be discarded even if the timetable is empty.
+        const needsNominalFallback=lines.some(l=>l.stationDistances.length>=2&&!(l.length<=0)&&!eligible.has(l.id));
+        timedProfile={base:lastTick,eligible,needsNominalFallback,table,cache:new Map()};
     }
-    const {table,cache,eligible}=timedProfile;
-    if(!eligible.size)return fallback;
+    const {table,cache,eligible,needsNominalFallback}=timedProfile;
+    if(!eligible.size)return findRoute(a,b,ready,lastTick);
     const key=JSON.stringify([a,b,ready]);
     if(!cache.has(key)){if(cache.size>=4096)cache.clear();cache.set(key,chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers));}
     const timed=cache.get(key)??null;
+    if(!needsNominalFallback)return timed;
+    const fallback=findRoute(a,b,ready,lastTick);
     // Don't invent an available train from nominal headways when all legs in
     // the fallback are covered by the finite-fleet projection.
     if(!fallback||fallback.legs.every(l=>eligible.has(l.lineId)))return timed;
