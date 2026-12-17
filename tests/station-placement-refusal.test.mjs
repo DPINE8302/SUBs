@@ -9,17 +9,21 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['setMode','practicePinsAreDecorative','onMapClick','showPanel','updateDrawingUIState','stationPlacementHint',
-    'turfDistance','clearResolvedStationBudgetHint','formatCurrency','formatLedger'];
+    'turfDistance','clearResolvedStationBudgetHint','formatCurrency','formatLedger','refreshStopLayerHint','handleLayerToggle'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 assert.equal(fns.length,names.length);
 assert.match(app,/<div class="map-hint" data-map-hint role="status">/);
-const source=ts.transpile(fns.join('\n'),{target:ts.ScriptTarget.ES2022});
+const notice=ast.statements.find(statement=>statement.getText(ast).startsWith('const HIDDEN_STOP_LAYER_HINT='));
+assert.ok(notice);
+const stationCheckbox=app.match(/^    stationsToggle = createToggle\('Stations',.*$/m)?.[0];
+assert.ok(stationCheckbox);
+const source=ts.transpile([notice.getText(ast),...fns,stationCheckbox].join('\n'),{target:ts.ScriptTarget.ES2022});
 const price=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
 const duplicate='There is already a station here.';
 const [huaLamphong,watMangkon]=blueCorridorLayout().stations.map(s=>s.geometry.coordinates);
 const near=[huaLamphong[0]+.00001,huaLamphong[1]];
 function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=true,network=null}={}){
-    const calls=[],announced=[],noop=()=>{};
+    const calls=[],announced=[],layers=new Map(),noop=()=>{};
     const control=()=>({style:{},classList:{toggle(){}},setAttribute(){}});
     const canvas={...control(),focus:()=>assert.fail('station refusals must not move focus')};
     const leftPanelContainer={hidden:false,inert:false,querySelector:()=>null};
@@ -28,7 +32,11 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
     const layout=network?structuredClone(network):{lines:[],stations:[]};
     const ctx={practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
-        lines:{features:layout.lines},stations:{features:layout.stations},map:{getLayer:()=>true,getCanvas:()=>canvas},leftPanelContainer,
+        lines:{features:layout.lines},stations:{features:layout.stations},
+        map:{getLayer:()=>true,getCanvas:()=>canvas,setLayoutProperty:(id,key,value)=>layers.set(id,{[key]:value})},leftPanelContainer,
+        createToggle:(_label,checked,onchange)=>({checked,onchange}),tracksToggle:{checked:true},stationsToggle:null,
+        depthToggle:{checked:false},speedToggle:{checked:false},trainsToggle:{checked:true},demandToggle:{checked:false},buildingsToggle:{checked:false},
+        refreshTrackSpeeds:noop,renderTrackLegend:noop,routeDetailsPanel:null,clearTrackAnchorCue:noop,cohortOverlayActive:false,
         buildTrackBtn:control(),buildStationBtn:control(),deleteBtn:control(),constructionBtn:null,
         costDisplay:null,mapActions:null,modeHint:status('inspector'),mapHint:status('map'),blueprintMemory:{summary:null},finder:null,
         undoPointBtn:null,quickUndo:null,quickFinish:null,finishLineBtn:null,blueCorridorCard:null,
@@ -45,7 +53,9 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
     ctx.setMode('place-station');
     const click=([lng,lat])=>ctx.onMapClick({point:{x:80,y:100},lngLat:{lng,lat}});
     if(placeFirst)click(huaLamphong);
-    return {ctx,click,calls,announced,canvas};
+    return {ctx,click,calls,announced,canvas,layers,stationsOn(checked){
+        ctx.stationsToggle.checked=checked;ctx.stationsToggle.onchange();
+    }};
 }
 
 test('the actual compact duplicate-station no-op announces on visible map, not only hidden inspector',()=>{
@@ -142,5 +152,104 @@ for(const nyc of [false,true])test((nyc?'New York':'Bangkok')+' built-network St
         assert.equal(JSON.stringify(ctx.lines.features),original);
         assert.equal(ctx.mapHint.textContent,hint);
         assert.equal(ctx.document.activeElement,canvas);
+    }
+});
+
+
+const hiddenLayerNote=' Stations are hidden in Layers.';
+const stationLayers=['stations-points','station-names','station-selected','stations-halo','station-queues'];
+for(const nyc of [false,true])for(const career of [false,true])test((nyc?'New York':'Bangkok')+' '+(career?'Career':'Sandbox')+' tells players why a genuinely placed Stop stays hidden',()=>{
+    const packed=nyc?nycCorridorLayout():blueCorridorLayout(),coords=packed.stations[0].geometry.coordinates;
+    const f=placement({nyc,career,placeFirst:false});
+    const plain=f.ctx.mapHint.textContent;
+    assert.match(plain,/\$25\.0M/);
+    f.stationsOn(false);
+    assert.equal(f.ctx.mapHint.textContent,plain+hiddenLayerNote);
+    assert.equal(f.ctx.modeHint.textContent,plain+hiddenLayerNote);
+    assert.ok(stationLayers.every(layer=>f.layers.get(layer).visibility==='none'));
+    assert.deepEqual(f.calls,[]);
+    const announcements=f.announced.length;
+    f.stationsOn(false);assert.equal(f.announced.length,announcements);
+    f.click(coords);
+    assert.deepEqual(f.calls,[['debit',price],['update']]);
+    assert.equal(f.ctx.simulationProgress.budget,5e9-price);
+    assert.ok(stationLayers.every(layer=>f.layers.get(layer).visibility==='none'));
+    assert.equal(f.ctx.modeHint.textContent,plain+hiddenLayerNote);
+    const built=f.ctx.stations.features[0];
+    assert.deepEqual(Array.from(built.geometry.coordinates),coords);
+    f.stationsOn(true);
+    assert.equal(f.ctx.mapHint.textContent,plain);
+    assert.ok(stationLayers.every(layer=>f.layers.get(layer).visibility==='visible'));
+    assert.strictEqual(f.ctx.stations.features[0],built);
+    assert.deepEqual(f.calls,[['debit',price],['update']]);
+    assert.equal(f.ctx.document.activeElement,f.canvas);
+    f.stationsOn(false);f.click(coords);assert.equal(f.ctx.mapHint.textContent,duplicate);
+    f.stationsOn(true);f.stationsOn(false);
+    assert.equal(f.ctx.mapHint.textContent,duplicate);
+    assert.equal(f.ctx.modeHint.textContent,duplicate);
+    assert.deepEqual(f.calls,[['debit',price],['update']]);
+});
+
+test('Stations toggle does not stack with a current Stop budget refusal or layout limit',()=>{
+    const low=placement({budget:price-.01,placeFirst:false});
+    low.stationsOn(false);assert.doesNotMatch(low.ctx.mapHint.textContent,/hidden in Layers/);
+    low.click(huaLamphong);const refusal=low.ctx.mapHint.textContent;
+    low.stationsOn(true);low.stationsOn(false);
+    assert.match(refusal,/\$0\.01 short/);assert.equal(low.ctx.mapHint.textContent,refusal);
+    assert.equal(low.ctx.mapHint.dataset.stationBudgetRefusal,refusal);
+    low.ctx.simulationProgress.budget=price;
+    low.ctx.clearResolvedStationBudgetHint(price);
+    assert.ok(low.ctx.mapHint.textContent.endsWith(hiddenLayerNote));
+    assert.deepEqual(low.calls,[]);
+    const full=placement({earlierStops:1000,placeFirst:false});
+    full.stationsOn(false);assert.doesNotMatch(full.ctx.mapHint.textContent,/hidden in Layers/);
+    full.click(huaLamphong);
+    full.stationsOn(true);full.stationsOn(false);
+    assert.match(full.ctx.modeHint.textContent,/Layout limit reached/);
+    assert.doesNotMatch(full.ctx.mapHint.textContent,/hidden in Layers/);
+    assert.deepEqual(full.calls,[]);
+});
+
+const stopLimit='Layout limit reached. Remove something before placing a station.';
+for(const nyc of [false,true])for(const career of [false,true])test((nyc?'New York':'Bangkok')+' '+(career?'Career':'Sandbox')+' Stop announces an actual cap refusal without a second charge',()=>{
+    const packed=nyc?nycCorridorLayout():blueCorridorLayout();
+    const [first,second]=packed.stations.map(station=>station.geometry.coordinates);
+    const f=placement({nyc,career,earlierStops:999,placeFirst:false});
+    const initial=f.ctx.mapHint.textContent;
+    assert.match(initial,/\$25\.0M/);assert.doesNotMatch(initial,/limit reached/);
+    f.click(first);
+    assert.equal(f.ctx.stations.features.length,1000);
+    assert.deepEqual(f.calls,[['debit',price],['update']]);
+    assert.equal(f.ctx.simulationProgress.budget,5e9-price);
+    assert.doesNotMatch(f.ctx.mapHint.textContent,/limit reached/,'a successful last purchase does not claim a refusal');
+    const placed=f.ctx.stations.features.at(-1),start=f.announced.length;
+    f.click(second);f.click(second);
+    assert.equal(f.ctx.stations.features.length,1000);assert.strictEqual(f.ctx.stations.features.at(-1),placed);
+    assert.equal(f.ctx.simulationProgress.budget,5e9-price);
+    assert.equal(f.ctx.mapHint.textContent,stopLimit);assert.equal(f.ctx.modeHint.textContent,stopLimit);
+    assert.deepEqual(f.announced.slice(start),[['inspector',stopLimit],['map',stopLimit]]);
+    assert.deepEqual(f.calls,[['debit',price],['update']]);
+    assert.equal(f.ctx.mode,'place-station');assert.strictEqual(f.ctx.document.activeElement,f.canvas);
+});
+
+test('ordinary layout refusal supersedes stale Stop budget guidance and protected modes stay unchanged',()=>{
+    const f=placement({earlierStops:999,budget:price-.01,placeFirst:false});
+    f.click(huaLamphong);assert.match(f.ctx.mapHint.textContent,/\$0\.01 short/);
+    assert.equal(f.ctx.mapHint.dataset.stationBudgetRefusal,f.ctx.mapHint.textContent);
+    const extra={type:'Feature',id:1200,geometry:{type:'Point',coordinates:[100.55,13.76]},properties:{id:1200,name:'Fixture',cost:price}};
+    f.ctx.stations.features.push(extra);
+    f.click(watMangkon);
+    assert.equal(f.ctx.mapHint.dataset.stationBudgetRefusal,undefined);
+    f.ctx.clearResolvedStationBudgetHint(price);
+    assert.equal(f.ctx.mapHint.textContent,stopLimit);
+    assert.deepEqual(f.calls,[]);
+    for(const mode of ['RUSH_MODE','ARL_MODE']){
+        const protectedFlow=placement({earlierStops:1000,placeFirst:false});
+        const prior=protectedFlow.ctx.mapHint.textContent;
+        protectedFlow.ctx[mode]=true;
+        protectedFlow.click(huaLamphong);
+        assert.equal(protectedFlow.ctx.modeHint.textContent,stopLimit);
+        assert.equal(protectedFlow.ctx.mapHint.textContent,prior);
+        assert.deepEqual(protectedFlow.calls,[]);
     }
 });

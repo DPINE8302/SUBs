@@ -74,7 +74,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
         }};
     const ctx={document,HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
         selectedStationId:3,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
-        NYC_MODE:ny,ARL_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,walkTrackChainage,servedStops,stationQueueHeadline,stationLive,
+        NYC_MODE:ny,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,walkTrackChainage,servedStops,stationQueueHeadline,stationLive,
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
         map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},

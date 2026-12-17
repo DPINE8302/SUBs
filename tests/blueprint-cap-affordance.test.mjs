@@ -12,6 +12,7 @@ import {createWaterSurvey} from '../water-survey.ts';
 import {QUOTE_FORMATTER,surveyCaption} from '../construction-quote.ts';
 import {trackGuidance} from '../track-guidance.ts';
 import {trackSpeedColor,formatDraftSpeed} from '../track-speed-style.ts';
+import {normalizeLayout} from '../scenario-storage.ts';
 
 const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const app=read('index.tsx');
@@ -36,10 +37,10 @@ function fixture(city,layout){
     const sources=new Map([['drawing-guide',{data:fc([])}],['stations',{data:fc(layout.stations)}]]);
     const effects=[],paid=[],survey=[],canvas={style:{}},handlePicker=get('[data-draft-handle]');
     const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
-        NYC_MODE:city==='new-york',nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
+        NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
         mode:'draw-track',leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
-        constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),stationsToggle:{checked:true},lines:fc([]),SNAP_THRESHOLD:15,
+        constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),stationsToggle:{checked:true},tracksToggle:{checked:true},lines:fc([]),SNAP_THRESHOLD:15,
         matchMedia:()=>({matches:true}),costDisplay:get('cost'),modeHint:get('inspectorStatus'),mapHint:get('visibleStatus'),
         mapPrice:get('mapPrice'),finishLineBtn:get('finish'),quickFinish:get('quick'),handlePicker,formatCurrency:String,
         document:{querySelector:get,activeElement:null},nextLineId:1,ROUTE_COLORS:['#11666a'],
@@ -95,3 +96,67 @@ for(const [city,layout,expected] of [['bangkok',blueCorridorLayout(),52942177],[
         assert.equal(ctx.mode,'none');assert.deepEqual(f.effects.filter(x=>x[0]==='network'),[['network',true,true]]);
     });
 }
+
+
+const plain=x=>JSON.parse(JSON.stringify(x));
+const layoutCapHint='Layout limit reached. Remove a station or track before building.';
+function atSavedCap(layout,number){
+    const [lng,lat]=layout.stations[0].geometry.coordinates;
+    for(let i=layout.stations.length;i<number;i++){
+        const id=i+1,coordinates=[lng+.16+(i%40)*.001,lat+.16+Math.floor(i/40)*.001];
+        layout.stations.push({type:'Feature',id,geometry:{type:'Point',coordinates},properties:{id,name:'Fixture station '+id,cost:25_000_000}});
+    }
+    assert.equal(normalizeLayout({lines:[],stations:layout.stations}).stations.length,number);
+    return layout;
+}
+for(const [city,make] of [['bangkok',blueCorridorLayout],['new-york',nycCorridorLayout]])test(city+' Track Finish explains the saved layout cap without losing the quote or draft',()=>{
+    const length=1000,f=fixture(city,atSavedCap(make(),length)),control=fixture(city,atSavedCap(make(),length-1));
+    const prepare=f=>{
+        f.ctx.drawingLinePoints=[f.ctx.stations.features[0].geometry.coordinates];
+        f.fx.onMapClick(f.e(f.b));assert.equal(f.points(),2);
+    };
+    prepare(f);prepare(control);
+    const draft=f.ctx.drawingLinePoints,unchangedGeometry=plain(draft),owed=Number(f.price());
+    assert.ok(owed>0);assert.equal(owed,Number(control.price()));assert.deepEqual(plain(control.ctx.drawingLinePoints),unchangedGeometry);
+    assert.equal(f.ready(),false);assert.equal(f.ctx.finishLineBtn.disabled,true);
+    assert.equal(f.status(),layoutCapHint);assert.equal(f.ctx.modeHint.textContent,layoutCapHint);
+    assert.doesNotMatch(f.status(),/Finish to build|500-point/);
+    const effects=f.effects.slice(),surveys=f.survey.length;
+    f.fx.handleFinishLineClick();assert.deepEqual(f.paid,[]);assert.deepEqual(f.effects,effects);
+    assert.equal(f.survey.length,surveys);assert.strictEqual(f.ctx.drawingLinePoints,draft);
+    assert.equal(f.status(),layoutCapHint);assert.equal(f.price(),String(owed));
+    f.ctx.simulationProgress.budget=0;f.fx.updateCostDisplay();
+    assert.ok(f.status().startsWith(layoutCapHint));assert.match(f.status(),/quote exceeds your balance/);
+    f.fx.handleFinishLineClick();assert.match(f.status(),/quote exceeds your balance/);assert.deepEqual(f.paid,[]);
+    f.ctx.simulationProgress.budget=5e9;
+    f.fx.handleUndoPointClick();assert.ok(f.status().startsWith(layoutCapHint));assert.match(f.status(),/Tap two or more/);
+    f.fx.handleRedoPointClick();assert.strictEqual(f.ctx.drawingLinePoints,draft);assert.equal(f.price(),String(owed));
+    // A real existing Remove action frees one legitimate layout record. A resumed render
+    // of the same raw draft should be eligible without requiring a fresh drawing.
+    const extra=f.ctx.stations.features.at(-1),layers=f.ctx.map.getLayer;
+    f.ctx.mode='delete';
+    f.ctx.map.getLayer=id=>id==='stations-points'?{}:layers(id);
+    f.ctx.map.queryRenderedFeatures=()=>[{source:'stations',properties:{id:extra.id}}];
+    f.fx.onMapClick(f.e(extra.geometry.coordinates));
+    assert.equal(f.ctx.stations.features.length,length-1);assert.deepEqual(f.paid,[]);
+    f.ctx.mode='draw-track';f.fx.updateCostDisplay();
+    assert.equal(f.ready(),true);assert.equal(f.ctx.finishLineBtn.disabled,false);
+    assert.match(f.status(),/Finish to build/);assert.doesNotMatch(f.status(),/Layout limit/);
+    assert.strictEqual(f.ctx.drawingLinePoints,draft);assert.equal(f.price(),String(owed));
+    assert.equal(control.ready(),true);
+    f.fx.handleFinishLineClick();control.fx.handleFinishLineClick();
+    assert.deepEqual(f.paid,[owed]);assert.deepEqual(control.paid,[owed]);
+    assert.equal(f.ctx.lines.features.length,1);assert.equal(control.ctx.lines.features.length,1);
+    assert.deepEqual(plain(f.ctx.lines.features),plain(control.ctx.lines.features));
+});
+test('protected modes retain their existing hard layout guard and do not adopt ordinary Track availability',()=>{
+    for(const mode of ['RUSH_MODE','ARL_MODE']){
+        const f=fixture('bangkok',atSavedCap(blueCorridorLayout(),1000));f.ctx[mode]=true;
+        f.ctx.drawingLinePoints=[f.ctx.stations.features[0].geometry.coordinates];
+        f.fx.onMapClick(f.e(f.b));assert.equal(f.points(),2);
+        assert.equal(f.ready(),true);assert.match(f.status(),/Finish to build/);
+        f.fx.handleFinishLineClick();assert.deepEqual(f.paid,[]);
+        assert.equal(f.ctx.modeHint.textContent,'Layout limit reached. Remove something before building.');
+        assert.match(f.status(),/Finish to build/);
+    }
+});
