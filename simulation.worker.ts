@@ -1493,9 +1493,10 @@ function scheduledProfileJourney(a:number|string,b:number|string,ready:number,la
     const score=(r:Itinerary)=>r.rideTime+1.37*r.waitTime+1.39*r.transferTime+.4*(r.homeWait??0);
     return score(timed)<=score(fallback)?timed:fallback;
 }
-function accessibleRail(from:number[],to:number[],lastTick=simTime,access?:AccessStop[],egress?:AccessStop[]){
+function accessibleRail(from:number[],to:number[],lastTick=simTime,access?:AccessStop[],egress?:AccessStop[],
+    search=findAccessibleJourney){
     const withClock=!rushEnabled&&Object.values(simLines).some(line=>line.interval>0);
-    return findAccessibleJourney(access??nearbyServedStops(from),egress??nearbyServedStops(to),(a,b,walkIn)=>{
+    return search(access??nearbyServedStops(from),egress??nearbyServedStops(to),(a,b,walkIn)=>{
         if(!withClock)return findRoute(a,b);
         const ready=lastTick+Math.max(1,Math.ceil((simTime+walkIn-lastTick)/TICK_SECONDS))*TICK_SECONDS;
         const route=scheduledProfileJourney(a,b,ready,lastTick);
@@ -1618,6 +1619,28 @@ function generateIncident() {
 
 // --- JOURNEY PLANNER & ANALYTICS ---
 
+const EXTRA_MANUAL_RAIL_PAIRS=2;
+function extraManualRailPairs(from:readonly AccessStop[],to:readonly AccessStop[],
+    originalFrom:ReadonlySet<AccessStop['id']>,originalTo:ReadonlySet<AccessStop['id']>,possible:typeof withinTransferBudget){
+    const pairs:[AccessStop,AccessStop][]=[];
+    for(const a of from)for(const b of to){
+        if(a.id!==b.id&&!(originalFrom.has(a.id)&&originalTo.has(b.id)))pairs.push([a,b]);
+    }
+    // Time is proportional to mapped access/egress meters. Stable sorting
+    // keeps original station rank (origin, then destination) for exact ties.
+    pairs.sort(([a,b],[c,d])=>(a.meters+b.meters)-(c.meters+d.meters));
+    const selected=new Map<AccessStop['id'],Set<AccessStop['id']>>();
+    let count=0,limited=false;
+    for(const [a,b] of pairs){
+        if(!possible(a.id,b.id))continue;
+        // One pair can run both the timetable and the nominal scheduler.
+        if(count===EXTRA_MANUAL_RAIL_PAIRS){limited=true;break;}
+        const destinations=selected.get(a.id)??new Set<AccessStop['id']>();
+        destinations.add(b.id);selected.set(a.id,destinations);count++;
+    }
+    return {selected,limited};
+}
+
 function handlePlanJourney(originCoords:number[],destCoords:number[],request:number,graph:WalkGraph|null,stamp:{dispatchRevision?:number}) {
     const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...stamp,plannedAt:simTime,...result}});
     const gather=(point:number[],reverse:boolean)=>{
@@ -1626,10 +1649,15 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
         // Generated riders still use the standard four-candidate lookup.
         const candidates=nearbyServedStops(point,graph?MAX_MAPPED_STATION_CHECKS+1:ACCESS_STOPS_PER_PIN);
         const routes=new Map<string|number,WalkJourney>(),stops:AccessStop[]=[];
-        const accept=(batch:AccessStop[])=>{
+        const limit=Math.min(candidates.length,graph?MAX_MAPPED_STATION_CHECKS:ACCESS_STOPS_PER_PIN);
+        let checked=0;
+        const accept=(through:number)=>{
+            const end=Math.min(through,limit);
+            if(end<=checked)return;
+            const batch=candidates.slice(checked,end);
+            checked=end;
             const walks=graph?.plan(point,batch.map(stop=>simStations[stop.id].coords),reverse,MAX_ACCESS_METERS);
             for(const [i,stop] of batch.entries()){
-                if(stops.length>=ACCESS_STOPS_PER_PIN)break;
                 const walk:WalkJourney=stop.meters<1?{state:'routed',meters:0,coords:[]}
                     :walks?.[i]??{state:'uncovered',meters:stop.meters,coords:[]};
                 if(walk.state==='disconnected'||(walk.state==='routed'&&walk.meters>MAX_ACCESS_METERS))continue;
@@ -1637,18 +1665,40 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
                 stops.push({...stop,meters:walk.state==='routed'?walk.meters:stop.meters});
             }
         };
-        accept(candidates.slice(0,ACCESS_STOPS_PER_PIN));
-        if(graph&&stops.length<ACCESS_STOPS_PER_PIN&&candidates.length>ACCESS_STOPS_PER_PIN){
-            accept(candidates.slice(ACCESS_STOPS_PER_PIN,MAX_MAPPED_STATION_CHECKS));
-        }
-        return {stops,routes,limited:stops.length<ACCESS_STOPS_PER_PIN&&candidates.length>MAX_MAPPED_STATION_CHECKS};
+        accept(ACCESS_STOPS_PER_PIN);
+        if(graph&&stops.length<ACCESS_STOPS_PER_PIN)accept(limit);
+        const mapped=(stop:AccessStop)=>routes.get(stop.id)?.state==='routed';
+        return {
+            stops:stops.slice(0,ACCESS_STOPS_PER_PIN),routes,
+            hasExtra:checked<limit||stops.length>ACCESS_STOPS_PER_PIN,
+            canUseMapped:checked<limit||stops.some(mapped),
+            limited:stops.length<ACCESS_STOPS_PER_PIN&&candidates.length>limit,
+            hasUncheckedTail:candidates.length>limit,
+            wider(){accept(limit);return stops.filter(mapped);},
+        };
     };
     const access=gather(originCoords,false),egress=gather(destCoords,true);
-    const trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops);
+    let trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops);
+    // A closer station with a valid walk can still serve an isolated line.
+    // Widen only a failed ordinary manual Journey (cohort requests are negative),
+    // reusing the same walk budget and never inferring new access off the graph.
+    const widened=!trip&&graph&&Number.isSafeInteger(request)&&request>0&&stamp.dispatchRevision!==undefined&&
+        !careerClock&&!rushEnabled&&!arlEnabled&&(access.hasExtra||egress.hasExtra)&&access.canUseMapped&&egress.canUseMapped;
+    let pairLimited=false;
+    if(widened){
+        const fromSeen=new Set(access.stops.map(stop=>stop.id)),toSeen=new Set(egress.stops.map(stop=>stop.id));
+        const from=access.wider(),to=egress.wider();
+        const {selected,limited}=extraManualRailPairs(from,to,fromSeen,toSeen,withinTransferBudget);
+        pairLimited=limited;
+        if(selected.size)trip=accessibleRail(originCoords,destCoords,simTime,from,to,(from,to,routeFor)=>
+            findAccessibleJourney(from,to,(a,b,walkIn)=>selected.get(a)?.has(b)?routeFor(a,b,walkIn):null));
+    }
     if(!trip){
-        const reason=access.limited||egress.limited?
-            `No rail trip found among the closest ${MAX_MAPPED_STATION_CHECKS} stations checked per pin. Other nearby stations were not checked. Try moving a pin closer to one of them.`:
-            'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.';
+        const reason=pairLimited?
+            'No rail trip found in the limited station search. Try moving a pin closer to a served station.':
+            access.limited||egress.limited||widened&&(access.hasUncheckedTail||egress.hasUncheckedTail)?
+                `No rail trip found among the closest ${MAX_MAPPED_STATION_CHECKS} stations checked per pin. Other nearby stations were not checked. Try moving a pin closer to one of them.`:
+                'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.';
         reply({reason});
         return;
     }
