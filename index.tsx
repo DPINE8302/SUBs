@@ -1534,7 +1534,9 @@ function setPlayingFromHud(play:boolean,event:MouseEvent){
     // Keep owned keyboard focus on the visible playback control in compact historical replay.
     const compactReplay=ARL_MODE&&!arlState.done&&event.isTrusted&&event.detail===0&&
         matchMedia('(max-width:700px)').matches;
-    const handoff=!RUSH_MODE&&(!ARL_MODE||compactReplay)&&event.currentTarget===from&&document.activeElement===from;
+    const rushKeyboard=RUSH_MODE&&!rushState.done&&event.isTrusted&&event.detail===0;
+    const handoff=event.currentTarget===from&&document.activeElement===from&&
+        (RUSH_MODE?rushKeyboard&&visibleLayerControl(from)&&getComputedStyle(from).visibility==='visible':!ARL_MODE||compactReplay);
     const wasPlaying=isPlaying;
     setPlaying(play);
     if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
@@ -2684,9 +2686,16 @@ function renderRushEntry(){
         const line=rushChallengeLine(lines.features);
         if(line)changeInterval(line,Number((e.target as HTMLSelectElement).value));
     };
-    rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
+    const rushRunButton=rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!;
+    rushRunButton.onclick=event=>{
         if(rushState.done){prepareRush(true);rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();return;}
+        const handoff=event?.isTrusted&&event.detail===0&&event.currentTarget===rushRunButton&&document.activeElement===rushRunButton&&
+            panelOpen&&leftPanelMode==='construction'&&!isPlaying&&visibleLayerControl(rushRunButton)&&getComputedStyle(rushRunButton).visibility==='visible';
         setPlaying(!isPlaying);
+        if(!handoff||!isPlaying||panelOpen||!leftPanelContainer.hidden||!leftPanelContainer.inert)return;
+        const active=document.activeElement;
+        if((active===rushRunButton||active===document.body||active===null)&&visibleLayerControl(pauseBtn)&&getComputedStyle(pauseBtn).visibility==='visible')
+            pauseBtn.focus({preventScroll:true});
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-try]')!.onclick=()=>{
         const coach=adviseRush(rushState,rushPlan,rushOperations);
@@ -2969,7 +2978,18 @@ function renderRouteDetailsPanel() {
         }
     }
     const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');
-    if(fit)fit.onclick=()=>requestAnimationFrame(fitServiceOnMap);
+    if(fit)fit.onclick=()=>{
+        if(!panelOpen||leftPanelMode!=='route-details'||!fit.isConnected)return;
+        const route=selectedLineId,revision=simulationRevision,context=stationService;
+        requestAnimationFrame(()=>{
+            // A queued click owns this visible Service control, not whatever
+            // route or workspace replaced it by the time layout is ready.
+            if(!panelOpen||leftPanelMode!=='route-details'||route!==selectedLineId||
+                revision!==simulationRevision||context!==stationService||!fit.isConnected||
+                container.querySelector('[data-fit-city]')!==fit)return;
+            fitServiceOnMap();
+        });
+    };
     updateFundingDisplay();
     if (!line) {restoreServiceFocus();return;}
     const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
@@ -3370,13 +3390,28 @@ function renderUI() {
                 setLeftPanelMode('station-details');renderStationDetails();
                 stationDetailsPanel.scrollTop=0;
                 stationDetailsPanel.querySelector<HTMLElement>('[data-station-heading]')?.focus({preventScroll:true});
-                const [lng,lat]=stop.geometry.coordinates;
+                const [lng,lat]=stop.geometry.coordinates,inspectMap=map;
                 requestAnimationFrame(()=>{
-                    if(selectedStationId!==id||!panelOpen||leftPanelMode!=='station-details'||!stations.features.includes(stop))return;
+                    if(map!==inspectMap||!map?.getSource('stations')||mode!=='none'||!stationsToggle.checked||
+                        selectedStationId!==id||!panelOpen||leftPanelMode!=='station-details'||!stations.features.includes(stop)||
+                        stop.geometry.coordinates[0]!==lng||stop.geometry.coordinates[1]!==lat)return;
                     map.resize?.();
+                    if(alreadySelected){
+                        // Search can recover a selected station that the player has panned away from.
+                        try{
+                            const frame=map.getCanvas?.()?.getBoundingClientRect?.(),p=map.project?.([lng,lat]);
+                            if(!(frame?.width>0&&frame?.height>0)||
+                                ![frame.left,frame.top,frame.right,frame.bottom,p?.x,p?.y,innerWidth,innerHeight].every(Number.isFinite))return;
+                            const left=Math.max(0,frame.left),top=Math.max(0,frame.top);
+                            const right=Math.min(innerWidth,frame.right),bottom=Math.min(innerHeight,frame.bottom);
+                            if(right<=left||bottom<=top)return;
+                            const x=frame.left+p.x,y=frame.top+p.y;
+                            if(x>=left&&x<right&&y>=top&&y<bottom)return;
+                        }catch{return;}
+                    }
                     const compact=matchMedia('(max-width:1099px)').matches;
                     const padding=compact?{top:62,bottom:Math.min(230,Math.round(innerHeight*.31)),left:24,right:54}:{top:90,bottom:95,left:345,right:45};
-                    if(!alreadySelected)map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
+                    map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
                         padding,duration:0,retainPadding:false,maxZoom:15});
                 });
             }else{
