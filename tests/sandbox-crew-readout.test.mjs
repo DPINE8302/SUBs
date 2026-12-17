@@ -12,6 +12,7 @@ import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {CAREER_RULES} from '../career-finance.ts';
 import {ARL_START} from '../arl-cohort.ts';
 import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
+import {serviceLive,stationLive,stationQueueHeadline} from '../atlas-inspector-views.ts';
 import {departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
 import {departureTiming,terminalSummary} from '../dispatch-summary.ts';
 import {emptyLineAccount,SANDBOX_SERVICE_PAYMENT} from '../line-accounts.ts';
@@ -26,7 +27,7 @@ const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worke
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
 });
 
-function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,localOnly=false}={}){
+function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,localOnly=false,arlFleet=6,arlInterval=300}={}){
     let seed=627,timer,last,service,inspector,confirmPack;
     const loaded=packaged?new Promise(resolve=>confirmPack=resolve):null;
     const math=Object.create(Math);
@@ -43,7 +44,7 @@ function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,lo
     };
     vm.runInNewContext(code,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
-    const board=arl?arlCorridorLayout(6,300):rushStarterLayout(),base=board.lines[0];
+    const board=arl?arlCorridorLayout(arlFleet,arlInterval):rushStarterLayout(),base=board.lines[0];
     if(packaged){
         const mappedCorridor=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
         board.stations.forEach((s,i)=>s.geometry.coordinates=mappedCorridor[i]);
@@ -199,6 +200,53 @@ test('Historical Service labels assigned crew separately from actual billing unt
     assert.ok(Math.abs((next.lineAccounts[1].crew-settled.lineAccounts[1].crew)*300-625)<1e-8);
     assert.equal(cash.rate,'$625','the displayed plan does not change as actual billing catches up');
     assert.equal(cash.live,'5 trains present');
+});
+const inspectorCode=ts.transpile(ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='renderLiveInspector').getText(),
+    {target:ts.ScriptTarget.ES2022});
+function inspectorMarkup(board,packet,{ARL_MODE=true,revision=1,selected=1,station=null}={}){
+    const body={dataset:{},innerHTML:'',querySelector:()=>null,ownerDocument:{activeElement:null}};
+    const byId=new Map(board.stations.map(s=>[String(s.id),s.properties.name]));
+    const context={ARL_MODE,simulationRevision:revision,inspectorTelemetry:packet,simulationProgress:{simTime:ARL_START},selectedLineId:selected,selectedStationId:station,
+        leftPanelMode:station===null?'route-details':'station-details',routeDetailsPanel:{querySelector:()=>body},
+        stationDetailsPanel:{querySelector:key=>key==='[data-observed-station]'?body:null},serviceLive,stationLive,stationQueueHeadline,
+        atlasLabels:{station:id=>byId.get(String(id))??String(id),route:()=>({name:'Airport Rail Link',badge:'ARL',color:'#994441'})}};
+    vm.runInNewContext(inspectorCode+'\nrenderLiveInspector();',context);
+    return body.innerHTML;
+}
+test('Historical Service identifies the worst station for capacity blocks from the current worker watch',()=>{
+    for(const [interval,station,byEnd,byLine,arrivals] of [[600,5,1122,2883,3025],[120,7,1091,3335,3825]]){
+        const replay=serviceFixture({arl:true,arlFleet:2,arlInterval:interval});
+        replay.send('WATCH_INSPECTOR',{lineId:1});
+        const empty=replay.latestInspector();
+        assert.doesNotMatch(inspectorMarkup(replay.board,empty),/data-arl-capacity-bottleneck/);
+        const last=advance(replay,525),live=replay.latestInspector();
+        assert.equal(last.simTime,31500);
+        assert.equal(last.arl.arrived,arrivals);
+        assert.equal(live.line.byStation[station].denied,byEnd);
+        assert.equal(Object.values(live.line.byStation).reduce((sum,t)=>sum+t.denied,0),byLine);
+        const row=inspectorMarkup(replay.board,live);
+        assert.match(row,/Most boarding attempts blocked by full trains/);
+        assert.ok(row.includes(replay.board.stations[station-1].properties.name+' · '+byEnd.toLocaleString('en-US')));
+        assert.match(row,/A rider can count more than once/);
+        assert.equal((row.match(/data-arl-capacity-bottleneck/g)??[]).length,1);
+        for(const [packet,opts] of [[live,{ARL_MODE:false}],[live,{selected:99}],[live,{revision:2}],[null,{}]]){
+            assert.doesNotMatch(inspectorMarkup(replay.board,packet,opts),/data-arl-capacity-bottleneck/);
+        }
+        replay.send('WATCH_INSPECTOR',{stationId:station});
+        const detail=replay.latestInspector();
+        assert.equal(detail.station.byLine[1].denied,byEnd);
+        assert.match(inspectorMarkup(replay.board,detail,{station}),/Left-behind boarding attempts/);
+        assert.doesNotMatch(inspectorMarkup(replay.board,detail,{station}),/data-arl-capacity-bottleneck/);
+    }
+});
+test('equal ARL capacity counts choose the same station regardless of watch order and escape its name',()=>{
+    const board=arlCorridorLayout(2,120),counts={boarded:4,alighted:1,denied:12,transfersBoarded:0,transferWaitSeconds:0};
+    for(const entries of [[['Z',counts],['A <East>',counts]],[['A <East>',counts],['Z',counts]]]){
+        const packet={revision:1,at:25320,line:{id:1,byStation:Object.fromEntries(entries),trains:[]}};
+        const row=inspectorMarkup(board,packet);
+        assert.match(row,/A &lt;East&gt; · 12/);
+        assert.doesNotMatch(row,/Z · 12|A <East>/);
+    }
 });
 async function readyCareer(){
     const op=serviceFixture({career:true,packaged:true});

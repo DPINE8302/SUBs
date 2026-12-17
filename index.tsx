@@ -116,6 +116,7 @@ let leftPanelMode: LeftPanelMode = 'construction';
 let nextLineId = 1;
 let nextStationId = 1;
 let isPlaying = false;
+let arlHudPauseHandoff=false;
 
 // Construction State
 let trackCount: TrackCount = 'single';
@@ -973,7 +974,8 @@ function renderLiveInspector(){
         if(target)stationLive(target,current,at,atlasLabels);
     }else if(leftPanelMode==='route-details'){
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
-        if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels);
+        if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels,
+            ARL_MODE&&inspectorTelemetry?.revision===simulationRevision);
     }
 }
 function draftOptionsOpen(){
@@ -1453,6 +1455,7 @@ function setPlaying(play: boolean) {
         rushPlan=line?.id!==undefined?{lineId:line.id,fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
         if(rushPlan&&!rushBaseline)rushFirstStudy=previewRushSetup(rushPlan);
     }
+    if(ARL_MODE&&play)arlHudPauseHandoff=false;
     isPlaying = play;
     const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
     if(play&&!keepReplayOpen&&!(panelOpen&&leftPanelMode==='route-details'&&!RUSH_MODE&&matchMedia('(min-width:1100px)').matches))showPanel(false);
@@ -1482,8 +1485,10 @@ function setPlayingFromHud(play:boolean,event:MouseEvent){
     if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
     const active=document.activeElement;
     // The browser may already have blurred the hidden button; respect any other focus.
-    if((active===from||active===document.body||active===null)&&visibleLayerControl(to)&&getComputedStyle(to).visibility==='visible')
+    if((active===from||active===document.body||active===null)&&visibleLayerControl(to)&&getComputedStyle(to).visibility==='visible'){
         to.focus({preventScroll:true});
+        if(compactReplay&&!play)arlHudPauseHandoff=document.activeElement===to;
+    }
 }
 
 // --- ANALYTICS & JOURNEY PLANNER ---
@@ -1775,7 +1780,7 @@ function onMapMouseMove(e: any) {
         canvas.style.cursor = 'crosshair';
     }
 
-    if (drawingLinePoints.length > 0) {
+    if (drawingLinePoints.length > 0 && moveDraftHandle < 0) {
         const currentPoints = [drawingLinePoints.at(-1),snappedPoint];
         updateDataSource('drawing-guide', {
             type: 'Feature',
@@ -3404,7 +3409,12 @@ function renderUI() {
     const handleControls=document.createElement('div');handleControls.className='ai-blueprint-edit';
     handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button>';
     const handlePicker=handleControls.querySelector<HTMLSelectElement>('select')!;
-    handlePicker.onchange=()=>{moveDraftHandle=Number(handlePicker.value);updateCostDisplay();};
+    handlePicker.onchange=()=>{
+        moveDraftHandle=Number(handlePicker.value);
+        // The last-point guide previews appending, not relocating an existing point.
+        if(moveDraftHandle>=0)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+        updateCostDisplay();
+    };
     handleControls.querySelector<HTMLButtonElement>('button')!.onclick=handleRedoPointClick;
     constructionOptions.append(handleControls);
 
@@ -3695,6 +3705,7 @@ function renderUI() {
     playBtn.title = 'Run the simulation (R)';
     pauseBtn.title = 'Pause the simulation (R)';
     playBtn.onclick = event => setPlayingFromHud(true,event);
+    playBtn.onblur = () => {arlHudPauseHandoff=false;};
     pauseBtn.onclick = event => setPlayingFromHud(false,event);
     addPlaybackControls(hud);
 
@@ -4258,13 +4269,19 @@ function initSimulationWorker() {
             updateProgressDisplay();
             updateJourneyAge();
             if(ARL_MODE&&payload.arl){
+                const compactFinish=payload.arl.done&&matchMedia('(max-width:700px)').matches;
+                // The worker can finish before a player's last Pause reaches the UI.
+                const latePause=compactFinish&&!arlState.done&&!isPlaying&&arlHudPauseHandoff&&document.activeElement===playBtn;
+                const handoff=compactFinish&&(latePause||isPlaying&&document.activeElement===pauseBtn);
+                const from=latePause?playBtn:pauseBtn;
                 arlState=payload.arl;renderArl();
-                if(arlState.done&&isPlaying){
-                    const handoff=matchMedia('(max-width:700px)').matches&&document.activeElement===pauseBtn;
-                    setPlaying(false);setLeftPanelMode('construction');
-                    if(handoff&&pauseBtn.style.display==='none'){
+                if(arlState.done)arlHudPauseHandoff=false;
+                if(arlState.done&&(isPlaying||latePause)){
+                    if(isPlaying)setPlaying(false);
+                    setLeftPanelMode('construction');
+                    if(handoff&&(latePause?playBtn.disabled:pauseBtn.style.display==='none')){
                         const active=document.activeElement,replay=arlCard?.querySelector<HTMLButtonElement>('[data-arl-run]');
-                        if(replay&&(active===pauseBtn||active===document.body||active===null)&&
+                        if(replay&&(active===from||active===document.body||active===null)&&
                             visibleLayerControl(replay)&&getComputedStyle(replay).visibility==='visible')replay.focus({preventScroll:true});
                     }
                 }
