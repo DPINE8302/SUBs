@@ -18,11 +18,14 @@ for(const {fileName} of ts.preProcessFile(source).importedFiles){
 const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worker.href)),{
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS
 });
-export function workerFixture({captureChoices=false}={}){
-    let tick,last,doneTick,choices=[],trip=null;
+export function workerFixture({captureChoices=false,captureAccounting=false}={}){
+    let tick,last,doneTick,choices=[],trip=null,tickets=[],timeline=[];
     // Rush Hour must not depend on ambient stochastic demand or incidents.
     const math=Object.create(Math);math.random=()=>{throw Error('Unexpected random draw in Rush Hour');};
-    const self={postMessage(m){if(m.type==='TICK')last=m.payload;},
+    const self={postMessage(m){if(m.type==='TICK'){
+        last=m.payload;
+        if(captureAccounting)timeline.push({at:last.simTime,...last.rush});
+    }},
         setInterval(f){tick=f;return 1;},clearInterval(){doneTick=true;}};
     const rushSpec=Object.keys(deps).find(name=>name==='./rush-hour'||name==='./rush-hour.ts');
     const rush=rushSpec?deps[rushSpec]:null;
@@ -38,15 +41,24 @@ export function workerFixture({captureChoices=false}={}){
             const mode=rush.chooseMode(distance,access,route,salt);
             assert.equal(trip?.salt,salt);
             choices.push({...trip,mode,access,rideTime:route?.rideTime??null,waitTime:route?.waitTime??null,
-                railPath:route?.legs.map(l=>[l.fromStationId,l.toStationId])??[]});
+                railPath:route?.legs.map(l=>[l.fromStationId,l.toStationId])??[],
+                ...(captureAccounting?{railLines:route?.legs.map(l=>l.lineId)??[]}:{})});
             trip=null;
             return mode;
         }
     }:null;
-    vm.runInNewContext(code,{URL,Math:math,self,TextDecoder,exports:{},require:n=>n===rushSpec&&observed?observed:deps[n]});
+    // Observe the fare boundary without changing the original allocations.
+    const ledgerSpec=Object.keys(deps).find(name=>name==='./line-accounts'||name==='./line-accounts.ts');
+    const ledger=ledgerSpec?deps[ledgerSpec]:null;
+    assert.ok(!captureAccounting||ledger,'Expected real ticket shares so the audit can observe every charge');
+    const audited=captureAccounting?{...ledger,ticketShares(fare,legs){
+        tickets.push({fare,legs:structuredClone(legs)});
+        return ledger.ticketShares(fare,legs);
+    }}:null;
+    vm.runInNewContext(code,{URL,Math:math,self,TextDecoder,exports:{},require:n=>n===rushSpec&&observed?observed:n===ledgerSpec&&audited?audited:deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     return (fleet,interval,opening,pauseAt=0,layout=rushStarterLayout(),extra={})=>{
-        doneTick=false;choices=[];trip=null;
+        doneTick=false;choices=[];trip=null;tickets=[];timeline=[];
         const {lines,stations}=structuredClone(layout);
         lines[0].properties.fleet=fleet;
         lines[0].properties.interval=interval;
@@ -69,6 +81,6 @@ export function workerFixture({captureChoices=false}={}){
         assert.ok(saved);
         return {score,budget:last.budget,saved,review:rushReport(score,last.budget),
             operations:rushObservedOperations(interval,last.services[lines[0].id]?.missed,last.fareReceipts,last.operatingSpend),
-            ...(captureChoices?{choices}:{})};
+            ...(captureChoices?{choices}:{}),...(captureAccounting?{accounting:{tickets,timeline,final:structuredClone(last)}}:{})};
     };
 }

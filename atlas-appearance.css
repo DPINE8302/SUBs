@@ -941,3 +941,15 @@ html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel [d
   inset:56px 11px 9px;gap:4px;
  }
 }
+
+/* A short portrait service sheet can rise into the vertical camera stack.
+   Keep every 44px camera and Close target instead of shrinking or hiding it. */
+@media (max-width:539px) and (min-height:501px) and (max-height:590px){
+ html.atlas-console #ui-container[data-panel="open"][data-inspector="route-details"] .ai-camera{
+  grid-template-columns:repeat(2,44px);row-gap:2px;
+  top:calc(max(7px,env(safe-area-inset-top)) + 45px);
+ }
+ html.atlas-console #ui-container[data-panel="open"][data-inspector="route-details"] .ai-map-banner{
+  right:103px;max-width:calc(100% - 111px);
+ }
+}
