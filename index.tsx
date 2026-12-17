@@ -2725,7 +2725,7 @@ function renderRouteDetailsPanel() {
                 ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
                 </select></label>
                 <dl class="fleet-metrics"><div><dt>Target headway</dt><dd data-headway></dd></div>
-                <div><dt${CAREER_MODE?' title="Based on assigned trains only. Track and station upkeep are separate. Withdrawing trains still incur costs until they leave service."':''}>${CAREER_MODE?'Planned train cost / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
+                <div><dt${CAREER_MODE?' title="Based on assigned trains only. Track and station upkeep are separate. Withdrawing trains still incur costs until they leave service."':''}>${CAREER_MODE?'Planned train cost / hr':ARL_MODE?'Planned crew / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
                 <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
                 <div><dt>Avg. platform wait</dt><dd data-platform-wait></dd></div></dl>
                 <p class="mode-hint schedule-summary" data-slot-summary></p>
@@ -4416,6 +4416,7 @@ function addProgressReset(){
 async function main() {
     renderUI();
     initSimulationWorker();
+    let emptyNycOpening:string|undefined;
     try {
         const candidateGuard=createDraftWriteGuard(localStorage);
         const draft=candidateGuard.load();
@@ -4427,6 +4428,8 @@ async function main() {
             updateProgressDisplay();
             simulationWorker.postMessage({ type: 'RESTORE_PROGRESS', payload: simulationProgress });
             loadScenario(draft.layout, true);
+        }else if(NYC_MODE&&!RUSH_MODE&&!ARL_MODE){
+            emptyNycOpening=JSON.stringify(normalizeProgress(simulationProgress));
         }
         // Only the layout actually adopted by the UI becomes writable.
         draftWriteGuard=candidateGuard;
@@ -4446,6 +4449,9 @@ async function main() {
     else {if(!CAREER_MODE&&!NYC_MODE)offerEditionMigration();else if(CAREER_MODE){updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
     if(NYC_MODE&&CAREER_MODE&&!lines.features.length)setLeftPanelMode('construction');
     window.addEventListener('pagehide', () => {
+        // The NYC opening clock alone is not work. Do not reserve a blank slot for a tab that never played or saved.
+        if(emptyNycOpening!==undefined&&lastSavedTimestamp===0&&lastProgressSave===0&&simulationRevision===0&&
+            !lines.features.length&&!stations.features.length&&JSON.stringify(normalizeProgress(simulationProgress))===emptyNycOpening)return;
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });
     // An explicit Simple link chooses the starting renderer, not later Settings or Layers actions.

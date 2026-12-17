@@ -160,6 +160,46 @@ test('Historical Service describes its fixed route instead of offering express',
     assert.equal(editable.expressHidden,false);
     assert.equal(editable.expressDisabled,false);
 });
+test('Historical Service labels assigned crew separately from actual billing until a train withdraws',()=>{
+    const replay=serviceFixture({arl:true}),before=advance(replay,150);
+    const settings={arl:true,career:false};
+    assert.equal(before.simTime,27000);
+    assert.equal(before.arl.arrived,566);
+    const start=renderCosts(replay.board,before,1,settings);
+    assert.equal(start.rate,'$750');
+    assert.equal(start.crew,'$375.00');
+
+    // The real app updates the assignment immediately, then sends this worker command.
+    replay.board.lines[0].properties.fleet=5;
+    replay.send('SET_FLEET',{id:1,count:5});
+    const pending=replay.latestService();
+    const live=renderCosts(replay.board,before,1,{...settings,services:pending});
+    assert.equal(live.label,'Planned crew / hr');
+    assert.equal(live.rate,'$625');
+    assert.equal(live.live,'6 trains present · 1 withdrawing');
+    assert.equal(live.crew,'$375.00');
+
+    const mid=replay.step();
+    assert.equal(mid.simTime,27012);
+    assert.equal(mid.services[1].retiring,1);
+    assert.equal(cents(mid.lineAccounts[1].crew-before.lineAccounts[1].crew),250,'all six still bill $750/hr');
+    const running=renderCosts(replay.board,mid,1,settings);
+    assert.equal(running.label,live.label);
+    assert.equal(running.rate,live.rate);
+    assert.equal(running.crew,'$377.50');
+
+    const lastWithdrawal=advance(replay,60);
+    assert.equal(lastWithdrawal.simTime,27732);
+    assert.equal(lastWithdrawal.services[1].retiring,1);
+    const settled=replay.step();
+    assert.equal(settled.simTime,27744);
+    assert.equal(settled.services[1].active,5);
+    assert.equal(settled.services[1].retiring,0);
+    const next=replay.step(),cash=renderCosts(replay.board,next,1,settings);
+    assert.ok(Math.abs((next.lineAccounts[1].crew-settled.lineAccounts[1].crew)*300-625)<1e-8);
+    assert.equal(cash.rate,'$625','the displayed plan does not change as actual billing catches up');
+    assert.equal(cash.live,'5 trains present');
+});
 async function readyCareer(){
     const op=serviceFixture({career:true,packaged:true});
     assert.equal(await Promise.race([op.loaded,new Promise((_,reject)=>setTimeout(()=>reject(Error('Packaged mapped demand did not load')),10000).unref())]),6177);
@@ -194,9 +234,9 @@ test('Career selected-route price is a fleet plan, not the active withdrawing cr
     assert.equal(sandbox.label,'Crew / hr');
     assert.equal(sandbox.title,undefined);
     assert.equal(sandbox.rate,'$500','Sandbox still uses actual dispatched including withdrawing');
-    for(const flags of [{rush:true},{arl:true}]){
+    for(const [flags,label] of [[{rush:true},'Crew / hr'],[{arl:true},'Planned crew / hr']]){
         const challenge=renderCosts(op.board,quarter,2,{career:false,...flags});
-        assert.equal(challenge.label,'Crew / hr');
+        assert.equal(challenge.label,label);
         assert.equal(challenge.title,undefined);
         assert.equal(challenge.rate,'$375');
     }

@@ -15,6 +15,10 @@ globalThis.location=location;
 globalThis.window={localStorage:store,location,addEventListener:(event,fn)=>{listeners[event]=fn;}};
 const saves=await import('../../scenario-storage.ts');
 const {ACTIVE_CITY}=await import('../../city-profile.ts');
+const {NYC_OPENING_HOUR}=await import('../../nyc-corridor.ts');
+const {CAREER_RULES}=await import('../../career-finance.ts');
+const openingProgress=saves.CAREER_MODE?{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}:
+    ACTIVE_CITY==='new-york'?{...saves.INITIAL_PROGRESS,simTime:NYC_OPENING_HOUR}:{...saves.INITIAL_PROGRESS};
 const {manual,js,helper:helperJs}=spec.ui;
 const helper={exports:{}};
 if(helperJs)vm.runInNewContext(helperJs,helper);
@@ -56,7 +60,7 @@ const vars={
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
     formatCurrency:v=>'$'+v,
     finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
-    draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
+    draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
     maplibregl:{LngLatBounds:class{constructor(){this.points=[];}extend(p){this.points.push(p);}}},
@@ -100,6 +104,8 @@ if(spec.operation==='fit'){
 }else if(spec.operation==='pagehide'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
+    if(spec.exitRevision!==undefined)vars.simulationRevision=spec.exitRevision;
+    if(spec.setBeforeHide){vars.storeLayout();fault=undefined;}
     listeners.pagehide?.();
 }else if(spec.operation==='reset'){
     if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
