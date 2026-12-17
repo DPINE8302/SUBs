@@ -60,9 +60,9 @@ function fixture(city,{startScale=58000,startPitch=41,offCenter=false}={}){
         return map;
     }
     const map=create();map.canvas.focus();
-    const mouse=(type,pixel)=>{
-        const canvas=p.map.canvas,r=canvas.getBoundingClientRect();
-        canvas.events.get(type)({type,pointerId:1,pointerType:'mouse',button:0,clientX:r.left+pixel.x,clientY:r.top+pixel.y});
+    const mouse=(type,pixel,attrs={},owner=p.map)=>{
+        const canvas=owner.canvas,r=canvas.getBoundingClientRect();
+        canvas.events.get(type)({type,pointerId:1,pointerType:'mouse',button:0,clientX:r.left+pixel.x,clientY:r.top+pixel.y,...attrs});
     };
     p.pointer=pixel=>mouse('pointermove',pixel);
     p.click=pixel=>{mouse('pointerdown',pixel);mouse('pointerup',pixel);};
@@ -76,7 +76,7 @@ function fixture(city,{startScale=58000,startPitch=41,offCenter=false}={}){
         return consumed;
     };
     const info=()=>({guide:plain(map.getSource('drawing-guide').data),state:plain(map.getFeatureState(target)),cursor:map.canvas.style.cursor});
-    return {p,map,target,key,wheel,stop,start:station,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
+    return {p,map,target,key,wheel,mouse,stop,start:station,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
 }
 
 for(const city of ['bangkok','new-york'])test(`${city}: keyboard pan cannot leave a stale Construction snap at a stationary pointer`,()=>{
@@ -302,4 +302,65 @@ test('Home leaves a true centered preview, no-op and modified Home, armed Move a
             assert.strictEqual(next.document.activeElement,next.map.canvas);
         }
     }
+});
+
+
+for(const [city,attrs,minMeters] of [
+    ['bangkok',{shiftKey:true},105],['new-york',{button:2},250],
+])test(city+' physical orbit release drops only the genuinely stale Build snap',()=>{
+    const f=fixture(city,{offCenter:true}),{map,p,target}=f;
+    const start=map.project(f.start),end={x:start.x-90,y:start.y-67};
+    map.setFeatureState(target,{selected:true,queueSize:9});p.pointer(start);
+    const prior=f.info(),draft=p.geo(),undo=p.undo(),redo=p.redo();
+    assert.deepEqual(prior.guide.geometry.coordinates,[f.prev,f.start]);
+    f.writes.length=0;
+    f.mouse('pointerdown',start,attrs);f.mouse('pointermove',end,attrs);
+    assert.ok(Math.abs(map.bearing+55.9)<1e-9&&Math.abs(map.pitch-56.41)<1e-9);
+    assert.deepEqual(f.info(),prior,'active orbit is untouched; reconciliation belongs to release');
+    assert.deepEqual(f.writes,[]);
+    const expected=p.nearestBuildStation(end)?.geometry.coordinates??map.unproject(end);
+    assert.ok(p.turfDistance(f.start,expected)>minMeters);
+    f.mouse('pointerup',end,attrs);
+    assert.deepEqual(f.info(),{guide:empty(),state:{selected:true,queueSize:9,hover:false},cursor:'crosshair'});
+    assert.deepEqual(f.writes,[['state',{hover:false}],['guide',empty()]]);
+    assert.strictEqual(p.geo(),draft);assert.strictEqual(p.undo(),undo);assert.strictEqual(p.redo(),redo);
+    assert.equal(f.refreshes.length,0);assert.strictEqual(f.document.activeElement,map.canvas);
+    const view=[map.bearing,map.pitch,map.scale,...map.center];
+    p.click(end);assert.deepEqual(plain(p.geo()),[f.prev,plain(expected)]);
+    assert.deepEqual([map.bearing,map.pitch,map.scale,...map.center],view);
+    assert.equal(f.refreshes.length,1);assert.equal(p.undo().length,1);
+});
+
+test('same-snap and clamped or no-motion physical orbit, ordinary pan and pinch do not clear valid feedback',()=>{
+    for(const action of ['same-snap','right-click','clamped','cancel','lost','pan','pinch']){
+        const f=fixture('bangkok',{startPitch:action==='clamped'?59:41}),{p,map,centerPixel:start}=f;
+        p.pointer(start);const prior=f.info(),orbit=action!=='pan'&&action!=='pinch';
+        const attrs=orbit?{button:2}:{};
+        f.writes.length=0;
+        f.mouse('pointerdown',start,attrs);
+        let end=start;
+        if(action==='pinch')f.mouse('pointerdown',{x:start.x+40,y:start.y},{pointerId:2,pointerType:'touch'});
+        if(action!=='right-click'){
+            const deltas={'same-snap':[4,2],clamped:[0,-27],cancel:[88,49],lost:[88,49],pan:[44,18],pinch:[-15,12]};
+            const d=deltas[action];end={x:start.x+d[0],y:start.y+d[1]};
+            f.mouse('pointermove',end,attrs);
+        }
+        if(action==='pinch')f.mouse('pointerup',{x:start.x+40,y:start.y},{pointerId:2,pointerType:'touch'});
+        f.mouse(action==='cancel'?'pointercancel':action==='lost'?'lostpointercapture':'pointerup',end,attrs);
+        assert.deepEqual(f.info(),prior,action);assert.deepEqual(f.writes,[],action);
+        assert.equal(p.geo().length,1);assert.equal(map.gesture.size,0);
+        if(action==='same-snap')assert.equal(p.nearestBuildStation(end)?.id,f.stop.id);
+    }
+});
+
+test('a retired orbit completion cannot erase another renderer’s current Build guide',()=>{
+    const f=fixture('new-york',{offCenter:true}),{p,map:retired}=f,attrs={button:2};
+    const start=retired.project(f.start),end={x:start.x-80,y:start.y-57};
+    p.pointer(start);f.mouse('pointerdown',start,attrs);f.mouse('pointermove',end,attrs);
+    const current=f.create(),guide=current.getSource('drawing-guide');
+    p.pointer(current.project(f.start));const owned=plain(guide.data);
+    f.writes.length=0;
+    f.mouse('pointerup',end,attrs,retired);
+    assert.equal(p.map,current);assert.deepEqual(plain(guide.data),owned);
+    assert.deepEqual(f.writes,[]);assert.equal(p.geo().length,1);
 });

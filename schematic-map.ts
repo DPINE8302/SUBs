@@ -121,6 +121,7 @@ export class SchematicMap {
     private gesture=new Map<number,XY>();
     private moved=false;
     private orbit=false;
+    private orbitFeedbackMoved?:boolean;
     private cancel=false;
     private paletteChanged=()=>{this.atlasKey='';this.buildingKey='';this.volumeKey='';this.draw();};
     constructor(private host: HTMLElement) {
@@ -192,11 +193,12 @@ export class SchematicMap {
             const rect=this.canvas.getBoundingClientRect();
             if (!this.gesture.size){
                 this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;
+                this.orbitFeedbackMoved=this.orbit?false:undefined;
                 const painted=this.paintedTapViewport;
                 // Layout can stretch the old raster before its new projection is painted.
                 const current=!painted||(painted[0]===this.canvas.clientWidth&&painted[1]===this.canvas.clientHeight);
                 this.tapFrame=current?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
-            }else this.cancel=true;
+            }else{this.cancel=true;this.orbitFeedbackMoved=undefined;}
             // Keep captured positions in CSS client space: the dock can move the canvas mid-gesture.
             this.gesture.set(e.pointerId,{x:e.clientX,y:e.clientY}); this.canvas.setPointerCapture(e.pointerId);
         });
@@ -210,7 +212,9 @@ export class SchematicMap {
             const from={x:priorClient.x-rect.left,y:priorClient.y-rect.top};
             if(this.orbit&&this.gesture.size===1){
                 this.cancel=true;this.moved=true;this.moving();
-                this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
+                const {bearing,pitch}=this;
+                this.setSceneView({bearing:bearing+(to.x-from.x)*.31,pitch:pitch-(to.y-from.y)*.23});
+                if(this.orbitFeedbackMoved===false&&(this.bearing!==bearing||this.pitch!==pitch))this.orbitFeedbackMoved=true;
                 this.gesture.set(e.pointerId,client);return;
             }
             const otherClient=[...this.gesture].find(([n])=>n!==e.pointerId)?.[1];
@@ -234,7 +238,15 @@ export class SchematicMap {
             if(!this.gesture.has(e.pointerId)) return;
             this.gesture.delete(e.pointerId);
             const began=this.tapFrame;
-            if(!this.gesture.size)this.tapFrame=undefined;
+            if(!this.gesture.size){
+                this.tapFrame=undefined;
+                const recheck=this.orbitFeedbackMoved;
+                this.orbitFeedbackMoved=undefined;
+                if(recheck&&e.type==='pointerup'){
+                    const r=this.canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+                    if(x>=0&&y>=0&&x<r.width&&y<r.height)this.onPointerOrbitRelease?.({x,y});
+                }
+            }
             if(e.type==='pointerup'&&!this.cancel&&!this.moved){
                 const rect=this.canvas.getBoundingClientRect(),painted=this.paintedTapViewport;
                 // Keep the armed pick for a fresh tap on a matching painted viewport.
@@ -300,6 +312,7 @@ export class SchematicMap {
     onKeyboardPan?:()=>void;
     onKeyboardOrbitOrZoom?:()=>void;
     onWheelZoom?:()=>void;
+    onPointerOrbitRelease?:(point:XY)=>void;
     stationaryPointerForKeyboard(){
         if(this.gesture.size||!Number.isFinite(this.hoverClientX)||!Number.isFinite(this.hoverClientY))return;
         const rect=this.canvas.getBoundingClientRect(),x=this.hoverClientX-rect.left,y=this.hoverClientY-rect.top;

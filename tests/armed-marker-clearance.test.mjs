@@ -16,7 +16,7 @@ function part(source,from,to){
     assert.ok(a>=0&&b>a,from);
     return source.slice(a,b);
 }
-const sources=part(app,'function paintDraftOverlays(','function updateCostDisplay(');
+const sources=part(app,'let trackAnchorCue:','function updateCostDisplay(');
 const layout=part(simple,'        const annotationRects:number[][]=[];', '        for(const l of this.layers){');
 const drafts=part(simple,"                if(l.id==='blueprint-speed-dots'", "                if(l.id==='starter-preview-rail')");
 assert.ok(app.indexOf("map.addLayer({id:'blueprint-speed-dots'")<app.indexOf("map.addLayer({id:'blueprint-armed-handle'"));

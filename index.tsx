@@ -404,6 +404,8 @@ function placedQuote(alignment=seekAlignment()){
     if(signature!==waterKey){waterResult=coordinates.length>=2?surveyWater(coordinates):undefined;waterKey=signature;}
     return reviewTrackBlueprint(alignment,{method:buildMethod,elevation,tracks:trackCount},constructionSurvey.get(),waterResult,simulationProgress.budget);
 }
+// Only the latest accepted editor gesture owns this extra marker, never the saved network.
+let trackAnchorCue:{source:unknown;station:Feature<Point>;point:number[]}|undefined;
 function paintDraftOverlays(review:ReturnType<typeof placedQuote>,alignment=seekAlignment()){
     const coordinates=alignment.coordinates,editGuide=mode==='draw-track'?alignment.editGuide:undefined;
     updateDataSource('drawing-line',{type:'FeatureCollection',features:coordinates.length>1?
@@ -415,10 +417,24 @@ function paintDraftOverlays(review:ReturnType<typeof placedQuote>,alignment=seek
     updateDataSource('blueprint-speeds',{type:'FeatureCollection',features:mode==='draw-track'?
         alignment.curves.map(c=>({type:'Feature',geometry:{type:'Point',coordinates:c.anchor},
             properties:{speed:Math.round(c.speedKph),label:formatDraftSpeed(c.speedKph),modeledColor:trackSpeedColor(c.speedKph)}})):[]});
-    // The editable control point can sit away from the rounded path that would be built.
+    paintDraftMarker();
+}
+function paintDraftMarker(){
+    // The explicitly armed Move handle still owns the marker, even away from a rounded line.
     const armed=mode==='draw-track'?drawingLinePoints[moveDraftHandle]:undefined;
-    updateDataSource('blueprint-armed-handle',{type:'FeatureCollection',features:armed?
-        [{type:'Feature',geometry:{type:'Point',coordinates:[...armed]},properties:{}}]:[]});
+    const cue=trackAnchorCue;
+    if(cue&&(mode!=='draw-track'||stationsToggle?.checked!==false||
+        map?.getSource('blueprint-armed-handle')!==cue.source||!stations.features.includes(cue.station)||
+        !drawingLinePoints.includes(cue.point)||cue.point[0]!==cue.station.geometry.coordinates[0]||
+        cue.point[1]!==cue.station.geometry.coordinates[1]))trackAnchorCue=undefined;
+    const point=armed??trackAnchorCue?.point;
+    updateDataSource('blueprint-armed-handle',{type:'FeatureCollection',features:point?
+        [{type:'Feature',geometry:{type:'Point',coordinates:[...point]},properties:{}}]:[]});
+}
+function clearTrackAnchorCue(){
+    if(!trackAnchorCue)return;
+    trackAnchorCue=undefined;
+    if(mode==='draw-track')paintDraftMarker();
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
@@ -1044,6 +1060,7 @@ function renderFirstService(topologyChanged=false) {
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     if(topologyChanged&&mode==='delete')updateDrawingUIState(true);
+    if(topologyChanged&&mode==='draw-track')clearTrackAnchorCue();
     const bangkokFirstService=goal.stage==='service'&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     const bangkokDemand=bangkokFirstService?catchmentDemand:undefined;
     const atReadyCoverage=bangkokDemand?.source==='ready'?bangkokDemand.readyCoverage:undefined;
@@ -1585,6 +1602,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     updateDraftOptionsToggle();
 
     if(mode !== 'draw-track') {
+        trackAnchorCue=undefined;
         drawingLinePoints = [];draftUndo=[];draftRedo=[];moveDraftHandle=-1;
         if(costDisplay)delete costDisplay.dataset.quoteTotal;
         updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
@@ -1592,6 +1610,21 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
             updateDataSource(source,{type:'FeatureCollection',features:[]});
     }
     updateDrawingUIState();
+}
+
+function setBuildToolFromInspector(source:HTMLButtonElement,target:'draw-track'|'place-station',event?:MouseEvent){
+    const entering=mode!==target;
+    const owned=entering&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&
+        event?.isTrusted&&event.detail===0&&event.currentTarget===source&&document.activeElement===source&&
+        visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible';
+    setMode(entering?target:'none');
+    if(!owned||mode!==target||panelOpen||leftPanelMode!=='construction'||!leftPanelContainer.hidden||!leftPanelContainer.inert||
+        visibleLayerControl(source))return;
+    const active=document.activeElement;
+    if(active!==source&&active!==document.body&&active!==null)return;
+    const dock=uiContainer.querySelector<HTMLButtonElement>('button[data-dock-tool="'+target+'"]');
+    if(dock?.getAttribute('aria-pressed')==='true'&&visibleLayerControl(dock)&&getComputedStyle(dock).visibility==='visible')
+        dock.focus({preventScroll:true});
 }
 
 function handleFinishLineClick(event?:MouseEvent) {
@@ -1640,7 +1673,9 @@ function handleFinishLineClick(event?:MouseEvent) {
     }
 }
 
-function refreshDraftEditor(){
+function refreshDraftEditor(station?:Feature<Point>,point?:number[]){
+    const source=station&&point&&stationsToggle?.checked===false?map?.getSource('blueprint-armed-handle'):undefined;
+    trackAnchorCue=source&&station&&point?{source,station,point}:undefined;
     moveDraftHandle=-1;
     const picker=document.querySelector<HTMLSelectElement>('[data-draft-handle]');
     if(picker)picker.value='-1';
@@ -2356,7 +2391,8 @@ function onMapClick(e: any) {
         try{
             const next=editTrackDraft(drawingLinePoints,move<0?{kind:'append',point:finalPoint}:{kind:'move',index:move,point:finalPoint});
             draftUndo.push(drawingLinePoints);if(draftUndo.length>32)draftUndo.shift();
-            draftRedo=[];drawingLinePoints=next;refreshDraftEditor();
+            draftRedo=[];drawingLinePoints=next;
+            refreshDraftEditor(snappedStation,next[move<0?next.length-1:move]);
         }catch{modeHint.textContent='That point could not be placed on the blueprint.';}
     } else if (mode === 'place-station') {
         if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
@@ -4081,10 +4117,14 @@ function renderUI() {
                 stationDetailsPanel.scrollTop=0;
                 stationDetailsPanel.querySelector<HTMLElement>('[data-station-heading]')?.focus({preventScroll:true});
                 const [lng,lat]=stop.geometry.coordinates,inspectMap=map;
+                const requestedView=captureMapView(inspectMap);
                 requestAnimationFrame(()=>{
                     if(map!==inspectMap||!map?.getSource('stations')||mode!=='none'||!stationsToggle.checked||
                         selectedStationId!==id||!panelOpen||leftPanelMode!=='station-details'||!stations.features.includes(stop)||
                         stop.geometry.coordinates[0]!==lng||stop.geometry.coordinates[1]!==lat)return;
+                    const currentView=requestedView?captureMapView(inspectMap):null;
+                    // A confirmed newer camera pose takes priority over this deferred fit.
+                    if(requestedView&&currentView&&!sameHandoffCamera(requestedView,currentView))return;
                     map.resize?.();
                     if(alreadySelected){
                         // Search can recover a selected station that the player has panned away from.
@@ -4219,14 +4259,14 @@ function renderUI() {
     buildTrackBtn.title = 'Build tracks (B)';
     constructionTools.setAttribute('aria-label','Construction type');
     buildTrackBtn.setAttribute('aria-keyshortcuts','B');
-    buildTrackBtn.onclick = () => setMode(mode === 'draw-track' ? 'none' : 'draw-track');
+    buildTrackBtn.onclick = event => setBuildToolFromInspector(buildTrackBtn,'draw-track',event);
     constructionTools.appendChild(buildTrackBtn);
 
     buildStationBtn = document.createElement('button');
     buildStationBtn.textContent = 'Place station';
     buildStationBtn.title = 'Place station (S)';
     buildStationBtn.setAttribute('aria-keyshortcuts','S');
-    buildStationBtn.onclick = () => setMode(mode === 'place-station' ? 'none' : 'place-station');
+    buildStationBtn.onclick = event => setBuildToolFromInspector(buildStationBtn,'place-station',event);
     constructionTools.appendChild(buildStationBtn);
     
     deleteBtn = document.createElement('button');
@@ -4530,7 +4570,7 @@ function renderUI() {
         return input;
     }
     tracksToggle = createToggle('Tracks', true, handleLayerToggle);
-    stationsToggle = createToggle('Stations', true, handleLayerToggle);
+    stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle();});
     trainsToggle = createToggle('Trains', true, handleLayerToggle);
     depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;handleLayerToggle();});
     speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;handleLayerToggle();});
@@ -5054,6 +5094,7 @@ function initializeLayers(keepCapturedJourney=false) {
     }
 }
 function removeActiveRenderer(){
+    trackAnchorCue=undefined;
     const previous=map,host=streetRendererHost;
     rememberRetiringCanvasFocus(previous);
     stopNycBuildingViewport();
@@ -5085,11 +5126,11 @@ function startSchematic() {
             if(guide&&'geometry' in guide.data)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         };
         renderer.onKeyboardPan=clearBuildPointerFeedback;
-        const recheckBuildPointerFeedback=()=>{
+        const recheckBuildPointerFeedback=(releasedPointer?:{x:number;y:number})=>{
             if(map!==renderer||mode!=='draw-track')return;
             const guide=renderer.getSource('drawing-guide')?.data;
             if(!guide||!('geometry' in guide)||guide.geometry.type!=='LineString'||guide.geometry.coordinates.length!==2)return;
-            const pointer=renderer.stationaryPointerForKeyboard();
+            const pointer=releasedPointer??renderer.stationaryPointerForKeyboard();
             if(!pointer)return;
             const snapped=nearestBuildStation(pointer);
             const target=snapped?.geometry.coordinates??renderer.unproject(pointer);
@@ -5099,6 +5140,7 @@ function startSchematic() {
         };
         renderer.onKeyboardOrbitOrZoom=recheckBuildPointerFeedback;
         renderer.onWheelZoom=recheckBuildPointerFeedback;
+        renderer.onPointerOrbitRelease=recheckBuildPointerFeedback;
         uiContainer.dataset.mapMode='simple';
         mapModeButton.disabled=false;
         initializeLayers();
