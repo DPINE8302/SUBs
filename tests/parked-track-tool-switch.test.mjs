@@ -3,6 +3,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import vm from 'node:vm';
+import {blueCorridorLayout} from '../blue-corridor.ts';
 const source=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const {BlueprintMemory}=await import('../blueprint-memory.ts');
 const {editTrackDraft}=await import('../track-blueprint.ts');
@@ -19,6 +20,10 @@ const discard=part("    blueprintCard.querySelector<HTMLButtonElement>('[data-bl
 const picker=part('    handlePicker.onchange=','    handleControls.querySelector<HTMLButtonElement>');
 const shortcutAt=source.indexOf("    document.addEventListener('keydown', event => {",source.indexOf('    renderJourneyPlannerPanel(); // Initial render'));
 const shortcuts=source.slice(shortcutAt,source.indexOf('\n}\n\nfunction setupMapLayers',shortcutAt));
+const citySource=readFileSync(new URL('../atlas-console.ts',import.meta.url),'utf8');
+const cityStart=citySource.indexOf(" const city=document.createElement('button');"),cityEnd=citySource.indexOf(" const dock=parent.querySelector",cityStart);
+assert.ok(cityStart>=0&&cityEnd>cityStart);
+const citySetup=citySource.slice(cityStart,cityEnd);
 const start=[100.5018,13.7445], authored=[[100.5019,13.7446],[100.5044,13.7454],[100.5065,13.746]];
 const unsafeClick=[100.5096,13.7468];
 function app(width){
@@ -49,11 +54,24 @@ function app(width){
     inspector.children.set('arms',option);inspector.children.set('paused',pauseResume);
     const handlePicker=new Elem('Handle chooser');handlePicker.options=[];
     handlePicker.replaceChildren=(...args)=>{handlePicker.options=args;};
-    const body=new Elem('BODY');
-    const document={body,get activeElement(){return active;},querySelector:s=>s==='[data-draft-handle]'?handlePicker:null,
+    const body=new Elem('BODY'),title=new Elem('Metro Atlas title'),dialogs=[];
+    title.append=()=>{};body.append=node=>{if(node.tag==='dialog')dialogs.push(node);};
+    const createElement=tag=>{
+        const node=new Elem(tag);node.tag=tag;node.append=()=>{};
+        if(tag==='dialog'){
+            const close=new Elem('Close city selector'),links=new Elem('Cities');
+            close.closest=s=>s==='button,a'?close:null;links.append=()=>{};
+            node.children.set('button',close);node.children.set('.ac-cities',links);
+            node.open=false;node.showModal=()=>{node.open=true;close.focus();};
+            node.close=()=>{node.open=false;node.onclose?.();};
+        }
+        return node;
+    };
+    const document={body,createElement,get activeElement(){return active;},querySelector:s=>
+        s==='[data-draft-handle]'?handlePicker:s.includes('dialog[open]')?dialogs.find(n=>n.open)??null:null,
         getElementById:s=>s==='construction-options'?options:null,addEventListener(k,callback){if(k==='keydown')document.keys=callback;}};
     const noop=()=>{};
-    const ctx={Element:Elem,document,handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
+    const ctx={Element:Elem,document,title,icon:()=>'',CITY:{name:'Bangkok'},ACTIVE_CITY:'bangkok',handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
         map:{getLayer:()=>true,getSource:()=>true,getCanvas:()=>surface,
             project:coords=>({x:coords[0]*1e5,y:coords[1]*1e5}),queryRenderedFeatures:(_point,{layers})=>
                 hit&&layers.includes('stations-points')?[{source:'stations',properties:{id:hit}}]:[]},
@@ -75,11 +93,11 @@ function app(width){
         invalidateTrip:noop,renderFirstService:noop,lines:{features:[]},stations:{features:[]},mode:'none',leftPanelMode:'construction',panelOpen:false,
         stationService:null,tripRefreshFocus:false,hoveredStationId:null,selectedLineId:null,selectedStationId:null,
         nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,buildMethod:'tbm',elevation:-21,trackCount:'single',
-        simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:null,estimateFare:null,costDisplay:null};
+        simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,costDisplay:null};
     const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','updateDrawingUIState','draftOptionsOpen',
         'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork'].map(get);
-    const code=ts.transpile([...fn,dock,resume,discard,picker,shortcuts,
+    const code=ts.transpile([...fn,dock,resume,discard,picker,citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
         'globalThis.actions={useTool,onMapClick,dismissInspector,setLeftPanelMode,undo:handleUndoPointClick,clear:handleCancelDrawClick,show:showPanel,enterRemove:()=>setMode(mode==="delete"?"none":"delete")};'].join('\n'),
         {target:ts.ScriptTarget.ES2022});
     vm.runInNewContext(code,ctx);
@@ -89,6 +107,14 @@ function app(width){
         resume:()=>pauseResume.onclick(), discard:()=>discardBtn.onclick(),arm:index=>{handlePicker.value=String(index);handlePicker.onchange();},
         draft(){return JSON.parse(JSON.stringify({points:ctx.drawingLinePoints,undo:ctx.draftUndo,redo:ctx.draftRedo,move:ctx.moveDraftHandle,
             buildMethod:ctx.buildMethod,elevation:ctx.elevation,trackCount:ctx.trackCount}));},
+        openCity(){ctx.cityWitness.city.onclick();return ctx.cityWitness.dialog;},
+        modalEscape(dialog){
+            const e={key:'Escape',isTrusted:true,target:document.activeElement,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+            document.keys(e);
+            // Boundary adapter: mirror the browser's default close only when the key was not consumed.
+            if(!e.defaultPrevented&&dialog.open)dialog.close();
+            return e.defaultPrevented;
+        },
         escape(e){document.keys({key:'Escape',target:e,preventDefault(){}});},optionsTrigger,
         budget(){return ctx.simulationProgress.budget;},focus(){return active?.name??null;}};
 }
@@ -134,3 +160,38 @@ for(const width of [390,1120]){
         }
     });
 }
+
+
+test('the actual City dialog releases Escape before map shortcuts can erase current draft and redo history',()=>{
+    for(const width of [390,1120]){
+        const f=app(width),pack=blueCorridorLayout();
+        f.ctx.lines.features=pack.lines;f.ctx.stations.features=pack.stations;
+        if(width>700)f.api.show(true);
+        f.api.useTool('draw-track');for(const at of authored)f.click(at);f.api.undo();f.arm(1);
+        const before=f.draft(),wasOpen=f.ctx.panelOpen,commands=f.commands.length,writes=f.writes.length,budget=f.budget();
+        assert.equal(before.points.length,2);assert.equal(before.redo.length,1);assert.equal(before.move,1);
+        assert.equal(f.ctx.mode,'draw-track');assert.equal(wasOpen,width>700);
+        const modal=f.openCity();assert.equal(modal.className,'ac-city-dialog');assert.equal(modal.open,true);
+        assert.equal(f.focus(),'Close city selector');
+        assert.equal(f.modalEscape(modal),false,'global shortcuts must not prevent the native close');
+        assert.equal(modal.open,false);assert.equal(f.ctx.mode,'draw-track');assert.equal(f.ctx.panelOpen,wasOpen);
+        assert.equal(f.focus(),'button','existing City onclose returns focus to its trigger');
+        assert.deepEqual(f.draft(),before,'points, undo, redo, armed handle and selected construction options are all intact');
+        assert.equal(f.ctx.lines.features.length,1);assert.equal(f.ctx.stations.features.length,6);
+        assert.equal(f.commands.length,commands);assert.equal(f.writes.length,writes);assert.equal(f.budget(),budget);
+        assert.equal(f.modalEscape(modal),true,'a later Escape goes back to ordinary map behavior, not the closed dialog');
+        if(wasOpen){
+            assert.equal(f.ctx.panelOpen,false);assert.equal(f.ctx.mode,'draw-track');assert.deepEqual(f.draft(),before);
+        }else{
+            assert.equal(f.ctx.mode,'none');assert.deepEqual(f.draft().points,[]);
+        }
+    }
+});
+
+test('closing the City dialog does not close an ordinary open Build inspector',()=>{
+    const f=app(390);f.api.show(true);
+    assert.equal(f.ctx.mode,'none');
+    const modal=f.openCity();assert.equal(f.modalEscape(modal),false);
+    assert.equal(modal.open,false);assert.equal(f.ctx.panelOpen,true);
+    f.modalEscape(modal);assert.equal(f.ctx.panelOpen,false,'with no native dialog, the normal Escape dismisses Build');
+});

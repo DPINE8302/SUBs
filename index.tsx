@@ -320,10 +320,14 @@ function startNycConstructionSurvey(){
     });
 }
 function watchNycBuildingViewport(activeMap:any){
+    // A new style on this same map also needs one fresh population of its sources.
+    stopNycBuildingViewport();
     if(!NYC_MODE||!activeMap?.getBounds)return;
-    let timer:number|undefined,key='';
+    const toggle=buildingsToggle;
+    let timer:number|undefined,key='',disposed=false;
+    const isCurrent=()=>!disposed&&map===activeMap;
     const update=()=>{
-        if(map!==activeMap||!buildingsToggle?.checked)return;
+        if(!isCurrent()||!toggle?.checked)return;
         const bounds=activeMap.getBounds();
         if(!bounds)return;
         // Cache a slightly expanded viewport to avoid churn during small drags.
@@ -333,19 +337,27 @@ function watchNycBuildingViewport(activeMap:any){
         key=signature;
         const request=++nycBuildingRequest;
         void loadNycBuildings(box).then(pack=>{
-            if(map!==activeMap||request!==nycBuildingRequest)return;
+            if(!isCurrent()||request!==nycBuildingRequest)return;
             if(activeMap.setCityBuildings)activeMap.setCityBuildings(pack);
             else updateDataSource('mapped-buildings',pack);
             document.getElementById('map')?.setAttribute('data-building-count',String(pack.features.length));
-        },()=>{if(map===activeMap&&request===nycBuildingRequest)key='';});
+        },()=>{if(isCurrent()&&request===nycBuildingRequest)key='';});
     };
-    const queue=()=>{window.clearTimeout(timer);timer=window.setTimeout(update,140);};
-    activeMap.on('moveend',()=>{
+    const queue=()=>{if(!isCurrent())return;window.clearTimeout(timer);timer=window.setTimeout(update,140);};
+    const moved=()=>{
+        if(!isCurrent())return;
         queue();
         const control=document.getElementById('atlas-camera-mode');
         if(control){const pitched=(activeMap.getPitch?.()??0)>1;control.textContent=pitched?'2D':'3D';control.setAttribute('aria-pressed',String(pitched));}
-    });
-    buildingsToggle?.addEventListener('change',queue);
+    };
+    activeMap.on('moveend',moved);
+    toggle?.addEventListener('change',queue);
+    disposeNycBuildingViewport=()=>{
+        disposed=true;
+        window.clearTimeout(timer);
+        activeMap.off?.('moveend',moved);
+        toggle?.removeEventListener('change',queue);
+    };
     queue();
 }
 const surveyWater=createWaterSurvey(NYC_MODE?nycWater:bkkWater);
@@ -830,6 +842,13 @@ function dispatchAction(action:DispatchAction){
     setMode(action==='stop'?'place-station':'draw-track');
 }
 
+function syncBangkokDemandSource(source:'ready'|'unavailable'){
+    if(NYC_MODE||CAREER_MODE||RUSH_MODE||ARL_MODE||catchmentDemand.source===source)return;
+    catchmentDemand={...catchmentDemand,source};
+    renderFirstService();
+    if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();
+}
+
 function renderFirstService() {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
@@ -889,7 +908,8 @@ function updateSimulationNetwork(persist = true, additive = false):SaveOutcome {
         return 'skipped';
     }
     estimateFare=emptyFareComparison();
-    catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
+    const mappedSource=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?catchmentDemand.source:"loading";
+    catchmentDemand={stops:0,attempts:0,rail:0,source:mappedSource};
     simulationRevision++;
     replaceStationQueueObservation(null);
     simulationWorker.postMessage({
@@ -3931,11 +3951,12 @@ function renderUI() {
     document.addEventListener('keydown', event => {
         if(event.defaultPrevented)return;
         const target = event.target instanceof Element?event.target:null;
+        const modalOpen=!!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
         if(manualSaveKey(event,!!map?.getSource('lines')&&!suppressSave,
             !!target?.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"])'),
-            !!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))){event.preventDefault();runManualSave();return;}
-        if (document.querySelector('dialog.station-finder[open]') || !map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
-            document.querySelector('.modal-backdrop[style*="flex"]')) return;
+            modalOpen)){event.preventDefault();runManualSave();return;}
+        // Leave modal shortcuts, including native Escape, to the open dialog.
+        if (modalOpen||!map?.getSource('lines')||event.repeat||event.metaKey||event.ctrlKey||event.altKey)return;
         const editing=!!target?.closest('input,select,textarea,[contenteditable]');
         if(event.key==='Escape'&&draftOptionsOpen()&&(!editing||leftPanelContainer.contains(target))){
             event.preventDefault();dismissInspector();return;
@@ -4152,6 +4173,11 @@ function setupMapLayers() {
 function readMapSetting(key:string) {
     try { return localStorage.getItem(key); } catch { return null; }
 }
+let disposeNycBuildingViewport:(()=>void)|undefined;
+function stopNycBuildingViewport(){
+    disposeNycBuildingViewport?.();
+    disposeNycBuildingViewport=undefined;
+}
 let mapGeneration = 0;
 let pendingMapView: MapView|null=null;
 let pendingFittedService:FittedServiceHandoff|null=null;
@@ -4342,6 +4368,7 @@ function initializeLayers() {
 function removeActiveRenderer(){
     const previous=map,host=streetRendererHost;
     rememberRetiringCanvasFocus(previous);
+    stopNycBuildingViewport();
     map=undefined;streetRendererHost=undefined;
     try{previous?.remove();}catch{}finally{host?.remove();}
 }
@@ -4386,6 +4413,7 @@ async function reloadMap(errorMessage?: string,preferStreet=false) {
 }
 
 function showMapUnavailable() {
+    stopNycBuildingViewport();
     cancelPendingCanvasFocus?.();
     if (document.getElementById('map-unavailable')) return;
     uiContainer.dataset.mapReady = 'false';
@@ -4463,6 +4491,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
     if(preserveSimple){
         rememberRendererView();removePracticeSites();
         rememberRetiringCanvasFocus(preserveSimple);
+        stopNycBuildingViewport();
         try{preserveSimple.remove();}catch{}
         uiContainer.dataset.mapReady='false';
     }
@@ -4495,6 +4524,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
             labelsDisabled=true;
             const {glyphs,sprite,...base}=mapStyle;
             mapStyle={...base,layers:base.layers.filter((l:any)=>l.type!=='symbol')};
+            stopNycBuildingViewport();
             instance.setStyle(mapStyle,{diff:false});return;
         }
         if(e.sourceId==='openmaptiles' && ++tileErrors>=2) startSchematic();
@@ -4630,11 +4660,13 @@ function initSimulationWorker() {
             handleIncidentEvent(payload);
         } else if(type==='PLACEMAP_UNAVAILABLE'){
             if(!NYC_MODE)constructionSurvey.fail();
+            syncBangkokDemandSource('unavailable');
         } else if(type==='PLACEMAP_DATA'){
             initConstructionSurvey(payload.footprints,payload.bbox);
             mappedBuildings={type:'FeatureCollection',features:payload.footprints.map((ring:number[][])=>
                 ({type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}))};
             updateDataSource('mapped-buildings',mappedBuildings);
+            syncBangkokDemandSource('ready');
         } else if (type === 'DEMAND_GRID_DATA') {
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {

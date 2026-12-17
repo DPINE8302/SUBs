@@ -498,6 +498,8 @@ self.onmessage = (e) => {
         case 'GET_DEMAND_GRID':
             if(nycEnabled){
                 if(typeof self.fetch==='function')void loadNycData();
+                // A new renderer may have missed the active pack's first publication.
+                if(nycDemand&&DEMAND_GRID)self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
                 break;
             }
             if(typeof self.fetch==='function'){
