@@ -21,7 +21,7 @@ const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const extract=name=>{const f=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name);assert.ok(f,name);return f.getText(ast);};
 const body=app.slice(app.indexOf("} else if(type==='INSPECTOR_TELEMETRY'){"),app.indexOf("} else if(type==='NYC_EXTENDED_UNAVAILABLE'){"));
-function fixture(city,layout,width){
+function fixture(city,layout,width,{opening=25200,nycUnavailable=false}={}){
     let seed=627,timer,lastTick,ready;
     const inspects=[],events=[],checkpoints=[];
     const math=Object.create(Math);math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
@@ -30,8 +30,11 @@ function fixture(city,layout,width){
         if(type==='INSPECTOR_TELEMETRY')inspects.push(structuredClone(payload));
         if(type==='TICK')lastTick=structuredClone(payload);
         if(type==='CHECKPOINT')checkpoints.push(structuredClone(payload));
-        if(type==='PLACEMAP_DATA'||type==='NYC_DATA_STATE'&&payload.state==='ready')ready();
-    },async fetch(url){return new Response(gunzipSync(readFileSync(url)));}};
+        if(type==='PLACEMAP_DATA'||type==='NYC_DATA_STATE'&&payload.state!=='loading')ready();
+    },async fetch(url){
+        if(nycUnavailable&&url.pathname.endsWith('nyc-corridor-job-pairs-2024.json.gz'))return new Response('',{status:503});
+        return new Response(gunzipSync(readFileSync(url)));
+    }};
     workerCode.runInNewContext({self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:name=>deps.get(name)});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const button={id:'Departures'};
@@ -39,7 +42,7 @@ function fixture(city,layout,width){
     const target={dataset:{},set innerHTML(v){writes++;lastHtml=v;},get innerHTML(){return lastHtml;}, ownerDocument:{activeElement:button}};
     const ctx={RUSH_MODE:false,ARL_MODE:false,connectedTrackCount,lines:{features:layout.lines},stations:{features:layout.stations},
         leftPanelMode:'route-details',panelOpen:true,selectedLineId:layout.lines[0].id,selectedStationId:null,simulationRevision:1,
-        inspectorWatch:'',inspectorTelemetry:null,simulationProgress:{simTime:25200},isPlaying:false,
+        inspectorWatch:'',inspectorTelemetry:null,simulationProgress:{simTime:opening},isPlaying:false,
         routeDetailsPanel:{querySelector:s=>s==='[data-observed-route]'?target:null},stationDetailsPanel:null,
         leftPanelContainer:{querySelector:()=>null},constructionBtn:null,uiContainer:null,
         playBtn:{style:{}},pauseBtn:{style:{}},
@@ -65,12 +68,18 @@ function fixture(city,layout,width){
         return html;
     }
     async function start(){
-        send('SET_CITY',{city});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+        send('SET_CITY',{city});send('RESTORE_PROGRESS',{simTime:opening,budget:5e9,fareCents:120});
         send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');
         await loaded;ctx.watchInspector();flush();ctx.setPlaying(true);
         if(!ctx.panelOpen){ctx.showPanel(true);ctx.renderRouteDetailsPanel();flush();}
     }
-    return {ctx,render,events,checkpoints,flush,deliver,start,get active(){return !!timer;},get lastTick(){return lastTick;},
+    function renderTotals(){
+        const html=target.innerHTML.match(/<section aria-label="Station totals">[\s\S]+?<\/section>/)?.[0];
+        assert.ok(html,target.innerHTML);
+        assert.doesNotMatch(html,/role="status"|aria-live/);
+        return html;
+    }
+    return {ctx,render,renderTotals,events,checkpoints,flush,deliver,start,get active(){return !!timer;},get lastTick(){return lastTick;},
         get writes(){return writes;},step(n){for(let i=0;i<n;i++)timer();ctx.simulationProgress.simTime=lastTick.simTime;flush();}};
 }
 
@@ -144,4 +153,39 @@ test('protected modes and a closed Service never infer a paused state from cache
     assert.equal(f.render(),unchanged,'even a directly retained old cache may not acquire the new status');
     assert.equal(f.writes,writes);
     assert.equal(f.events.length,sent);
+});
+
+test('Service totals distinguish no current station report from a genuine recorded zero during real running service',async()=>{
+    const pending='Waiting for station totals.';
+    const empty='No boardings or alightings recorded yet.';
+    const network=nycCorridorLayout();
+    for(const [opening,nycUnavailable] of [[7200,false],[25200,true],[25200,false]]){
+        const f=fixture('new-york',network,390,{opening,nycUnavailable}),{ctx}=f;
+        ctx.renderRouteDetailsPanel();
+        assert.ok(f.renderTotals().includes(pending));
+        assert.ok(!f.renderTotals().includes(empty));
+        await f.start();
+        assert.ok(f.renderTotals().includes(empty),'real first watch confirms no station totals before first tick');
+        f.step(130);
+        assert.equal(f.active,true);
+        assert.equal(f.lastTick.simTime,opening+1560);
+        assert.equal(f.lastTick.nycDemand.state,nycUnavailable?'unavailable':'ready');
+        const totals=f.renderTotals();
+        assert.ok(!totals.includes(pending));
+        if(opening===7200||nycUnavailable){
+            assert.ok(f.lastTick.services[1].recent.length>0,'real terminal departures');
+            assert.ok(ctx.inspectorTelemetry.line.trains.some(train=>train.speedKmh>0),'real train moving with no boardings');
+            assert.deepEqual(Object.values(ctx.inspectorTelemetry.line.byStation),[]);
+            assert.ok(totals.includes(empty));
+            assert.doesNotMatch(totals,/Run the line|unavailable|offline|overnight/);
+        }else{
+            assert.ok(Object.values(ctx.inspectorTelemetry.line.byStation).some(s=>s.boarded+s.alighted>0));
+            assert.match(totals,/class="ai-bar"/);
+            assert.ok(!totals.includes(empty));
+        }
+        const before=f.events.length;
+        const writes=f.writes;ctx.renderRouteDetailsPanel();
+        assert.equal(f.writes,writes);assert.equal(f.events.length,before);
+        ctx.setPlaying(false);
+    }
 });

@@ -1074,7 +1074,8 @@ function updateDrawingUIState() {
         'draw-track': '',
         'place-station': stationPlacementHint(),
         delete: !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
-            ? 'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.'
+            ? (NYC_MODE?'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.':
+                'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.')
             : 'Tap an existing track or station to remove it.',
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
@@ -2082,6 +2083,18 @@ function onMapClick(e: any) {
     pendingDemandTap=null;
     if (!map?.getLayer('lines-main')) return;
     const clickedPoint = [e.lngLat.lng, e.lngLat.lat];
+
+    if(mode==='none'&&e.stationCaption){
+        const wanted=e.stationCaption;
+        if(e.captionOwner!==map||!stationsToggle?.checked)return;
+        const layer=map.getLayer('stations-points');
+        if(!layer||layer.layout?.visibility==='none')return;
+        const stop=stations.features.find(s=>s===wanted.feature&&s.id===wanted.id&&String(s.properties.name)===wanted.name&&
+            s.geometry.coordinates[0]===wanted.lng&&s.geometry.coordinates[1]===wanted.lat);
+        // A named caption is an exact choice; a stale caption must not fall through to another stop.
+        if(stop?.id!==undefined){selectStationForInspection(stop.id);setLeftPanelMode('station-details');renderStationDetails();}
+        return;
+    }
 
     if (mode === 'set-origin') {
         journeyOrigin = { type: 'Point', coordinates: clickedPoint };

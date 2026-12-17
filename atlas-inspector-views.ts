@@ -100,7 +100,8 @@ export function serviceLive(el:HTMLElement,info:InspectorTelemetry['line'],label
     const max=Math.max(1,...entries.map(([,c])=>c.boarded+c.alighted));
     const rows=entries.map(([id,c])=>`<div class="ai-bar" style="--ai-share:${Math.round(100*(c.boarded+c.alighted)/max)}%"><span>${esc(labels.station(id))}</span><strong>${n(c.boarded+c.alighted)}</strong></div>`).join('');
     const trainTitle=paused&&info?.trains.length?'Trains · paused snapshot':'Active trains';
-    const html=`<section aria-label="Station totals"><h4>Boardings and alightings</h4>${rows||'<p class="mode-hint">Run the line to see station totals here.</p>'}${capacity}</section>
+    const totals=rows||`<p class="mode-hint">${info?'No boardings or alightings recorded yet.':'Waiting for station totals.'}</p>`;
+    const html=`<section aria-label="Station totals"><h4>Boardings and alightings</h4>${totals}${capacity}</section>
       <section aria-label="${trainTitle}"><h4>${trainTitle}</h4>${info?.trains.length?info.trains.map(t=>`<div class="ai-departures ai-vehicle"><div><strong>Train ${n(t.id)}</strong><small>Toward ${esc(labels.station(t.toward))} · ${t.state==='moving'?n(t.speedKmh)+' km/h':'At platform'}</small></div><strong>${n(t.load)} / ${n(t.capacity)}</strong></div>`).join(''):info?'<p class="mode-hint">No trains present.</p>':'<p class="mode-hint">Waiting for train data.</p>'}</section>`;
     if(el.dataset.telemetrySnapshot!==html){el.innerHTML=html;el.dataset.telemetrySnapshot=html;}
 }

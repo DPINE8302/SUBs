@@ -300,7 +300,9 @@ export class SchematicMap {
         // Use the source coordinate unchanged so the planner can resolve the exact station name.
         const target=stationLabelTarget(input,this.stationLabelTargets,tool);
         const point=target?.anchor??input,c=target?.station??this.unproject(point);
-        for(const cb of this.listeners.get(event)??[])cb({point,lngLat:{lng:c[0],lat:c[1]}});
+        const stationCaption=event==='click'&&tool==='none'?target?.caption:undefined;
+        for(const cb of this.listeners.get(event)??[])
+            cb({point,lngLat:{lng:c[0],lat:c[1]},...(stationCaption?{stationCaption,captionOwner:this}:{})});
     }
     private resetView(){this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});}
     private syncCamera(){
@@ -915,7 +917,7 @@ export class SchematicMap {
             fittedTerminalBottom(canvasBox,ui.querySelector('#map-inspector')?.getBoundingClientRect(),
                 ui.querySelector('.transit-dock')?.getBoundingClientRect(),viewport.bottom):viewport.bottom;
         const candidates:MapLabel[]=[];
-        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo,bottomLimit?:number)=>{
+        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo,bottomLimit?:number,stationFeature?:Feature)=>{
             if(!text||!Number.isFinite(location[0])||!Number.isFinite(location[1]))return;
             const center=this.project(location);
             if(center.x<viewport.left||center.x>viewport.right||center.y<viewport.top||center.y>(bottomLimit??viewport.bottom))return;
@@ -927,7 +929,7 @@ export class SchematicMap {
                 ctx.font=font;measured=ctx.measureText(text).width+14;this.labelWidths.set(keyWidth,measured);
             }
             const width=Math.ceil(Math.min(200,w*.49,measured));
-            candidates.push({key,text,kind,priority,center,station,bottomLimit,width,height:kind==='station-label'||kind==='journey-label'?20:18});
+            candidates.push({key,text,kind,priority,center,station,bottomLimit,stationFeature,width,height:kind==='station-label'||kind==='journey-label'?20:18});
         };
         for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)
             collect('district:'+name,name,c,'district-label',25);
@@ -947,7 +949,7 @@ export class SchematicMap {
             const fit=this.routeFitTerminals;
             const terminal=fit?.restoredTerminals?fit.restoredTerminals.some(t=>t.id===f.id&&t.point[0]===coords[0]&&t.point[1]===coords[1]):
                 fit?.points.some(p=>p[0]===coords[0]&&p[1]===coords[1]);
-            collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords,terminal||state.selected?landscapeBottom:undefined);
+            collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords,terminal||state.selected?landscapeBottom:undefined,f);
         }
         // The first-run plan uses the already bundled starter geometry and names.
         // Proposed stops are display-only: they are not part of station picking.
@@ -980,7 +982,13 @@ export class SchematicMap {
             const r=el.getBoundingClientRect();if(r.width&&r.height)obstacles.push(relativeRect(r));
         }
         const placed=mapLabels(candidates,viewport,obstacles,this.labelOffsets);
-        this.stationLabelTargets=placed.flatMap(p=>p.station?[{bounds:p.bounds,anchor:p.center,station:p.station}]:[]);
+        this.stationLabelTargets=placed.flatMap(p=>{
+            if(!p.station)return [];
+            const feature=p.stationFeature as Feature|undefined;
+            // Snapshot the rendered caption, including its name and position if the feature later mutates in place.
+            const caption=feature?.id===undefined?undefined:{feature,id:feature.id,name:p.text,lng:p.station[0],lat:p.station[1]};
+            return [{bounds:p.bounds,anchor:p.center,station:p.station,caption}];
+        });
         const present=new Set<string>();
         this.labelLayer.toggleAttribute('data-night',night);
         for(const {key,text,kind,priority,at,width,height,offsetIndex} of placed){

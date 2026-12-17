@@ -5,7 +5,7 @@ export type MapLabel={
     key:string;text:string;
     kind:'station-label'|'district-label'|'river-label'|'journey-label';
     center:LabelPoint; width:number; height:number;
-    priority:number;station?:readonly [number,number];bottomLimit?:number;
+    priority:number;station?:readonly [number,number];stationFeature?:object;bottomLimit?:number;
 };
 export type PlacedLabel=MapLabel&{at:LabelPoint;bounds:LabelBounds;offsetIndex:number};
 
@@ -41,7 +41,8 @@ export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,oc
     return placed;
 }
 
-export type StationLabelTarget={bounds:LabelBounds;anchor:LabelPoint;station:readonly [number,number]};
+export type StationCaptionIdentity={feature:object;id:number|string;name:string;lng:number;lat:number};
+export type StationLabelTarget={bounds:LabelBounds;anchor:LabelPoint;station:readonly [number,number];caption?:StationCaptionIdentity};
 /** Caption hits use a real built stop only when inspecting or setting a trip endpoint. */
 export function stationLabelTarget(p:LabelPoint,targets:readonly StationLabelTarget[],tool:string|undefined):StationLabelTarget|undefined {
     if(tool!=='none'&&tool!=='set-origin'&&tool!=='set-destination')return;
