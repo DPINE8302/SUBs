@@ -4,8 +4,11 @@ export type InspectId=number|string;
 export type FlowCounts={boarded:number;alighted:number;denied:number;transfersBoarded:number;transferWaitSeconds:number};
 export type StopEvent={kind:'arrival'|'departure';at:number;trainId:number;lineId:InspectId;toward:InspectId;load:number;boarded:number;alighted:number;denied:number};
 export type DepartureEstimate={trainId:number;lineId:InspectId;toward:InspectId;at:number;estimated:true};
+// The worker has observed a physical hold, but release depends on another
+// train clearing. No ETA or departure time belongs on this row.
+export type HeldDeparture={trainId:number;lineId:InspectId;toward:InspectId;heldAt:InspectId};
 export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number};
-export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];waiting:number;waitingTransfers:number};
+export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];heldDepartures?:HeldDeparture[];waiting:number;waitingTransfers:number};
 export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[]};
 export type InspectorSnapshot={at:number;day:number;station:StationInspect|null;line:LineInspect|null};
 export type InspectorWatch={stationId?:InspectId|null;lineId?:InspectId|null};
@@ -57,7 +60,7 @@ function approachTime(distance:number,speed:number,maxSpeed:number,a:number){
  * terminal turnback but invents no future cycles. Excludes retiring trains.
  * Slots at a scheduled terminal are assigned once per train, not repeated for
  * every set staged there. Countdown is always an estimate, not a live timetable. */
-export function estimateDepartures(now:number,station:InspectId,trains:readonly Vehicle[],getLine:(id:InspectId)=>LineState|undefined,p:Physics):DepartureEstimate[]{
+export function estimateDepartures(now:number,station:InspectId,trains:readonly Vehicle[],getLine:(id:InspectId)=>LineState|undefined,p:Physics,hideEta?:ReadonlySet<number>):DepartureEstimate[]{
     const align=(at:number)=>now+p.tick*Math.max(1,Math.ceil((at-now)/p.tick));
     const nextSlot=(line:LineState,end:number,earliest:number,last:number)=>
         Math.max((line.service.slot[end]??-1)+1,last+1,Math.floor((align(earliest)-p.tick)/line.interval)+1);
@@ -114,5 +117,5 @@ export function estimateDepartures(now:number,station:InspectId,trains:readonly 
         const due=nextSlot(line,end,earliest,slots.get(key)??-1);
         slots.set(key,due);row.at=now+Math.max(1,Math.ceil((due*line.interval-now)/p.tick))*p.tick;
     }
-    return rows.map(r=>r.row).sort((a,b)=>a.at-b.at||a.trainId-b.trainId).slice(0,20);
+    return rows.map(r=>r.row).filter(r=>!hideEta?.has(r.trainId)).sort((a,b)=>a.at-b.at||a.trainId-b.trainId).slice(0,20);
 }

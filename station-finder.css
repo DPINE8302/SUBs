@@ -32,7 +32,9 @@
  .station-finder #station-finder-list{max-height:min(33dvh,290px)}
  .station-finder #station-finder-list [role=option]{box-sizing:border-box;display:flex;align-items:center;min-height:44px}
  .station-finder footer{display:none}
- #map-inspector .sf-pick,#map-inspector #station-details-panel .sf-plan{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font:650 .8rem system-ui}
+ #map-inspector .sf-pick,#map-inspector #station-details-panel .sf-plan,#map-inspector .sf-fit[data-compact-fit]{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font:650 .8rem system-ui}
  #map-inspector .sf-pick{width:auto;flex:none}
- #map-inspector #station-details-panel .sf-plan{margin-top:8px}
+ #map-inspector #station-details-panel .sf-plan,#map-inspector .sf-fit[data-compact-fit]{margin-top:8px}
 }
+
+[data-journey-fit-state]:empty,[data-fit-service-status]:empty{display:none}

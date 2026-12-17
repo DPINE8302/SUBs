@@ -1,5 +1,6 @@
 import {normalizeSpeedZones,type SpeedZone} from './rail-speed-zones.ts';
 import {ACTIVE_CITY,CITY_SANDBOX_NYC} from './city-profile.ts';
+import {parseLaunchSelection} from './launch-selection.ts';
 import {careerSaveKey,restoreCareerClock,CAREER_RULES,type CareerClock} from './career-finance.ts';
 import { fareCents, DEFAULT_FARE_CENTS, type FareCents } from './fare-policy.ts';
 import { normalizeFunding, type CityFunding } from './city-funding.ts';
@@ -8,12 +9,12 @@ export const SANDBOX_DRAFT_KEY='subway-builder.layout.v1';
 export const RUSH_DRAFT_KEY='bangkok-transit.rush.v1';
 export const ARL_DRAFT_KEY='bangkok-transit.arl2018.v1';
 export const RUSH_BASELINE_KEY='bangkok-transit.rush-baseline.v1';
-const launchParams=new URLSearchParams(typeof location==='undefined'?'':location.search);
-const currentChallenge=launchParams.get('challenge');
-export const CAREER_MODE=!currentChallenge&&launchParams.get('rules')==='career';
+const launch=parseLaunchSelection(typeof location==='undefined'?'':location.search,ACTIVE_CITY);
+export const ACTIVE_CHALLENGE=launch.challenge;
+export const CAREER_MODE=launch.career;
 // Use the canonical loaded-city ID; add each newly supported city to this registry.
 export const CAREER_CITY=ACTIVE_CITY;
-export const DRAFT_KEY=currentChallenge==='rush'?RUSH_DRAFT_KEY:currentChallenge==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):ACTIVE_CITY==='new-york'?CITY_SANDBOX_NYC:SANDBOX_DRAFT_KEY;
+export const DRAFT_KEY=ACTIVE_CHALLENGE==='rush'?RUSH_DRAFT_KEY:ACTIVE_CHALLENGE==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):ACTIVE_CITY==='new-york'?CITY_SANDBOX_NYC:SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
 const MAX_POINTS_PER_LINE = 500;

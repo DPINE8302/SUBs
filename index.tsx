@@ -23,10 +23,12 @@ import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding'
 import type {ModeCounts} from './sandbox-demand';
 import {CORRIDOR,emptyRush,finishedRun,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
+import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 
 
 import maplibregl from 'maplibre-gl';
 import { SchematicMap } from './schematic-map';
+import {captureMapView,type MapView} from './map-handoff';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
@@ -39,6 +41,11 @@ import type {DispatchReliability} from './dispatch-summary';
 import {manualSaveKey,manualSaveMessage} from './save-shortcut';
 import type {SaveOutcome} from './save-shortcut';
 import {trackGuidance} from './track-guidance';
+import {serviceBounds,serviceFitInsets} from './service-fit';
+import {planReply,timingExplanation} from './journey-freshness';
+import type {TimingSource} from './journey-freshness';
+import {BlueprintMemory} from './blueprint-memory';
+import './blueprint-memory.css';
 import {STARTER_LOCAL_TRAINS} from './operating-lab';
 import { surveyCaption, QUOTE_FORMATTER } from './construction-quote';
 import { surveyClient } from './construction-survey-client';
@@ -122,6 +129,8 @@ let fleetChangeMessage = '';
 // UI Interaction State
 let drawingLinePoints: number[][] = [];
 let draftUndo:number[][][]=[],draftRedo:number[][][]=[],moveDraftHandle=-1;
+const blueprintMemory=new BlueprintMemory();
+let blueprintCard:HTMLElement|undefined;
 let hoveredStationId: number | string | null = null;
 let lastStationQueues: { [key: string]: number } = {};
 let selectedLineId: number | string | null = null;
@@ -132,7 +141,9 @@ let selectedDemandPointCoords: number[] | null = null;
 // Journey Planner State
 let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
-let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string} | null = null;
+let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string;
+    plannedAt?:number;timingSource?:TimingSource} | null = null;
+let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,dispatchRevision=0;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
 const NYC_MODE=ACTIVE_CITY==='new-york';
@@ -147,6 +158,7 @@ let rushCapitalBudget=RUSH_BUDGET;
 let rushStarted=false;
 let rushPlan:RushPlan|undefined;
 let rushOperations:RushOperations|undefined;
+let rushFirstStudy:ReturnType<typeof previewRushSetup>=null;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
 let journeyRequest=0;
@@ -348,7 +360,7 @@ function updateCostDisplay() {
         'Only placed points are billed. The cursor is a guide.';
     const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:seekAlignment().problems[0],
         waterBlocked:blocked,surveyPending:pending,overBudget:over,ready:review.ready});
-    if(mapPrice){mapPrice.textContent=guidance.priceLabel||formatCurrency(q.total);
+    if(mapPrice){mapPrice.textContent=guidance.reason==='budget'?guidance.priceLabel+' · '+formatCurrency(q.total):guidance.priceLabel||formatCurrency(q.total);
         mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
     const angles=document.querySelector<HTMLElement>('[data-alignment-review]');
     if(angles)angles.textContent=hasLine?[
@@ -393,7 +405,7 @@ function storeLayout():SaveOutcome {
 
 function runManualSave(){
     const result=storeLayout();
-    const message=manualSaveMessage(result,drawingLinePoints.length);
+    const message=manualSaveMessage(result,drawingLinePoints.length||Number(!!blueprintMemory.summary),result==='saved'?draftStatus.textContent??undefined:undefined);
     draftStatus.textContent=message;
     showBanner(message,'metro-manual-save',result==='saved'?'info-banner':'error-banner',result==='saved'?6000:12000);
 }
@@ -620,6 +632,19 @@ function fitCityCorridor(){
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:panelOpen?(leftPanelContainer?.offsetWidth||285)+45:80,right:125},duration:0});
 }
+function fitServiceOnMap(){
+    if(!map?.getCanvas)return;
+    const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
+    const region=serviceBounds(lines.features,selectedLineId);
+    const padding=serviceFitInsets(map.getCanvas().getBoundingClientRect(),panelOpen?leftPanelContainer.getBoundingClientRect():null);
+    if(!region||!padding){
+        if(status)status.textContent=!region?'There is no built track to fit.':'Not enough map space to fit the route with this panel open. Zoom out or close the panel to explore it.';
+        return;
+    }
+    const bounds=new maplibregl.LngLatBounds([region.west,region.south],[region.east,region.north]);
+    map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:15,bearing:map.getBearing?.(),pitch:map.getPitch?.()});
+    if(status)status.textContent=tracksToggle?.checked?'':'Track lines are hidden. Enable Tracks in Layers to see them.';
+}
 function setStarterPreview(show:boolean){
     if(!map?.getLayer('starter-preview-rail'))return;
     // Visibility only: this source is never passed to simulation, hit tests, exports or saves.
@@ -741,6 +766,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
             persist, additive,
         }
     });
+    invalidateTrip();
     if (persist) storeLayout();
     refreshTrackSpeeds();
     refreshSix();
@@ -749,7 +775,17 @@ function updateSimulationNetwork(persist = true, additive = false) {
     renderFirstService();
 }
 
+function renderBlueprintMemory(){
+    if(!blueprintCard)return;
+    const summary=blueprintMemory.summary;
+    blueprintCard.hidden=!summary;
+    if(!summary)return;
+    const title=blueprintCard.querySelector('p')!;
+    const note=`Unbuilt track paused · ${summary.points} point${summary.points===1?'':'s'}${summary.canRedo?' · redo available':''}`;
+    if(title.textContent!==note)title.textContent=note;
+}
 function updateDrawingUIState() {
+    renderBlueprintMemory();
     if(finder)finder.trigger.disabled=!map?.getSource('stations')||mode!=='none';
     if (undoPointBtn) undoPointBtn.disabled = drawingLinePoints.length < 1;
     const handlePicker=document.querySelector<HTMLSelectElement>('[data-draft-handle]');
@@ -779,7 +815,7 @@ function updateDrawingUIState() {
     };
     if(mode!=='draw-track'){
         if(modeHint.textContent!==hints[mode])modeHint.textContent=hints[mode];
-        const mapText=mode==='none'?(RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
+        const mapText=mode==='none'?(blueprintMemory.summary?'Unbuilt track paused. Open Build to resume.':RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
         if(mapHint&&mapHint.textContent!==mapText)mapHint.textContent=mapText;
     }
     uiContainer.dataset.tool=mode;
@@ -889,8 +925,9 @@ function renderStationDetails(){
             watchInspector();renderStationDetails();stationDetailsPanel.scrollTop=0;
         });
         stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
-            setLeftPanelMode('journey-planner');journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
-            journeyDestination=null;journeyResult=null;renderJourneyPlannerPanel();finder.open('destination');
+            clearJourney();
+            journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
+            setLeftPanelMode('journey-planner');renderJourneyPlannerPanel();finder.open('destination');
         };
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach(button=>button.onclick=()=>{
             setLeftPanelMode('route-details');setSelectedLine(Number(button.dataset.stationService));
@@ -932,13 +969,16 @@ function renderMapActions(){
 }
 
 function setLeftPanelMode(newMode: LeftPanelMode) {
-    if(leftPanelMode===newMode&&newMode!=='construction'){showPanel(true);return;}
+    if(leftPanelMode===newMode&&(newMode!=='construction'||mode==='draw-track')){
+        showPanel(true);if(newMode==='journey-planner')resumeTripView();return;
+    }
     if(newMode!=='station-details'&&selectedStationId!==null){
         if(map?.getSource('stations'))map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
         selectedStationId=null;
     }
     const changedWorkspace=leftPanelMode!==newMode;
     if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
+    if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner')hideTripMap();
     leftPanelMode = newMode;
     
     constructionPanel.classList.toggle('active', leftPanelMode === 'construction');
@@ -956,8 +996,8 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     plannerBtn.classList.toggle('active', leftPanelMode === 'journey-planner');
     analyticsBtn.classList.toggle('active', leftPanelMode === 'route-details' || leftPanelMode === 'demand-details');
 
-    // Reset interaction mode
-    setMode('none');
+    // Inspection is not a discard action. Park unbuilt track and its edit history.
+    setMode('none','workspace');
     
     // Reset selections when changing panel mode
     if (newMode !== 'route-details') {
@@ -965,16 +1005,28 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     }
     if (newMode === 'route-details') renderRouteDetailsPanel();
     if(newMode==='station-details')renderStationDetails();
-    if (newMode !== 'journey-planner') {
-        clearJourney();
-    } else {
-        renderJourneyPlannerPanel();
-    }
+    if(newMode==='journey-planner')resumeTripView();
 }
 
-function setMode(newMode: Mode) {
+function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     if (!map) return;
     if(ARL_MODE&&['place-station','draw-track','delete'].includes(newMode))return;
+    if(newMode==='draw-track'&&intent!=='resume'&&blueprintMemory.summary){
+        // Clicking a tool is not consent to spend or replace the paused alignment.
+        if(leftPanelMode!=='construction')setLeftPanelMode('construction');
+        showPanel(true);renderBlueprintMemory();
+        blueprintCard?.querySelector<HTMLButtonElement>('[data-blueprint-resume]')?.focus();
+        return;
+    }
+    if(mode==='draw-track'&&newMode!=='draw-track'){
+        if(intent==='workspace'||newMode!=='none')blueprintMemory.suspend({points:drawingLinePoints,undo:draftUndo,redo:draftRedo,moveHandle:moveDraftHandle});
+        else blueprintMemory.discard();
+    }
+    if(intent==='resume'){
+        const draft=blueprintMemory.resume();
+        if(!draft)return;
+        drawingLinePoints=draft.points;draftUndo=draft.undo;draftRedo=draft.redo;moveDraftHandle=draft.moveHandle;
+    }
     
     if (hoveredStationId) {
         map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: false });
@@ -1004,6 +1056,7 @@ function setMode(newMode: Mode) {
     
     if(mode !== 'draw-track') {
         drawingLinePoints = [];draftUndo=[];draftRedo=[];moveDraftHandle=-1;
+        if(costDisplay)delete costDisplay.dataset.quoteTotal;
         updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         for(const source of ['drawing-line','blueprint-conflicts','blueprint-speeds'])
             updateDataSource(source,{type:'FeatureCollection',features:[]});
@@ -1178,6 +1231,7 @@ function setPlaying(play: boolean) {
         rushStarted=true;
         const line=lines.features.find(l=>l.id===1);
         rushPlan=line?{fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
+        if(rushPlan&&!rushBaseline)rushFirstStudy=previewRushSetup(rushPlan);
     }
     isPlaying = play;
     const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
@@ -1252,22 +1306,25 @@ function requestDrive(){
         origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates}});
     renderJourneyPlannerPanel();
 }
+function hideTripMap(){
+    for(const source of ['journey-points','journey-walk','journey-route','journey-road','journey-full-walk'])
+        updateDataSource(source,{type:'FeatureCollection',features:[]});
+}
 function clearJourney() {
     clearDrive();
     journeyOrigin = null;
     journeyDestination = null;
     journeyResult = null;
+    tripNeedsRefresh=false;tripChecking=false;tripAutoRetry=true;
     journeyRequest++;
-    updateDataSource('journey-points', { type: 'FeatureCollection', features: [] });
-    updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
-    updateDataSource('journey-route', { type: 'FeatureCollection', features: [] });
-    renderJourneyPlannerPanel();
+    hideTripMap();
+    if(leftPanelMode==='journey-planner')renderJourneyPlannerPanel();
 }
 
-function planJourney() {
+function planJourney(retry=false,refreshing=false) {
     if (!journeyOrigin || !journeyDestination) return;
-
-    journeyResult=null;
+    if(!retry)tripAutoRetry=true;
+    journeyResult=null;tripChecking=true;tripNeedsRefresh=refreshing;
     clearDrive();
     updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
@@ -1276,14 +1333,41 @@ function planJourney() {
         payload: {
             origin: journeyOrigin.coordinates,
             destination: journeyDestination.coordinates,
-            request: ++journeyRequest,
+            request: ++journeyRequest,dispatchRevision,
         }
     });
 }
+function invalidateTrip(){
+    dispatchRevision++;
+    if(!journeyOrigin||!journeyDestination)return;
+    journeyRequest++;journeyResult=null;tripChecking=false;tripNeedsRefresh=true;
+    clearDrive();hideTripMap();
+    if(leftPanelMode==='journey-planner'&&panelOpen)resumeTripView();
+    else renderJourneyPlannerPanel();
+}
+function resumeTripView(){
+    if(tripNeedsRefresh&&!tripChecking)planJourney(false,true);
+    if(journeyResult?.route){
+        showJourneyOnMap(journeyResult.route,journeyResult.walkAccess??[]);
+        mapDrivingRoute();mapFullWalk();
+    }
+    renderJourneyPlannerPanel();
+}
 
-function fitDesktopJourney(){
+type JourneyFocusMap=SchematicMap&{focusJourney:()=>boolean};
+function canFitSchematicJourney(value:unknown):value is JourneyFocusMap{
+    return value instanceof SchematicMap&&'focusJourney' in value&&typeof value.focusJourney==='function';
+}
+function fitJourney(){
     const route=journeyResult?.route;
-    if(!route||!map?.getSource('lines')||!matchMedia('(min-width:1100px)').matches)return;
+    if(!route||!map?.getSource('lines'))return;
+    if(canFitSchematicJourney(map)){
+        const fitted=map.focusJourney();
+        const status=journeyPlannerPanel.querySelector('[data-journey-fit-state]');
+        if(status)status.textContent=fitted?'':'Not enough map is visible to fit this trip. Close the inspector or zoom out.';
+        return;
+    }
+    if(!matchMedia('(min-width:1100px)').matches)return;
     const coords=route.legs.flatMap(leg=>leg.coords).concat(
         (journeyResult.walkAccess??[]).flatMap(w=>w.coords),
         journeyOrigin?[journeyOrigin.coordinates]:[],journeyDestination?[journeyDestination.coordinates]:[]);
@@ -1707,6 +1791,7 @@ function changeFleet(line:Feature<LineString>,delta:number){
     fleetChangeMessage=count<(serviceCounts[String(line.id)]?.active??count)
         ? 'Trains leave service at a terminal after everyone gets off.' : '';
     simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
+    invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
@@ -1739,8 +1824,38 @@ function renderRush(){
         const value=rushState.done?(passed?'Met':'Missed'):'';
         if(status.textContent!==value)status.textContent=value;
     }
-    write('[data-rush-fleet]',line?String(fleetSize(line.properties.fleet)):'—');
-    read('.rush-rules').hidden=rushState.done;
+    const fleet=line?fleetSize(line.properties.fleet):0;
+    write('[data-rush-fleet]',fleet?String(fleet):'—');
+    write('[data-rush-fleet-unit]',fleet===1?' train':' trains');
+    const firstSetup=!rushStarted&&!rushBaseline&&!!line;
+    read('[data-rush-preflight]').hidden=!firstSetup;
+    read('.rush-metrics').hidden=firstSetup;
+    read('[data-rush-study]').hidden=!rushState.done||!rushFirstStudy;
+    read('.rush-rules').hidden=rushState.done||firstSetup;
+    if(firstSetup&&line){
+        const study=previewRushSetup({fleet,interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())});
+        read('[data-rush-test-metrics]').hidden=!study;
+        if(study){
+            const {trial,alternative}=study;
+            write('[data-rush-study-slots]',trial.served+'/'+trial.scheduled+' slots ran');
+            write('[data-rush-study-arrived]',trial.arrived+'/'+RUSH_RIDERS+' on time');
+            write('[data-rush-study-share]',(100*trial.rail/RUSH_COHORT).toFixed(1)+'% rail');
+            write('[data-rush-study-cash]',formatLedger(study.closingCents/100)+' estimated closing cash');
+            write('[data-rush-study-target]',study.clearsTargets?'Test met all goals':'Test missed a goal');
+            const example=study.capital>0?
+                `At the same interval, a second train served ${alternative.arrived-trial.arrived} more on time in testing. ${study.alternativeClosingCents>=0?'It costs $18M to add.':'At your balance the tested plan would still run out of cash.'}`:
+                trial.arrived===alternative.arrived?
+                    'One train can only do so much. Three- and six-minute slots both delivered 147 riders, even though more slots were requested at three minutes.':
+                    `Same two trains: three-minute slots delivered 10 more riders, but cost ${formatLedger(Math.abs(alternative.netCents-trial.netCents)/100)} more after fares that morning.`;
+            write('[data-rush-study-learning]',example);
+        }else write('[data-rush-study-learning]','No recorded trial for this setup. Run it to measure departures, arrivals, rail share and cash.');
+    }
+    if(rushState.done&&rushFirstStudy){
+        const matched=rushStudyMatched(rushFirstStudy,rushState,rushOperations,simulationProgress.budget);
+        write('[data-rush-study]',matched
+            ?`Your run matched the trial: ${rushFirstStudy.trial.served}/${rushFirstStudy.trial.scheduled} scheduled slots and ${rushState.arrived} on-time arrivals.`
+            :'Your setup trial and measured run differed. Use the actual result above.');
+    }
     const explain=read('[data-rush-operations]');
     explain.hidden=!rushState.done||!rushOperations;
     if(rushState.done&&rushOperations){
@@ -1752,11 +1867,33 @@ function renderRush(){
     }
     write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.`:
         rushStarted?'Choices are set for this run. Change them after the result.':'Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.');
-    write('[data-rush-next]',!report.checks.budget?'Keep enough cash for operating costs after buying trains.':
-        !report.checks.railShare?`Rail fell ${report.choicesShort} choices short. Shorter departure slots do not help if no train is ready. Try another train if cash allows.`:
-        !report.checks.arrivals?`Rail drew enough riders, but ${report.journeysShort} more needed to arrive by 07:35. Try deploying the fleet more frequently.`:
-        'All three targets met. Try a different plan to see if you can meet them for less.');
     const recap=read('[data-rush-debrief]');recap.hidden=!rushState.done;
+    if(rushStarted)read('[data-rush-setup-note]').hidden=true;
+    const target=read('[data-rush-recommended]'),tryButton=read('[data-rush-try]') as HTMLButtonElement;
+    if(rushState.done){
+        const coach=adviseRush(rushState,rushPlan,rushOperations);
+        target.hidden=tryButton.hidden=true;
+        if(coach.kind==='fleet'||coach.kind==='economy'){
+            const {from,recommended:next}=coach,match=next.trial;
+            write('[data-rush-next]',coach.kind==='fleet'
+                ?`Your train covered ${from.served} of ${from.scheduled} requested slots. A second train can cover more of the same slots without shortening the schedule.`
+                :`You can still meet all three goals at six-minute slots. On this corridor that meant ${from.arrived-match.arrived} fewer arrivals than three-minute slots, but ${formatLedger((match.netCents-from.netCents)/100)} less operating loss.`);
+            target.hidden=tryButton.hidden=false;
+            write('[data-rush-recommend-goals]',`${match.arrived}/${RUSH_RIDERS} arrivals · ${(match.rail/RUSH_COHORT*100).toFixed(0)}% rail · ${match.served}/${match.scheduled} slots run`);
+            write('[data-rush-recommend-cash]',`${formatLedger(next.nextOpeningCents/100)} opening ${formatLedger(match.netCents/100,true)} operations = ${formatLedger(next.closingCents/100)} closing.`);
+            write('[data-rush-try]',coach.kind==='fleet'?'Buy one train for $18M and set up replay':'Set up six-minute replay');
+        }else if(coach.kind==='reserve'){
+            write('[data-rush-next]',`The tested ${coach.trial.fleet}-train, ${coach.trial.interval/60}-minute plan would need ${formatLedger(coach.deficitCents/100)} more opening cash to finish at or above $0. Save the purchase for a better-funded run.`);
+        }else if(coach.kind==='efficient'){
+            write('[data-rush-next]',`This setup cleared all three goals. Three-minute slots with the same fleet served ${coach.alternative.arrived-coach.from.arrived} more riders in testing, at ${formatLedger((coach.from.netCents-coach.alternative.netCents)/100)} more operating loss.`);
+        }else{
+            const missed=rushOperations?.missed;
+            write('[data-rush-next]',!report.checks.budget?'Keep enough cash for operating costs after buying trains.':
+                !report.checks.railShare?`Rail fell ${report.choicesShort} choices short.${missed!==null&&missed!==undefined&&missed>0?` ${missed} terminal slots went unused. Try one fleet change, not a shorter interval and more trains at once.`:' Try one change so you can see what affects mode choice.'}`:
+                !report.checks.arrivals?`Rail drew enough riders, but ${report.journeysShort} more needed to arrive by 07:35. Test one departure change.`:
+                'All three targets met. Compare one setting at a time to see which changes the result.');
+        }
+    }
     const interval=read('[data-rush-interval]') as HTMLSelectElement;
     interval.disabled=!line||rushStarted;
     interval.value=String(departureInterval(line?.properties.interval));
@@ -1808,20 +1945,15 @@ function renderRush(){
     rushCard.dataset.outcome=rushState.done?(rushState.passed?'pass':'fail'):'active';
 }
 function prepareRush(replay=false){
-    rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined;
+    rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined; rushFirstStudy=null;
     const disclosure=rushCard?.querySelector<HTMLDetailsElement>('[data-rush-operations]');if(disclosure)disclosure.open=false;
     if(!replay)rushCapitalBudget=RUSH_BUDGET;
     simulationProgress=rushOpeningProgress(rushCapitalBudget);
     updateProgressDisplay();
     simulationWorker.postMessage({type:'SET_RUSH',payload:{enabled:true}});
     simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
-    if(!replay&&lines.features.length===0&&stations.features.length===0){
-        const coords=CORRIDOR.map(s=>s.coords);
-        loadScenario(normalizeLayout({
-            stations:CORRIDOR.map(s=>({id:s.id,type:'Feature',geometry:{type:'Point',coordinates:s.coords},properties:{id:s.id,name:s.name,cost:0}})),
-            lines:[{id:1,type:'Feature',geometry:{type:'LineString',coordinates:coords},properties:{id:1,color:'#007B6B',fleet:1,interval:360,cost:0}}]
-        }),true);
-    }else updateSimulationNetwork(false);
+    if(!replay&&lines.features.length===0&&stations.features.length===0)loadScenario(rushStarterLayout(),true);
+    else updateSimulationNetwork(false);
     storeLayout();renderRush();
 }
 function renderArl(){
@@ -1912,20 +2044,37 @@ function renderRushEntry(){
       <p>This is a fixed, fictional 500-trip morning. Choices are released until 07:25; trains run until 07:35. A retry keeps your tracks and purchased trains, but removes the last run’s fares and costs.</p>
     </details>
     <div class="rush-setup">
-      <div class="rush-setup-item"><small>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M"><span data-rush-fleet></span><span aria-hidden="true">＋</span></button></div>
+      <div class="rush-setup-item"><small>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M"><span><b data-rush-fleet></b><span data-rush-fleet-unit></span></span><span aria-hidden="true">+ Buy</span></button></div>
       <label class="rush-setup-item"><small>Terminal departures</small><select data-rush-interval aria-label="Rush hour departure interval">${INTERVAL_OPTIONS.map(n=>`<option value="${n}">${n?`Every ${n/60} min`:'Automatic'}</option>`).join('')}</select></label>
     </div>
+    <section class="rush-preflight" aria-labelledby="rush-preflight-title" data-rush-preflight hidden>
+      <h4 id="rush-preflight-title">Trial for these settings</h4><small>Recorded on the same 500 fictional trips, not your live result.</small>
+      <div role="status" aria-atomic="true">
+        <div data-rush-test-metrics hidden><p class="rush-test-metrics"><span data-rush-study-slots></span><span data-rush-study-arrived></span><span data-rush-study-share></span></p>
+        <p class="rush-test-cash"><b data-rush-study-target></b> <span data-rush-study-cash></span></p></div>
+        <p data-rush-study-learning></p>
+      </div>
+    </section>
     <div class="rush-metrics">
       <div data-rush-goal="arrivals"><small>Arrived by rail</small><strong data-rush-arrivals></strong><span data-rush-check></span></div>
       <div data-rush-goal="railShare"><small>Chose rail</small><strong data-rush-share></strong><span data-rush-check></span></div>
       <div data-rush-goal="budget"><small>Cash left</small><strong data-rush-budget></strong><span data-rush-check></span></div>
     </div>
+    <div class="rush-debrief" data-rush-debrief hidden>
+      <strong>Your next move</strong><p data-rush-next></p>
+      <div class="rush-trial" data-rush-recommended hidden><small>Tested on this corridor · same 500 trips</small>
+        <p class="rush-trial-goals" data-rush-recommend-goals></p><p data-rush-recommend-cash></p>
+      </div>
+      <button type="button" class="rush-coach" data-rush-try aria-describedby="rush-try-note" hidden></button>
+      <span class="rush-sr" id="rush-try-note">Starts a new setup, keeps the comparison, and does not run the simulation until you press Run.</span>
+    </div>
     <button type="button" class="rush-primary" data-rush-run>Run rush hour</button>
+    <p class="rush-study-result" data-rush-study hidden></p>
     <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p><p data-rush-experiment hidden></p><dl class="rush-two-plans" data-rush-two-plans hidden>
         <div><dt>First run</dt><dd data-rush-prior-ops></dd></div><div><dt>This run</dt><dd data-rush-current-ops></dd></div>
       </dl></div>
     <div class="rush-rundown"><small data-rush-intake></small><p data-rush-trips></p></div>
-    <div class="rush-debrief" data-rush-debrief hidden><strong>Your next move</strong><p data-rush-next></p></div>
+    <p class="rush-setup-note" data-rush-setup-note role="status" hidden></p>
     <details class="rush-rules" data-rush-operations hidden><summary>Departures and operating costs</summary><p data-rush-slots></p><p data-rush-cashdetail></p></details>
     <div class="rush-links"><a href="?city=bangkok&map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
     constructionPanel.appendChild(rushCard);
@@ -1940,6 +2089,24 @@ function renderRushEntry(){
     rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
         if(rushState.done){prepareRush(true);rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();return;}
         setPlaying(!isPlaying);
+    };
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-try]')!.onclick=()=>{
+        const coach=adviseRush(rushState,rushPlan,rushOperations);
+        const line=lines.features.find(l=>l.id===1);
+        if(coach.kind!=='fleet'&&coach.kind!=='economy')return;
+        if(!line||!rushPlan||rushNetworkKey(currentLayout())!==rushPlan.network||
+            fleetSize(line.properties.fleet)!==rushPlan.fleet||departureInterval(line.properties.interval)!==rushPlan.interval||
+            rushCapitalBudget!==rushPlan.opening){
+            showErrorBanner('The setup changed since the result. Set up another run to compare your current plan.');return;
+        }
+        prepareRush(true);
+        if(coach.kind==='fleet')changeFleet(line,1);
+        else changeInterval(line,coach.recommended.trial.interval);
+        const message=rushCard!.querySelector<HTMLElement>('[data-rush-setup-note]')!;
+        message.hidden=false;
+        message.textContent=coach.kind==='fleet'?'Second train purchased. Departure slots unchanged. Press Run to compare.':
+            'Six-minute slots set. Fleet unchanged. Press Run to compare.';
+        rushCard!.querySelector<HTMLElement>('[data-rush-run]')?.focus();
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
         try{suppressSave=true;localStorage.removeItem(DRAFT_KEY);localStorage.removeItem(RUSH_BASELINE_KEY);window.location.reload();}catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
@@ -1974,9 +2141,11 @@ function removeExpress(line:Feature<LineString>){
 function changeInterval(line:Feature<LineString>,value:number){
     if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
-    if(departureInterval(line.properties.interval)!==interval)estimateFare=emptyFareComparison();
+    const changed=departureInterval(line.properties.interval)!==interval;
+    if(changed)estimateFare=emptyFareComparison();
     line.properties.interval=interval;
     simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
+    if(changed)invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
@@ -2016,8 +2185,9 @@ function renderRouteDetailsPanel() {
         routePanelSignature = lineSignature;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
-            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>${NYC_MODE&&lines.features.length?'<button type="button" class="sf-plan" data-fit-city>Fit L corridor on map</button>':''}
-            ${options ? `<label class="fleet-picker route-chooser">Route <select aria-label="Choose a line"><option value="">All routes</option>${options}</select></label>` :
+            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>
+            ${options ? `<label class="fleet-picker route-chooser">Route <select aria-label="Choose a line"><option value="">All routes</option>${options}</select></label>
+            <button type="button" class="sf-plan sf-fit" data-compact-fit="true" data-fit-city>${line?`Fit ${escapeHtml(serviceName(line))} on map`:'Fit built network on map'}</button><p class="mode-hint" data-fit-service-status role="status"></p>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
             ${line?`<section class="line-account" aria-label="Selected line accounts">
                 <header><strong>${escapeHtml(serviceName(line))}</strong><span>THIS SESSION</span></header>
@@ -2072,6 +2242,7 @@ function renderRouteDetailsPanel() {
                 <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
                 <div><dt>Avg. platform wait</dt><dd data-platform-wait></dd></div></dl>
                 <p class="mode-hint schedule-summary" data-slot-summary></p>
+                <p class="mode-hint route-signal-summary" data-signal-summary hidden></p>
                 <details class="departure-log"><summary>Recent terminal departures</summary><div data-departures></div></details>
             </div>
             <button type="button" data-map-ridership aria-pressed="${mapRidership}">${mapRidership?'Hide ridership map':'Show ridership map'}</button>
@@ -2101,7 +2272,10 @@ function renderRouteDetailsPanel() {
             updateRidershipVisibility();renderRouteDetailsPanel();
         };
         const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
-        if(farePicker)farePicker.onchange=()=>simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
+        if(farePicker)farePicker.onchange=()=>{
+            simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
+            invalidateTrip();
+        };
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
         if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
         const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');
@@ -2149,7 +2323,7 @@ function renderRouteDetailsPanel() {
         }
     }
     const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');
-    if(fit)fit.onclick=()=>requestAnimationFrame(fitCityCorridor);
+    if(fit)fit.onclick=()=>requestAnimationFrame(fitServiceOnMap);
     updateFundingDisplay();
     if (!line) return;
     const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
@@ -2180,8 +2354,12 @@ function renderRouteDetailsPanel() {
     setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
     setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
     setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
-    const signalMessage=(running.signalSeconds||running.signalHeld||running.runningLimited)?' Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Terminal delay: '+formatNumber(running.signalSeconds??0)+' train-s at signal.':'';
-    setText('[data-slot-summary]',terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber)+signalMessage);
+    const signalMessage=(running.signalSeconds||running.signalHeld||running.runningLimited)?
+        'Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Total signal wait across trains: '+formatNumber(running.signalSeconds??0)+' s.':'';
+    setText('[data-slot-summary]',terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber));
+    setText('[data-signal-summary]',signalMessage);
+    const signalRow=container.querySelector<HTMLElement>('[data-signal-summary]')!;
+    signalRow.hidden=!signalMessage;
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
     const departs=(running.recent??[]).slice().reverse();
     const rowsLog=departs.map(d=>{
@@ -2249,6 +2427,7 @@ function receiveCohortPath(type:string,payload:any){
     if(payload.request!==cohortMapRequest||leftPanelMode!=='demand-details'||!panelOpen)return;
     const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
     if(type==='JOURNEY_PLAN_RESULT'){
+        if(payload.stale){if(status)status.textContent='Service changed while checking. Select Transit to try again.';return;}
         if(payload.route){showJourneyOnMap(payload.route,payload.walkAccess??[]);if(status)status.textContent='Transit path shown · simulated service.';}
         else if(status)status.textContent='No connected transit path in this network.';
         return;
@@ -2279,10 +2458,10 @@ function showCohort(data:CohortInspector|null){
         select:(work,reverse)=>{if(data)requestCohort(data.home.coords,data.home.id,work,reverse);},
         overlay:mode=>{if(data)drawCohortOverlay(data,mode);},
         plan:(from,to)=>{
-            setLeftPanelMode('journey-planner');
+            clearJourney();
             journeyOrigin={type:'Point',coordinates:[...from]};
             journeyDestination={type:'Point',coordinates:[...to]};
-            planJourney();renderJourneyPlannerPanel();
+            setLeftPanelMode('journey-planner');planJourney();renderJourneyPlannerPanel();
         }
     });
     if(data&&data.home.id!==data.work?.id){
@@ -2349,9 +2528,14 @@ function renderJourneyPlannerPanel() {
     const destText=at(journeyDestination)?.properties.name ?? (journeyDestination?'Selected on map':'Pick destination on map');
     const hasBoth=!!(journeyOrigin&&journeyDestination);
     let resultHtml=`<div class="placeholder">${hasBoth?'Finding a route…':'Pick where the trip starts and ends.'}</div>`;
+    if(hasBoth&&tripNeedsRefresh)resultHtml=`<div class="placeholder" role="status" data-trip-refresh>
+      ${tripChecking?'Service changed. Checking this trip again…':'Service changed. Recheck this trip for current timings.'}
+      ${tripChecking?'':'<button type="button" data-trip-replan>Recheck trip</button>'}</div>`;
     if(journeyResult?.reason) resultHtml=`<div class="placeholder" role="status">${escapeHtml(journeyResult.reason)}</div>`;
     if(journeyResult?.route){
         const {route}=journeyResult;
+        const timing=timingExplanation(journeyResult.timingSource);
+        const planned=journeyResult.plannedAt;
         const walking=(journeyResult.walkToStationTime??0)+(journeyResult.walkFromStationTime??0)+route.transferTime;
         const changes=Math.max(0,route.legs.length-1);
         const walks=journeyResult.walkAccess??[];
@@ -2363,6 +2547,7 @@ function renderJourneyPlannerPanel() {
             <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+(route.homeWait??0)+walking)}</strong>
                 <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
             <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Platform ${formatJourneyTime(route.waitTime)}</span>${route.homeWait?`<span>Leave later ${formatJourneyTime(route.homeWait)}</span>`:''}<span>Walk ${formatJourneyTime(walking)}</span></div>
+            ${timing?`<p class="mode-hint" data-journey-timing="${escapeHtml(journeyResult.timingSource)}">${timing}${typeof planned==='number'&&Number.isFinite(planned)?` Checked at ${formatBoardingClock(planned)} game time.`:''}</p>`:''}
             ${mapped||estimated?`<p class="mode-hint" data-walk-status>${mapped?'Dotted lines: mapped walks on <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. ':''}${estimated?'Some walking distances are straight-line estimates outside mapped coverage.':''}</p>`:''}
             <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
                 const color=lines.features.find(l=>l.id===leg.lineId)?.properties.color;
@@ -2372,7 +2557,7 @@ function renderJourneyPlannerPanel() {
                 <div><strong>${stationName(leg.fromStationId)} → ${stationName(leg.toStationId)}</strong>
                 <small>${i?((route.legs[i-1].toStationId!==leg.fromStationId?'Transfer '+formatJourneyTime(leg.transferTime)+' · ':'Change at ')+stationName(leg.fromStationId)+' · '):''}${(leg.forecastBoarding??leg.scheduledBoarding)!==undefined?'Board ~'+formatBoardingClock((leg.forecastBoarding??leg.scheduledBoarding)!)+' · ':''}${formatJourneyTime(leg.rideTime)} ride</small></div></li>`;
             }).join('')}</ol>
-            <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:route.legs.some(l=>l.scheduledBoarding!==undefined)?'Boarding times use planned terminal slots. Full or late trains can change them.':'Waiting time is estimated from the fleet and service frequency.'}</p>
+            <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:timing?'':route.legs.some(l=>l.scheduledBoarding!==undefined)?'Times shown beside a leg are estimated from planned terminal slots.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
     if(hasBoth&&journeyResult&&!RUSH_MODE){
@@ -2403,6 +2588,8 @@ function renderJourneyPlannerPanel() {
         <div class="journey-actions">${example?'<button id="example-trip-btn" class="primary">Try demo trip</button>':''}<button id="clear-journey-btn">Clear</button></div>
         <div id="journey-results-container">${resultHtml}</div>`;
     container.querySelectorAll<HTMLButtonElement>('[data-pick-station]').forEach(b=>b.onclick=()=>finder.open(b.dataset.pickStation as 'origin'|'destination'));
+    const recheck=container.querySelector<HTMLButtonElement>('[data-trip-replan]');
+    if(recheck)recheck.onclick=()=>resumeTripView();
     document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
     document.getElementById('clear-journey-btn').onclick=clearJourney;
@@ -2418,8 +2605,11 @@ function renderJourneyPlannerPanel() {
     if(toggle)toggle.onclick=()=>{driveVisible=!driveVisible;mapDrivingRoute();renderJourneyPlannerPanel();
         container.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});};
     if(journeyResult?.route){
-        const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitDesktopJourney;
-        container.querySelector('.journey-result')!.append(fit);
+        const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitJourney;
+        if(canFitSchematicJourney(map))fit.dataset.compactFit='true';
+        const fitState=document.createElement('p');fitState.className='mode-hint';fitState.dataset.journeyFitState='';fitState.setAttribute('role','status');
+        const trip=container.querySelector('.journey-result')!;
+        trip.querySelector('.journey-summary')?.after(fit,fitState);
     }
     const demo=document.getElementById('example-trip-btn');
     if(demo)demo.onclick=()=>{
@@ -2430,7 +2620,7 @@ function renderJourneyPlannerPanel() {
     const features=[];
     if(journeyOrigin)features.push({type:'Feature',geometry:journeyOrigin,properties:{type:'origin'}});
     if(journeyDestination)features.push({type:'Feature',geometry:journeyDestination,properties:{type:'destination'}});
-    updateDataSource('journey-points',{type:'FeatureCollection',features});
+    if(leftPanelMode==='journey-planner')updateDataSource('journey-points',{type:'FeatureCollection',features});
 }
 
 function renderUI() {
@@ -2535,7 +2725,7 @@ function renderUI() {
     constructionPanel.appendChild(modeHint);
     const constructionTools = document.createElement('div');
     constructionTools.className = 'tool-grid';
-    constructionPanel.prepend(constructionTools);
+    if(RUSH_MODE&&rushCard)rushCard.after(constructionTools);else constructionPanel.prepend(constructionTools);
 
     buildTrackBtn = document.createElement('button');
     buildTrackBtn.textContent = 'Build tracks';
@@ -2561,6 +2751,19 @@ function renderUI() {
     constructionOptions.id = 'construction-options';
     constructionOptions.style.display = 'none';
     constructionTools.after(constructionOptions);
+    blueprintCard=document.createElement('aside');blueprintCard.className='blueprint-memory';blueprintCard.hidden=true;
+    blueprintCard.setAttribute('aria-label','Paused track draft');
+    blueprintCard.innerHTML='<p></p><div class="blueprint-choice"><button type="button" data-blueprint-resume>Resume track</button><button type="button" data-blueprint-discard>Discard draft</button></div>';
+    constructionTools.after(blueprintCard);
+    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]')!.onclick=()=>{
+        setMode('draw-track','resume');
+        if(panelOpen)constructionOptions.querySelector<HTMLElement>('button:not(:disabled)')?.focus({preventScroll:true});
+        else uiContainer.querySelector<HTMLElement>('button[data-dock-tool="draw-track"]')?.focus({preventScroll:true});
+    };
+    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-discard]')!.onclick=()=>{
+        blueprintMemory.discard();updateDrawingUIState();buildTrackBtn.focus();
+        modeHint.textContent='Unbuilt track discarded. Your saved and operating lines are unchanged.';
+    };
     
     drawingControls = document.createElement('div');
     drawingControls.className = 'drawing-controls';
@@ -3062,8 +3265,33 @@ function readMapSetting(key:string) {
     try { return localStorage.getItem(key); } catch { return null; }
 }
 let mapGeneration = 0;
+let pendingMapView: MapView|null=null;
+function rememberRendererView(){
+    if(uiContainer.dataset.mapReady==='true')pendingMapView=captureMapView(map)??pendingMapView;
+}
+function restoreRendererContext(){
+    if(!map)return;
+    if(pendingMapView){
+        const view=pendingMapView;
+        // Native controls apply their own valid zoom/pitch range. Canvas applies its own limits.
+        try{map.jumpTo(view);pendingMapView=null;}catch{}
+    }
+    if(selectedStationId!==null&&stations.features.some(f=>f.id===selectedStationId)){
+        map.setFeatureState({source:'stations',id:selectedStationId},{selected:true});
+    }
+    if(selectedLineId!==null&&lines.features.some(f=>f.id===selectedLineId)){
+        map.setFeatureState({source:'lines',id:selectedLineId},{selected:true});
+    }
+    const tilt=document.getElementById('atlas-camera-mode');
+    if(tilt){
+        const enabled=(map.getPitch?.()??0)>=1;
+        tilt.textContent=enabled?'2D':'3D';tilt.setAttribute('aria-pressed',String(enabled));
+    }
+}
 function initializeLayers() {
     if (!map || map.getSource('lines')) return;
+    // Source replacement during a style reload must not recenter the current viewport either.
+    rememberRendererView();
     setupMapLayers();
     refreshSix();
     handleLayerToggle();
@@ -3087,10 +3315,14 @@ function initializeLayers() {
         const phone=matchMedia('(max-width:700px)').matches;
         map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
     }
+    restoreRendererContext();
 }
 function startSchematic() {
     ++mapGeneration;
     if (map instanceof SchematicMap) return;
+    rememberRendererView();
+    const continuingView=pendingMapView!==null;
+    uiContainer.dataset.mapReady='false';
     removePracticeSites();
     if (map) { const previous=map; map=undefined; previous.remove(); }
     preferredBasemapLoaded=false;
@@ -3103,7 +3335,7 @@ function startSchematic() {
         mapModeButton.textContent='Street map';
         mapModeButton.disabled=false;
         initializeLayers();
-        if(NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
+        if(!continuingView&&NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
             map.setSceneView(lines.features.length?{pitch:40,bearing:0}:
                 {center:[-73.9903,40.735],zoomScale:57000,pitch:45,bearing:-19});
             const camera=document.getElementById('atlas-camera-mode');
@@ -3114,6 +3346,8 @@ function startSchematic() {
 }
 
 async function reloadMap(errorMessage?: string, preferStreet=false) {
+    rememberRendererView();
+    uiContainer.dataset.mapReady='false';
     removePracticeSites();
     if (map) {
         map.remove();
@@ -3328,11 +3562,20 @@ function initSimulationWorker() {
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {
             if(payload.request<0){receiveCohortPath(type,payload);return;}
-            if(payload.request!==journeyRequest||leftPanelMode!=='journey-planner')return;
-            journeyResult = payload;
-            renderJourneyPlannerPanel();
-            if (payload.route) {
-                showJourneyOnMap(payload.route,payload.walkAccess??[]);
+            const outcome=planReply(payload,{request:journeyRequest,dispatchRevision});
+            if(outcome==='ignore')return;
+            tripChecking=false;
+            const viewing=leftPanelMode==='journey-planner';
+            if(outcome==='refresh'){
+                journeyResult=null;tripNeedsRefresh=true;
+                if(viewing&&panelOpen&&tripAutoRetry){tripAutoRetry=false;planJourney(true,true);}
+                if(viewing)renderJourneyPlannerPanel();
+                return;
+            }
+            tripNeedsRefresh=false;journeyResult=payload;
+            if(viewing){
+                renderJourneyPlannerPanel();
+                if(payload.route)showJourneyOnMap(payload.route,payload.walkAccess??[]);
             }
         } else if(type==='FULL_WALK_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}

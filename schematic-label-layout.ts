@@ -3,9 +3,9 @@ export type LabelBounds={left:number;top:number;right:number;bottom:number};
 export type LabelPoint={x:number;y:number};
 export type MapLabel={
     key:string;text:string;
-    kind:'station-label'|'district-label'|'river-label';
+    kind:'station-label'|'district-label'|'river-label'|'journey-label';
     center:LabelPoint; width:number; height:number;
-    priority:number;
+    priority:number;station?:readonly [number,number];
 };
 export type PlacedLabel=MapLabel&{at:LabelPoint;bounds:LabelBounds;offsetIndex:number};
 const areaOffsets=[{x:0,y:0}];
@@ -18,7 +18,7 @@ export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,oc
         const {center:p,height,width}=item;
         if(!Number.isFinite(p.x)||!Number.isFinite(p.y)||width<=0||height<=0||
             p.x<viewport.left||p.x>viewport.right||p.y<viewport.top||p.y>viewport.bottom)continue;
-        const offsets=item.kind==='station-label'?stopOffsets:areaOffsets;
+        const offsets=item.kind==='station-label'||item.kind==='journey-label'?stopOffsets:areaOffsets;
         const last=prior.get(item.key)??0;
         const order=[...(offsets[last]?[last]:[]),...offsets.map((_,i)=>i).filter(i=>i!==last)];
         for(const i of order){
@@ -32,9 +32,9 @@ export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,oc
     return placed;
 }
 
-export type StationLabelTarget={bounds:LabelBounds;anchor:LabelPoint};
-/** Inspecting a caption is equivalent to inspecting its built stop. Edits never use caption geometry. */
-export function stationLabelAnchor(p:LabelPoint,targets:readonly StationLabelTarget[],tool:string|undefined):LabelPoint|undefined {
-    if(tool!=='none')return;
-    return targets.find(({bounds:b})=>p.x>=b.left&&p.x<=b.right&&p.y>=b.top&&p.y<=b.bottom)?.anchor;
+export type StationLabelTarget={bounds:LabelBounds;anchor:LabelPoint;station:readonly [number,number]};
+/** Caption hits use a real built stop only when inspecting or setting a trip endpoint. */
+export function stationLabelTarget(p:LabelPoint,targets:readonly StationLabelTarget[],tool:string|undefined):StationLabelTarget|undefined {
+    if(tool!=='none'&&tool!=='set-origin'&&tool!=='set-destination')return;
+    return targets.find(({bounds:b})=>p.x>=b.left&&p.x<=b.right&&p.y>=b.top&&p.y<=b.bottom);
 }

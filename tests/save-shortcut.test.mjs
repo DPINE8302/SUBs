@@ -15,3 +15,10 @@ test('manual save cannot misreport a rejected write or unfinished geometry',()=>
  assert.match(manualSaveMessage('saved',1),/Unfinished drawing was not saved/);
  assert.match(manualSaveMessage('saved',0),/^Layout, balance, and clock saved/);
 });
+
+test('manual success preserves the active save policy supplied by the writer',()=>{
+ const rush='Rush Hour setup saved. A reload restarts at 07:00.';
+ assert.equal(manualSaveMessage('saved',0,rush),rush);
+ assert.equal(manualSaveMessage('saved',2,rush),rush+' Unfinished drawing was not saved.');
+ assert.doesNotMatch(manualSaveMessage('updated-elsewhere',0,rush),/Rush Hour setup saved/);
+});

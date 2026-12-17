@@ -42,7 +42,8 @@ export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords
         for(let i=0;i<samples.length;i++){const p=samples[i],x=p.x+p.normalX*offset,y=p.y+p.normalY*offset;i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
         ctx.strokeStyle=col;ctx.lineWidth=width;ctx.stroke();
     };
-    if(selected){ctx.globalAlpha=.35;trace(halfWidth*2+4.4,color,mid);ctx.globalAlpha=1;}
+    // Two distinct edges remain legible against basemap details and beneath multiple rails.
+    if(selected)trace(halfWidth*2+6.4,night?'#a9eed3':'#145746',mid);
     trace(halfWidth*2,night?'#15191ed9':'#faf8f5cd',mid);
     for(let i=0;i<paintTracks;i++)trace(size,color,mid+(i-(paintTracks-1)*.5)*step);
 }

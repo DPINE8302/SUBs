@@ -439,3 +439,156 @@ html.atlas-console #ui-container #network-layers .panel-header .ai-layer-close{
 html.atlas-console #ui-container #map-inspector .panel-content{overflow-x:hidden}
 html.atlas-console #ui-container #map-inspector .panel-content>*{min-inline-size:0;max-inline-size:100%}
 html.atlas-console #ui-container #map-inspector .ac-chain{overflow-x:auto;overscroll-behavior-inline:contain;scroll-padding-inline:4px}
+
+/* Construction and service are two states of the same workspace.
+   The compact sheet gives the duplicated title row back to the map. */
+@media(max-width:700px){
+ html.atlas-console{--atlas-flow-sheet:min(clamp(190px,40dvh,340px),var(--atlas-sheet-cap))}
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector{
+   height:var(--atlas-flow-sheet);
+ }
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector .ac-panel-bar{
+   height:51px;
+ }
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector .ac-panel-bar small{
+   position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+ }
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector .inspector-tabs{
+   top:3px;left:5px;right:51px;gap:3px;border:0;padding:0;background:transparent;
+ }
+ html.atlas-console #ui-container[data-panel="open"] #map-inspector .inspector-tabs button{
+   min-width:0;line-height:1.14;padding-inline:4px;text-wrap:balance;
+ }
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector .panel-content{
+   inset:56px 11px 9px;
+ }
+ html.atlas-console #ui-container[data-panel="open"]:is([data-inspector="construction"],[data-inspector="route-details"],[data-inspector="journey-planner"]) #map-inspector .map-dismiss{
+   right:3px;top:3px;
+ }
+ html.atlas-console body:has(#ui-container[data-inspector="route-details"][data-panel="open"]) #map,
+ html.atlas-console body:has(#ui-container[data-inspector="construction"][data-panel="open"][data-tool="draw-track"]) #map{
+   bottom:calc(var(--atlas-stack) + 5px + var(--atlas-flow-sheet));
+ }
+ @media(max-height:500px){
+   html.atlas-console{--atlas-flow-sheet:var(--atlas-sheet-real)}
+ }
+}
+@media(min-width:540px) and (max-width:700px) and (max-height:500px){
+ html.atlas-console body:has(#ui-container[data-inspector="route-details"][data-panel="open"]) #map,
+ html.atlas-console body:has(#ui-container[data-inspector="construction"][data-panel="open"][data-tool="draw-track"]) #map{
+   bottom:var(--atlas-stack);
+ }
+}
+
+/* Dispatch board: keep planning numbers, measured evidence, and timestamps legible
+   without implying a late release is a late rider arrival. */
+html.atlas-console #map-inspector :is(.fleet-card,.line-account){
+ border:1px solid var(--ap-rule);padding:10px;border-radius:7px;background:var(--ap-solid);
+}
+html.atlas-console #map-inspector .fleet-card .fleet-heading{
+ display:flex;align-items:center;justify-content:space-between;gap:6px;
+ border-top:1px solid var(--ap-rule);padding-top:8px;
+}
+html.atlas-console #map-inspector .fleet-card .fleet-controls button{min-width:44px;min-height:44px}
+html.atlas-console #map-inspector .fleet-card :is([data-fleet-target],[data-line-net]){
+ font-variant-numeric:tabular-nums;letter-spacing:-.025em;
+}
+html.atlas-console #map-inspector .fleet-card [data-fleet-target]{font-size:25px}
+html.atlas-console #map-inspector .fleet-card .schedule-picker{
+ display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0;padding:4px 0;
+}
+html.atlas-console #map-inspector .fleet-card .schedule-picker select{
+ max-width:66%;text-overflow:ellipsis;
+}
+html.atlas-console #map-inspector .fleet-metrics{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0;margin:2px 0;border:0;
+}
+html.atlas-console #map-inspector .fleet-metrics>div{
+ min-width:0;padding:6px 7px;background:var(--ap-inset);border:1px solid var(--ap-rule);border-radius:4px;
+}
+html.atlas-console #map-inspector .fleet-metrics>div:nth-child(-n+2){background:transparent}
+html.atlas-console #map-inspector .fleet-metrics :is(dt,dd){overflow-wrap:anywhere}
+html.atlas-console #map-inspector .fleet-metrics dt{margin:0 0 4px;line-height:1.15}
+html.atlas-console #map-inspector .fleet-metrics dd{
+ color:var(--ap-ink);margin:0;font:700 15px/1.15 var(--ap-font);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector .fleet-card [data-slot-summary]{
+ padding:8px 9px;margin:0;border:1px solid var(--ap-rule);border-left:3px solid var(--ap-focus);
+ background:var(--ap-inset);color:var(--ap-ink);font:550 12px/1.45 var(--ap-font);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector .fleet-card .departure-log{margin:0;border-top:1px solid var(--ap-rule)}
+html.atlas-console #map-inspector .fleet-card .departure-log summary{
+ min-height:44px;align-content:center;color:var(--ap-ink);font-weight:650;cursor:pointer;
+}
+html.atlas-console #map-inspector .fleet-card .departure-log .departure-row{
+ display:grid;grid-template-columns:62px minmax(0,1fr);align-items:baseline;gap:6px;
+ margin:0;padding:7px 2px;border-top:1px solid var(--ap-rule);font-size:12px;
+}
+html.atlas-console #map-inspector .fleet-card .departure-row time{
+ color:var(--ap-focus);font:650 11px/1.2 var(--font-mono);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector .fleet-card .departure-row>span{overflow-wrap:anywhere}
+html.atlas-console #map-inspector .line-account header{padding-bottom:6px;border-bottom:1px solid var(--ap-rule)}
+html.atlas-console #map-inspector .line-account-net{padding:8px 0;color:var(--ap-ink)}
+html.atlas-console #map-inspector .line-account [data-line-net]{font-size:17px;line-height:1.12}
+html.atlas-console #map-inspector .construction-quote [data-site-breakdown]:not(:empty){
+ border-bottom:1px solid var(--ap-rule);padding:2px 0 6px;color:var(--ap-ink);font-weight:650;
+}
+html.atlas-console #map-inspector .construction-quote [data-site-survey]{line-height:1.4}
+
+/* Keep target dispatch, recorded terminal outcomes, estimate rows, and actual
+   signal holds visually distinct without creating a release-time forecast. */
+html.atlas-console{
+ --atlas-observed-edge:#62768a;
+ --atlas-hold-ink:#ffdbac;
+ --atlas-hold-paper:#30271c;
+ --atlas-hold-rule:#926e41;
+}
+html.atlas-console[data-map-paper="day"]{
+ --atlas-observed-edge:#647987;
+ --atlas-hold-ink:#59330e;
+ --atlas-hold-paper:#fff2dc;
+ --atlas-hold-rule:#986b37;
+}
+html.atlas-console #map-inspector .fleet-metrics>div:has([data-headway],[data-fleet-cost]){
+ background:transparent;
+}
+html.atlas-console #map-inspector .fleet-metrics>div:has([data-measured-headway],[data-platform-wait]){
+ background:var(--ap-inset);border-top:2px solid var(--atlas-observed-edge);
+}
+html.atlas-console #map-inspector .fleet-metrics :is([data-headway],[data-measured-headway]){
+ font-family:var(--font-mono);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector .fleet-card [data-slot-summary]{
+ border-left-color:var(--atlas-observed-edge);
+}
+html.atlas-console #map-inspector .fleet-card .route-signal-summary[data-signal-summary]{
+ margin:0;padding:7px 8px;border:1px solid var(--atlas-hold-rule);border-inline-start-width:3px;
+ background:var(--atlas-hold-paper);color:var(--atlas-hold-ink);
+ font:550 12px/1.4 var(--ap-font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+html.atlas-console #map-inspector .fleet-card .route-signal-summary[data-signal-summary]:is([hidden],:empty){display:none}
+
+html.atlas-console #map-inspector .ai-observed section[aria-label="Departures"]>.ai-departures:not(.ai-held-departures) .ai-stat>strong{
+ color:var(--ap-ink);font-family:var(--font-mono);font-size:11px;font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector .ai-observed section>.ai-departures.ai-held-departures{
+ background:var(--atlas-hold-paper);border:1px solid var(--atlas-hold-rule);border-inline-start-width:3px;
+ padding:7px 8px 6px;min-width:0;
+}
+html.atlas-console #map-inspector .ai-held-departures>strong{
+ color:var(--atlas-hold-ink);padding:0 0 5px;font:750 13px/1.3 var(--ap-font);letter-spacing:.01em;
+}
+html.atlas-console #map-inspector .ai-held-departures .ai-stat{
+ display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:6px;min-height:29px;
+ padding:4px 0;border-color:color-mix(in srgb,var(--atlas-hold-rule) 55%,transparent);
+}
+html.atlas-console #map-inspector .ai-held-departures .ai-stat>span{
+ color:var(--ap-ink);font-size:12px;line-height:1.3;overflow-wrap:anywhere;
+}
+html.atlas-console #map-inspector .ai-held-departures .ai-stat>strong{
+ color:var(--atlas-hold-ink);white-space:nowrap;font:700 11px/1.35 var(--ap-font);
+}
+html.atlas-console #map-inspector .ai-held-departures .mode-hint{
+ margin:3px 0 0;color:var(--atlas-hold-ink);font-size:11px;line-height:1.35;
+}

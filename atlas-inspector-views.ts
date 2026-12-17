@@ -4,6 +4,8 @@ type Id=number|string;
 export type InspectorTelemetry=InspectorSnapshot;
 type RouteLabel={name:string;badge:string;color:string};
 type Labels={station:(id:Id)=>string;route:(id:Id)=>RouteLabel|null};
+type HeldDeparture={trainId:number;lineId:Id;toward:Id;heldAt:Id};
+type LiveStation=NonNullable<InspectorTelemetry['station']>&{heldDepartures?:readonly HeldDeparture[]};
 const number=new Intl.NumberFormat('en-US',{maximumFractionDigits:0});
 const n=(value:number)=>number.format(Math.max(0,Number.isFinite(value)?value:0));
 function esc(v:unknown){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));}
@@ -17,14 +19,16 @@ function when(at:number,now:number){
     const mins=Math.ceil((at-now)/60);
     return mins<=0?'Due':mins+' min';
 }
-export function stationLive(el:HTMLElement,info:InspectorTelemetry['station'],at:number,labels:Labels){
+export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,labels:Labels){
     const byLine=Object.entries(info?.byLine??{});
     const max=Math.max(1,...byLine.map(([,c])=>c.boarded+c.alighted));
     const boarded=byLine.reduce((s,[,c])=>s+c.boarded,0),alighted=byLine.reduce((s,[,c])=>s+c.alighted,0);
     const transfers=byLine.reduce((s,[,c])=>s+c.transfersBoarded,0);
     const transferWait=byLine.reduce((s,[,c])=>s+c.transferWaitSeconds,0);
     const row=(k:string,v:string)=>`<div class="ai-stat"><span>${k}</span><strong>${v}</strong></div>`;
-    const upcoming=info?.upcoming??[],departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
+    const held=info?.heldDepartures??[];
+    const heldIds=new Set(held.map(train=>train.trainId));
+    const upcoming=(info?.upcoming??[]).filter(train=>!heldIds.has(train.trainId)),departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
     const groups=new Map<Id,Map<Id,DepartureEstimate[]>>();
     for(const event of upcoming){
         if(event.at<at)continue;
@@ -38,12 +42,24 @@ export function stationLive(el:HTMLElement,info:InspectorTelemetry['station'],at
       ${byLine.length?byLine.sort((a,b)=>b[1].boarded+b[1].alighted-a[1].boarded-a[1].alighted).map(([id,c])=>`<div class="ai-bar" style="--ai-share:${Math.round(100*(c.boarded+c.alighted)/max)}%"><span>${badge(labels.route(id))}${esc(labels.route(id)?.name??'Line '+id)}</span><strong>${n(c.boarded+c.alighted)}</strong></div>`).join(''):'<p class="mode-hint">No riders counted yet.</p>'}
       ${row('Boarded today',n(boarded))}${row('Alighted today',n(alighted))}</section>
       <section aria-label="Departures"><h4>Departures</h4>
-      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):'<p class="mode-hint">No departures to estimate yet.</p>'}
+      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):held.length?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
       ${groups.size?'<p class="mode-hint">Estimated from active trains. Signals, dwell and capacity may change times.</p>':''}
+      ${held.length?`<div class="ai-departures ai-held-departures" aria-label="Trains held by signals"><strong>Signal holds</strong>${held.map(train=>{
+        const route=labels.route(train.lineId);
+        const name=esc(route?.name??'Line '+train.lineId);
+        const label=String(train.heldAt)===String(info?.id)?'Held at signal':'Held upstream';
+        return row(badge(route)+' '+name+' · Train '+n(train.trainId),label);
+      }).join('')}<p class="mode-hint">Release time is not known.</p></div>`:''}
       ${departures.length?`<details><summary>Recent actual departures</summary>${departures.map(d=>row(esc(labels.station(d.toward)),actualTime(d.at))).join('')}</details>`:''}</section>
       <section aria-label="Transfer activity"><h4>Current usage</h4>${row('Waiting now',n(info?.waiting??0))}${row('Waiting after a transfer',n(info?.waitingTransfers??0))}${row('Transfer boardings',n(transfers))}${row('Platform wait after walking',transfers?n(transferWait/transfers)+' s':'—')}${row('Left-behind boarding attempts',n(byLine.reduce((v,[,c])=>v+c.denied,0)))}</section>`;
     const detailsOpen=el.querySelector('details')?.open||false;
-    if(el.dataset.telemetrySnapshot!==html){el.innerHTML=html;el.dataset.telemetrySnapshot=html;const details=el.querySelector('details');if(details)details.open=detailsOpen;}
+    const summary=el.querySelector('details > summary');
+    const restoreFocus=!!summary&&el.ownerDocument.activeElement===summary;
+    if(el.dataset.telemetrySnapshot!==html){
+        el.innerHTML=html;el.dataset.telemetrySnapshot=html;
+        const details=el.querySelector('details');if(details)details.open=detailsOpen;
+        if(restoreFocus)details?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
+    }
 }
 export function serviceLive(el:HTMLElement,info:InspectorTelemetry['line'],labels:Labels){
     const entries=Object.entries(info?.byStation??{}).sort((a,b)=>b[1].boarded+b[1].alighted-a[1].boarded-a[1].alighted);

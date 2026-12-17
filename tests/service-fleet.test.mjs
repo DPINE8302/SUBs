@@ -38,17 +38,21 @@ const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
 const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1}}];
 const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8').replaceAll('import.meta.url',JSON.stringify(import.meta.url)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
-function harness(seed=627, onClock=()=>{}) {
+function harness(seed=627, onClock=()=>{}, fetch, events={}) {
     let rng=seed;const math=Object.create(Math);math.random=()=>((rng=(Math.imul(1664525,rng)+1013904223)>>>0)/4294967296);
     const routeModules={...routing,findClockJourney:(...args)=>{onClock();return routing.findClockJourney(...args);}};
+    const walkModules=events.walk?{...walk,WalkGraph:class extends walk.WalkGraph{
+        plan(...args){events.walk(args);return super.plan(...args);}
+    }}:walk;
     const messages=[];
     let tick, cadence, count=0;
-    const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    const self={...(fetch?{fetch}:{}),postMessage:msg=>{messages.push(msg);events.message?.(msg);},setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
-    return {send,last,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs), journey:self.testJourney, exchange:self.testExchange};
+    const received=type=>messages.filter(m=>m.type===type).map(m=>m.payload);
+    return {send,last,received,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs), journey:self.testJourney, exchange:self.testExchange};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -408,13 +412,20 @@ test('shared automatic local and express start from terminal sidings instead of 
   const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
   const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+(i+1)}}));
   const rail=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},properties:{id,interval:0,fleet:2,...(id===2?{sharedWith:1}:{})}}));
-  w.send('UPDATE_NETWORK',{lines:rail,stations:stops,revision:3});w.send('START');w.tick();
+  w.send('UPDATE_NETWORK',{lines:rail,stations:stops,revision:3});w.send('WATCH_INSPECTOR',{stationId:1});
+  w.send('START');w.tick();
   let t=w.last('TICK');assert.equal(t.services[1].recent.length,2);assert.equal(t.services[2].signalHeld,2);
+  const inspector=w.last('INSPECTOR_TELEMETRY').station;
+  assert.deepEqual(Array.from(inspector.heldDepartures,h=>h.heldAt),[1,3]);
+  assert.ok(inspector.heldDepartures.every(h=>h.lineId===2));
+  assert.ok(inspector.upcoming.some(r=>r.lineId===1),'independent numeric estimates still exist');
+  assert.ok(inspector.upcoming.every(r=>r.lineId!==2));
   for(let i=0;i<6;i++)w.tick();
   t=w.last('TICK');
   assert.equal(t.services[2].recent.length,2);
   assert.ok(t.services[2].recent.every(d=>d.at>12));
   assert.equal(t.services[2].missed,0);
+  assert.equal(w.last('INSPECTOR_TELEMETRY').station.heldDepartures,undefined);
   assert.equal(t.services[2].dispatchReliability,undefined);
   assert.ok(t.services[2].recent.every(d=>d.scheduledAt===undefined&&d.scheduleDelaySeconds===undefined));
 });
@@ -863,4 +874,206 @@ test('a hold surviving to the next slot is accounted once, not a second late dis
  assert.deepEqual(r.snapshot(),{onTime:1,late:0,canceled:1,pending:1,lateSeconds:0});
  r.update(0,252,null,2,null);r.update(0,264,null,2,null);
  assert.deepEqual(r.snapshot(),{onTime:1,late:1,canceled:1,pending:0,lateSeconds:12});
+});
+
+test('inspector reports a shared terminal hold without a fabricated numeric departure ETA',()=>{
+  const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+  const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+(i+1)}}));
+  const serviceLines=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+    properties:{id,interval:120,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:serviceLines,stations:stops,revision:93});
+  w.send('WATCH_INSPECTOR',{stationId:1,lineId:2});
+  w.send('START');
+  for(let i=0;i<11;i++)w.tick();
+  const frame=w.last('INSPECTOR_TELEMETRY');
+  assert.equal(frame.at,132);
+  const line2=w.inspectLines().trains.filter(t=>t.lineId===2);
+  assert.ok(line2.length===2&&line2.every(t=>t.state==='dwelling'));
+  assert.equal(w.last('TICK').services[2].dispatchReliability.pending,2);
+  const holds=Array.from(frame.station.heldDepartures??[],r=>({...r}));
+  assert.deepEqual(holds,[
+    {trainId:line2[0].id,lineId:2,toward:3,heldAt:1},
+    {trainId:line2[1].id,lineId:2,toward:1,heldAt:3}
+  ]);
+  assert.ok(frame.station.upcoming.every(d=>!line2.some(t=>t.id===d.trainId)),'no next-slot ETA for an active hold');
+  for(let i=0;i<2;i++)w.tick();
+  assert.equal(w.last('TICK').simTime,156);
+  assert.equal(w.last('TICK').services[2].dispatchReliability.late,2);
+  assert.equal(w.last('INSPECTOR_TELEMETRY').station.heldDepartures,undefined);
+});
+
+const plannerPair=()=>{
+ const coords=[[100.50,13.74],[100.532,13.74],[100.564,13.74]];
+ const stations=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},
+    properties:{id:i+1,name:'Planner fixture '+(i+1)}}));
+ const line=(id,fleet,interval)=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords.slice(id-1,id+1)},
+    properties:{id,fleet,interval}});
+ return {coords,stations,line};
+};
+
+test('live interval and fleet edits refresh finite planner estimates immediately at the same tick',()=>{
+ const w=harness(),{coords,stations,line}=plannerPair();
+ const ask=(from,to,request)=>{
+   w.send('PLAN_JOURNEY',{origin:coords[from],destination:coords[to],request});
+   const packet=w.last('JOURNEY_PLAN_RESULT');assert.equal(packet.request,request);
+   assert.equal(packet.timingSource,'finite-timetable');assert.equal(packet.plannedAt,12);
+   assert.equal(packet.dispatchRevision,undefined,'older callers do not need a revision stamp');
+   return packet.route;
+ };
+ w.send('UPDATE_NETWORK',{lines:[line(1,1,120)],stations,revision:101});
+ w.send('START');w.tick();
+ const first=ask(0,1,1);assert.equal(first.legs[0].forecastBoarding,120);
+ w.send('SET_INTERVAL',{id:1,interval:240});
+ const doubled=ask(0,1,2);assert.equal(doubled.legs[0].forecastBoarding,240);
+ const beforeMore=ask(1,0,3);
+ assert.ok(beforeMore.legs[0].forecastBoarding>240,'no train is staged at the opposite end yet');
+ w.send('SET_FLEET',{id:1,count:2});
+ const afterMore=ask(1,0,4);assert.equal(afterMore.legs[0].forecastBoarding,240);
+ assert.ok(afterMore.totalTime<beforeMore.totalTime);
+ assert.equal(w.last('TICK').simTime,12,'the setup changes did not advance the fixed clock');
+ for(let i=0;i<19;i++)w.tick();
+ const d=w.last('TICK').services[1].recent;
+ assert.equal(d.find(x=>x.stationId===2).at,afterMore.legs[0].forecastBoarding);
+});
+
+test('same-tick mixed timetable and auto path retains a nominal connecting estimate after fleet edit',()=>{
+ const w=harness(),{coords,stations,line}=plannerPair();
+ w.send('UPDATE_NETWORK',{lines:[line(1,4,240),line(2,1,0)],stations,revision:102});
+ w.send('START');w.tick();
+ const ask=request=>{
+   w.send('PLAN_JOURNEY',{origin:coords[0],destination:coords[2],request});
+   const p=w.last('JOURNEY_PLAN_RESULT');assert.equal(p.request,request);
+   assert.equal(p.timingSource,'mixed-estimate');assert.equal(p.plannedAt,12);return p.route;
+ };
+ const before=ask(1);w.send('SET_FLEET',{id:2,count:2});const after=ask(2);
+ assert.deepEqual(Array.from(after.legs,l=>l.lineId),[1,2]);
+ assert.equal(before.legs[0].scheduledBoarding,240);
+ assert.equal(after.legs[0].scheduledBoarding,240);
+ assert.equal(after.timetableCandidates,undefined);
+ assert.equal(after.legs[1].scheduledBoarding,undefined);
+ assert.ok(after.legs[1].waitTime<before.legs[1].waitTime);
+ assert.equal(w.last('TICK').simTime,12);
+});
+
+test('a planner request waiting for walking data cannot surface an outdated dispatch correlation',async()=>{
+ let resolveFeed;
+ const waiting=new Promise(resolve=>{resolveFeed=resolve});
+ const w=harness(627,undefined,()=>waiting),{coords,stations,line}=plannerPair();
+ w.send('UPDATE_NETWORK',{lines:[line(1,2,120)],stations,revision:103});
+ w.send('PLAN_JOURNEY',{origin:coords[0],destination:coords[1],request:43,dispatchRevision:4});
+ assert.equal(w.received('JOURNEY_PLAN_RESULT').length,0);
+ w.send('SET_INTERVAL',{id:1,interval:240});
+ w.send('PLAN_JOURNEY',{origin:coords[0],destination:coords[1],request:44,dispatchRevision:5});
+ // An unavailable walk graph is sufficient here: the rail endpoints are exact.
+ resolveFeed({ok:false});
+ await new Promise(resolve=>setImmediate(resolve));
+ const [old,fresh]=w.received('JOURNEY_PLAN_RESULT');
+ assert.equal(old.request,43);assert.equal(old.dispatchRevision,4);
+ assert.equal(old.stale,true);assert.equal(old.route,undefined);
+ assert.equal(fresh.request,44);assert.equal(fresh.dispatchRevision,5);
+ assert.equal(fresh.stale,undefined);assert.equal(fresh.plannedAt,0);
+ assert.equal(fresh.timingSource,'finite-timetable');
+ assert.equal(fresh.route.legs[0].forecastBoarding,240);
+});
+
+test('normal ticking while awaiting walking data keeps the request and uses the actual planning clock',async()=>{
+ let resolveFeed;
+ const waiting=new Promise(resolve=>{resolveFeed=resolve});
+ const w=harness(627,undefined,()=>waiting),{coords,stations,line}=plannerPair();
+ w.send('UPDATE_NETWORK',{lines:[line(1,2,120)],stations,revision:104});
+ w.send('PLAN_JOURNEY',{origin:coords[0],destination:coords[1],request:45,dispatchRevision:5});
+ w.send('START');w.tick();
+ resolveFeed({ok:false});
+ await new Promise(resolve=>setImmediate(resolve));
+ const packet=w.last('JOURNEY_PLAN_RESULT');
+ assert.equal(packet.request,45);assert.equal(packet.dispatchRevision,5);
+ assert.equal(packet.stale,undefined);assert.equal(packet.plannedAt,12);
+ assert.equal(packet.route.legs[0].forecastBoarding,120);
+});
+
+function deferredAsset(name){
+    const gate=Promise.withResolvers(),body=Promise.withResolvers();
+    const requested=[];
+    const bytes=readFileSync(new URL('../assets/cities/NYC/'+name,import.meta.url));
+    return {
+        requested, gate, body, bytes,
+        fetch(url){
+            const asset=url.pathname.split('/').at(-1);
+            requested.push(asset);
+            // Hold the actual city graph at the body-transfer stage, not icon/CDN I/O.
+            if(asset!==name)return Promise.resolve({ok:false});
+            return gate.promise;
+        },
+        open(){gate.resolve({ok:true,arrayBuffer:()=>body.promise});},
+        complete(){body.resolve(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));},
+    };
+}
+
+test('paused planner edit burst preserves request order through a real mapped walking load and NYC transfer', {timeout:10000}, async t=>{
+    const asset=deferredAsset('nyc-walk.pack.gz'),done=Promise.withResolvers();
+    let walkCalls=0,replyCount=0;
+    const w=harness(627,undefined,asset.fetch,{walk:()=>walkCalls++,message:({type})=>{
+        if(type==='JOURNEY_PLAN_RESULT'&&++replyCount===36)done.resolve();
+    }});
+    const quiet=harness(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const layout={lines:[...l.lines,...six.lines],stations:[...l.stations,...six.stations]};
+    const gates=[w,quiet],send=(type,payload)=>gates.forEach(worker=>worker.send(type,payload));
+    const origin=layout.stations.find(s=>s.id===6).geometry.coordinates;
+    const destination=layout.stations.find(s=>s.id===7).geometry.coordinates;
+    const ask=(request,dispatchRevision)=>w.send('PLAN_JOURNEY',{origin,destination,request,dispatchRevision});
+    send('SET_CITY',{city:'new-york'});
+    send('UPDATE_NETWORK',{...l,revision:2});
+    ask(100,0);asset.open();await Promise.resolve();
+    // Connect the actual interlined walk transfer during the graph load.
+    send('UPDATE_NETWORK',{...layout,revision:3,additive:true});
+    ask(101,1);
+    for(let i=0;i<32;i++){
+        send('SET_FLEET',{id:2,count:2+(i%3)});
+        send('SET_INTERVAL',{id:2,interval:i%2===0?240:360});
+        ask(102+i,i+2);
+    }
+    ask(134,33);ask(-7,undefined); // independent legacy cohort must still get its own result
+    assert.equal(w.received('JOURNEY_PLAN_RESULT').length,0);
+    assert.equal(w.starts(),0);
+    assert.equal(walkCalls,0);
+    assert.equal(asset.requested.filter(a=>a==='nyc-walk.pack.gz').length,1,'all reads share a single actual walking asset');
+    asset.complete();await done.promise;
+    const received=w.received('JOURNEY_PLAN_RESULT');
+    assert.equal(received.length,36);
+    assert.deepEqual(received.map(r=>r.request),[...Array.from({length:35},(_,i)=>100+i),-7]);
+    assert.match(received[0].reason,/network changed/);
+    for(const [i,r] of received.slice(0,33).entries()){
+        assert.equal(r.dispatchRevision,i);
+        assert.equal(r.stale,true);assert.equal(r.route,undefined);assert.equal(r.plannedAt,undefined);
+        if(i>0)assert.match(r.reason,/Service or the game clock changed/);
+    }
+    const latest=received[33],repeat=received[34],legacy=received[35];
+    assert.equal(latest.dispatchRevision,33);assert.equal(repeat.dispatchRevision,33);
+    assert.equal(legacy.dispatchRevision,undefined);
+    assert.equal(walkCalls,6,'stale requests run no path search; each current result gathers real access/egress');
+    for(const r of [latest,repeat,legacy]){
+        assert.equal(r.stale,undefined);assert.equal(r.plannedAt,25200);
+        assert.equal(r.timingSource,'finite-timetable');
+        assert.deepEqual(Array.from(r.route.legs,l=>[l.lineId,l.fromStationId,l.toStationId,l.transferTime]),[[1,6,3,0],[2,11,7,180]]);
+        assert.ok(r.route.legs.every(l=>l.forecastBoarding>=25200));
+        assert.equal(r.walkAccess[0].state,'routed');assert.equal(r.walkAccess[1].state,'routed');
+    }
+    assert.deepEqual(latest.route,repeat.route);assert.deepEqual(latest.route,legacy.route);
+    const wireSize=packets=>packets.reduce((n,p)=>n+Buffer.byteLength(JSON.stringify(p)),0);
+    t.diagnostic(JSON.stringify({assetBytes:asset.bytes.length,stale:33,staleJSONBytes:wireSize(received.slice(0,33)),
+        current:3,currentJSONBytes:wireSize(received.slice(33)),walkCalls,clock:latest.plannedAt,
+        boarding:Array.from(latest.route.legs,l=>l.forecastBoarding),transferSeconds:latest.route.transferTime}));
+    // Real fixed-tick worker handlers. No synthetic ride or timer advance while paused.
+    send('START');
+    const trace=()=>gates.map(worker=>{
+        const tick=worker.last('TICK');
+        return JSON.stringify({simTime:tick.simTime,budget:tick.budget,services:tick.services,trains:tick.trains});
+    });
+    for(let i=0;i<70;i++){
+        gates.forEach(worker=>worker.tick());
+        const [planned,control]=trace();assert.equal(planned,control,'planning must not change dispatch at tick '+i);
+    }
+    const end=w.last('TICK');
+    assert.equal(end.simTime,26040);
+    assert.ok(end.services[1].recent.length>0&&end.services[2].recent.length>0);
 });
