@@ -1,3 +1,4 @@
+import {createRailTransferBound} from './rail-transfer-bound';
 import {indexTrackStops,nextTrackStopIndex,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
 import {nycInterchanges} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
@@ -235,6 +236,7 @@ let inspectorWatch:InspectorWatch={};
 const simLines: { [id: number | string]: SimLine } = {};
 const simStations: { [id: number | string]: SimStation } = {};
 let stationTransfers:TransfersFrom=()=>[];
+let withinTransferBudget=createRailTransferBound([]);
 function setStationTransfers(){
     stationTransfers=()=>[];
     if(!nycEnabled)return;
@@ -544,6 +546,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     }
 
     setStationTransfers();
+    withinTransferBudget=createRailTransferBound(Object.values(simLines),stationTransfers);
     const keep=oldLines&&oldQueues&&Object.keys(oldLines).every(key=>{
         const before=oldLines[key],after=simLines[key];
         return after&&before.sharedWith===after.sharedWith&&before.interval===after.interval&&
@@ -1198,11 +1201,17 @@ function scheduledProfileJourney(a:number|string,b:number|string,ready:number,la
         timedProfile={base:lastTick,eligible,needsNominalFallback,table,cache:new Map()};
     }
     const {table,cache,eligible,needsNominalFallback}=timedProfile;
-    if(!eligible.size)return findRoute(a,b,ready,lastTick);
+    // Keep the exact forecast refresh phase, even when the first query of a
+    // window proves impossible. The bound covers all real and nominal patterns.
+    const possible=withinTransferBudget(a,b);
+    if(!eligible.size)return possible?findRoute(a,b,ready,lastTick):null;
     const key=JSON.stringify([a,b,ready]);
-    if(!cache.has(key)){if(cache.size>=4096)cache.clear();cache.set(key,chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers));}
+    if(!cache.has(key)){
+        if(cache.size>=4096)cache.clear();
+        cache.set(key,possible?chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers):null);
+    }
     const timed=cache.get(key)??null;
-    if(!needsNominalFallback)return timed;
+    if(!needsNominalFallback||!possible)return timed;
     const fallback=findRoute(a,b,ready,lastTick);
     // Don't invent an available train from nominal headways when all legs in
     // the fallback are covered by the finite-fleet projection.

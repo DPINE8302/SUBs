@@ -1,6 +1,7 @@
 /** Real bundled expanded NYC commute sample in production worker code.
  * node --experimental-strip-types scripts/benchmark-live-nyc.mjs [baseline git ref]
  * Optional NY_BENCH_TICKS=60, NY_BENCH_SIZES=16,757, NY_BENCH_WARMUP=16, NY_BENCH_PROGRESS=1.
+ * NY_BENCH_PROFILE_BOUND=1 classifies actual solver calls without changing their result.
  * No browser/FPS or real-world ridership claims.
  */
 import vm from 'node:vm';
@@ -12,6 +13,7 @@ import {gunzipSync} from 'node:zlib';
 import {performance} from 'node:perf_hooks';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
+import {createRailTransferBound} from '../rail-transfer-bound.ts';
 
 const root=new URL('../',import.meta.url),worker=new URL('simulation.worker.ts',root);
 const read=(name,ref)=>ref?execFileSync('git',['show',ref+':'+name],{cwd:root,encoding:'utf8'}):readFileSync(new URL(name,root),'utf8');
@@ -20,6 +22,7 @@ if(!Number.isSafeInteger(ticks)||ticks<1||ticks>360)throw Error('NY_BENCH_TICKS 
 const warmup=Number(process.env.NY_BENCH_WARMUP??16);
 if(!Number.isSafeInteger(warmup)||warmup<0||warmup>120)throw Error('NY_BENCH_WARMUP must be 0–120');
 const sizes=(process.env.NY_BENCH_SIZES??'16').split(',').map(Number);
+const profileBound=process.env.NY_BENCH_PROFILE_BOUND==='1';
 if(sizes.some(size=>size!==16&&size!==757))throw Error('NY_BENCH_SIZES must consist of 16 and/or 757');
 const progress=(stage,evidence)=>{if(process.env.NY_BENCH_PROGRESS==='1')console.error(JSON.stringify({stage,...evidence}));};
 
@@ -61,13 +64,15 @@ async function compileWorker(ref){
         if(!source.includes(declaration))throw Error('Profile boundary not found: '+name);
         source=source.replace(declaration,`function ${name}(...args){return benchProfile('${name}',()=>${name}Raw(...args));}\nfunction ${name}Raw(`);
     }
+    if(profileBound)source=source.replace('function updateNetwork(',
+        'self.readBoundFixture=()=>({lines:Object.values(simLines),transfers:stationTransfers}); function updateNetwork(');
     source=source.replaceAll('import.meta.url',JSON.stringify(worker.href));
     return {deps,script:new vm.Script(ts.transpile(source,{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}),{filename:'simulation.worker.ts'})};
 }
 const quantile=(a,q)=>[...a].sort((x,y)=>x-y)[Math.floor(a.length*q)];
 const n=x=>+x.toFixed(3);
 async function run(compiled,size){
-    let seed=627,tick,last,route,ready=Promise.withResolvers(),profileOn=false;
+    let seed=627,tick,last,route,ready=Promise.withResolvers(),profileOn=false,topologyBound;
     const math=Object.create(Math);
     math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
     const fetches=new Set(),profiles=new Map();
@@ -90,11 +95,18 @@ async function run(compiled,size){
     const modules={...compiled.deps};
     const tt=modules['./timetable-profile'];
     modules['./timetable-profile']={...tt,forecastRuns:(...args)=>benchProfile('forecastRuns',()=>tt.forecastRuns(...args)),
-        chooseTimetableJourney:(...args)=>benchProfile('chooseTimetableJourney',()=>tt.chooseTimetableJourney(...args))};
+        chooseTimetableJourney:(...args)=>{
+            const possible=topologyBound?.(args[0],args[1])??true;
+            const key=profileBound?(possible?'chooseWithinBound':'chooseOutsideBound'):'chooseTimetableJourney';
+            const trip=benchProfile(key,()=>tt.chooseTimetableJourney(...args));
+            if(!possible&&trip)throw Error('An apparently impossible trip returned a real itinerary');
+            return trip;
+        }};
     compiled.script.runInNewContext({self,URL,Math:math,TextDecoder,Response,Blob,DecompressionStream,benchProfile,exports:{},require:f=>modules[f]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const layout=network(size===757);
     send('SET_CITY',{city:'new-york'});send('GET_DEMAND_GRID');send('UPDATE_NETWORK',{...layout,revision:1,persist:false});
+    if(profileBound){const observed=self.readBoundFixture();topologyBound=createRailTransferBound(observed.lines,observed.transfers);}
     const pack=await Promise.race([ready.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('Extended NYC sample did not become active')),8000).unref())]);
     if(pack.jobs!==306779)throw Error('Unexpected census job pack');
     send('RESTORE_PROGRESS',{simTime:8*3600,budget:5e9});

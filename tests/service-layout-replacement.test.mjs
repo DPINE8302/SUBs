@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {stationServiceContext,activeStationService} from '../station-service-context.ts';
 import {createDraftWriteGuard,loadDraft,normalizeLayout} from '../scenario-storage.ts';
 import {MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize} from '../service-fleet.ts';
 
@@ -12,15 +13,17 @@ const state=[
  'let simulationRevision=1,selectedLineId=1,routePanelSignature="",renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
  'let lines,stations,nextLineId,nextStationId,lastProgressSave,lastSavedTimestamp,savedMinute;',
  'let suppressSave=false,panelOpen=true,leftPanelMode="route-details",estimateFare={};',
+ 'let stationQueueObservation=null,stationService=null,selectedStationId=null;',
 ].join('\n');
 const output=ts.transpile([state,
  part('function currentLayout()', 'function runManualSave()'),
- part('function updateSimulationNetwork(', 'function renderBlueprintMemory('),
+ part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
+ part('function selectStationForInspection(', 'function focusStationServiceReturn('),
  part('function loadScenario(', '// --- UI RENDERING'),
  part('function changeFleet(', 'function recordRushResult('),
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
- 'globalThis.probe={adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -39,26 +42,27 @@ function fixture(){
   set innerHTML(html){this.markup=html;this.rebuilds++;document.activeElement=null;this.nodes.clear();},
   contains(node){return [...this.nodes.values()].includes(node);},
   querySelector(key){
+   if(key==='button[data-station-return]')key='[data-station-return]';
    if(key==='[data-station-return]'&&!this.markup.includes('data-station-return'))return null;
    if(!this.nodes.has(key))this.nodes.set(key,{hidden:false,disabled:false,open:false,dataset:{fleet:key===plus?'1':'-1'},style:{},
     textContent:'',value:'',getAttribute(k){return this[k];},setAttribute(k,v){this[k]=v;},
     after:noop,focus(options){this.focusOptions=options;document.activeElement=this;},
-    matches(selector){return selector===':disabled,[hidden]'?(this.disabled||this.hidden):selector===key;}});
+    matches(selector){return selector===':disabled,[hidden]'?(this.disabled||this.hidden):selector===key||(key==='[data-station-return]'&&selector==='button[data-station-return]');}});
    return this.nodes.get(key);
   },
   querySelectorAll(){return [this.querySelector('button[data-fleet="-1"]'),this.querySelector(plus)];},
  };
  const ctx={routeDetailsPanel,normalizeLayout,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget:5e9},
   simulationWorker:{postMessage:m=>messages.push(JSON.parse(JSON.stringify(m)))},
-  stationService:null,stationServiceStop:()=>null,clearStationService:()=>false,
-  inspectorWatch:'',selectedStationId:null,inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
+  stationServiceContext,activeStationService,map:null,uiContainer:{dataset:{}},
+  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
   updateDataSource:noop,refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
   invalidateTrip:noop,setSelectedLine:noop,updateRidershipVisibility:noop,renderRush:noop,renderFareComparison:noop,updateFundingDisplay:noop,
   attachLineWorkspaces(_p,stops){stopLabels.push(stops.map(s=>s.label));},showErrorBanner:noop,
   createExpress() {throw Error('unexpected express edit');},removeExpress(){throw Error('unexpected express removal');},
   requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,
   rushStarted:false,rushState:{done:false},mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
-  operatingSpend:0,servicePayments:0,transfersDelivered:0,stationOverhead:0,lineAccounts:{},lineRidership:{},lastStationQueues:{},serviceCounts:{},
+  operatingSpend:0,servicePayments:0,transfersDelivered:0,stationOverhead:0,lineAccounts:{},lineRidership:{},serviceCounts:{},
   emptyLineAccount:()=>({revenue:0,support:0,movement:0,crew:0,paidTrips:0}),emptyFareComparison:()=>({}),
   sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{source:'loading'},FARE_PLANS:[],fareCents:()=>120,
   SANDBOX_SERVICE_PAYMENT:1.5,TRAIN_CREW_PER_HOUR:2000,MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize,
@@ -75,10 +79,12 @@ test('a same-ID/same-vertex-count import edits the replacement service even befo
  oldPlus.focus();
  fx.node('.departure-log').open=true;
  fx.load(after);
- assert.equal(fx.routeDetailsPanel.rebuilds,1,'no worker acknowledgment yet');
+ assert.equal(fx.routeDetailsPanel.rebuilds,2,'redraw pending topology without awaiting worker acknowledgment');
+ assert.match(fx.node('[data-queues]').innerHTML,/Waiting counts update/);
+ assert.equal(fx.document.activeElement,fx.node(plus));
  assert.equal(fx.stored().layout.lines[0].properties.fleet,5);
  oldPlus.onclick();
- assert.equal(fx.routeDetailsPanel.rebuilds,2,'a live action redraws changed topology');
+ assert.equal(fx.routeDetailsPanel.rebuilds,2,'live setting mutation keeps the updated controls');
  assert.equal(fx.document.activeElement,fx.node(plus));
  assert.equal(fx.node(plus).focusOptions.preventScroll,true);
  assert.equal(fx.node('.departure-log').open,true);
@@ -103,4 +109,21 @@ test('an abandoned control does not edit any line after selection changes',()=>{
  fx.select(2);
  assert.equal(fx.document.activeElement,fx.node(chooser));
  oldPlus.onclick();assert.equal(fx.messages.length,0);assert.equal(fx.writes.length,0);
+});
+
+test('import invalidates the old station return without changing which service a focused route control edits',()=>{
+ const fx=fixture();
+ fx.adopt(sample(2,120,'Old stop'));
+ fx.drill();
+ assert.match(fx.routeDetailsPanel.markup,/Back to Old stop 0/);
+ fx.node('[data-station-return]').focus();
+ fx.load(sample(5,360,'Replacement'));
+ assert.doesNotMatch(fx.routeDetailsPanel.markup,/data-station-return/);
+ assert.equal(fx.document.activeElement,fx.node(chooser));
+ assert.match(fx.node('[data-queues]').innerHTML,/Waiting counts update/);
+ assert.match(fx.node('[data-queues]').innerHTML,/Replacement 0/);
+ assert.doesNotMatch(fx.node('[data-queues]').innerHTML,/Old stop|0 waiting/);
+ fx.node(plus).onclick();
+ assert.equal(fx.stored().layout.lines[0].properties.fleet,6);
+ assert.equal(fx.messages.at(-1).payload.count,6);
 });

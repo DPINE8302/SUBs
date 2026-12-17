@@ -21,11 +21,12 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
 import {rushFrequencyMessage,rushFrequencyRecovery} from './rush-recovery';
+import {preparedRushReplayNote,type PreparedRushReplay} from './rush-replay-note';
 
 
 import maplibregl from 'maplibre-gl';
@@ -139,7 +140,9 @@ let draftUndo:number[][][]=[],draftRedo:number[][][]=[],moveDraftHandle=-1;
 const blueprintMemory=new BlueprintMemory();
 let blueprintCard:HTMLElement|undefined;
 let hoveredStationId: number | string | null = null;
-let lastStationQueues: { [key: string]: number } = {};
+type StationQueueCounts = Record<string,number>;
+type StationQueueObservation = {revision:number;counts:StationQueueCounts};
+let stationQueueObservation:StationQueueObservation|null=null;
 let selectedLineId: number | string | null = null;
 let mapRidership=false;
 let selectedDemandPointCoords: number[] | null = null;
@@ -166,6 +169,7 @@ let rushStarted=false;
 let rushPlan:RushPlan|undefined;
 let rushOperations:RushOperations|undefined;
 let rushFirstStudy:ReturnType<typeof previewRushSetup>=null;
+let rushPreparedReplay:PreparedRushReplay|undefined;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
 let journeyRequest=0;
@@ -760,6 +764,23 @@ function renderFirstService() {
     if (mode === 'none') updateDrawingUIState();
 }
 
+function paintStationQueueHalos(previous:StationQueueCounts,next:StationQueueCounts){
+    if(!map?.getSource('stations'))return;
+    for(const id of new Set([...Object.keys(previous),...Object.keys(next)])){
+        const size=next[id]??0;
+        // Only hide this observation layer; selection and hover are not queues.
+        if((previous[id]??0)!==size)map.setFeatureState({source:'stations',id},{queueSize:size});
+    }
+}
+function replaceStationQueueObservation(next:StationQueueObservation|null){
+    const previous=stationQueueObservation;
+    stationQueueObservation=next;
+    paintStationQueueHalos(previous?.counts??{},next?.counts??{});
+}
+function currentStationQueues(){
+    return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
+}
+
 function updateSimulationNetwork(persist = true, additive = false) {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
@@ -770,6 +791,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
     estimateFare=emptyFareComparison();
     catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
     simulationRevision++;
+    replaceStationQueueObservation(null);
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
         payload: {
@@ -786,10 +808,9 @@ function updateSimulationNetwork(persist = true, additive = false) {
     refreshSix();
     inspectorWatch='';watchInspector();
     if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
-    if(stationService&&!stationServiceStop()){
-        clearStationService();
-        if(leftPanelMode==='route-details')renderRouteDetailsPanel();
-    }
+    const lostStationService=Boolean(stationService&&!stationServiceStop());
+    if(lostStationService)clearStationService();
+    if(leftPanelMode==='route-details'&&(panelOpen||lostStationService))renderRouteDetailsPanel();
     renderFirstService();
 }
 
@@ -880,11 +901,20 @@ function renderLiveInspector(){
         if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels);
     }
 }
+function draftOptionsOpen(){
+    return mode==='draw-track'&&leftPanelMode==='construction'&&panelOpen;
+}
+
+function updateDraftOptionsToggle(){
+    mapActions?.querySelector('[data-map-options]')?.setAttribute('aria-expanded',String(draftOptionsOpen()));
+}
+
 function showPanel(open:boolean){
     const reveal=open&&!panelOpen;panelOpen=open;
     if(!open&&leftPanelMode==='demand-details')eraseCohortOverlay();
     if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
     if(leftPanelContainer){leftPanelContainer.hidden=!open;leftPanelContainer.inert=!open;}
+    updateDraftOptionsToggle();
     watchInspector();updateRidershipVisibility();
     if(open&&matchMedia('(max-width:700px)').matches)closeMapLayers(false);
     if(uiContainer){
@@ -929,9 +959,13 @@ function focusStationServiceReturn(){
 }
 
 function dismissInspector(){
-    const restore=stationService&&leftPanelContainer.contains(document.activeElement);
+    const inside=leftPanelContainer.contains(document.activeElement);
+    const restoreOptions=inside&&draftOptionsOpen();
+    const restore=inside&&stationService;
     showPanel(false);
-    if(restore){
+    if(restoreOptions){
+        mapActions.querySelector<HTMLButtonElement>('[data-map-options]')?.focus({preventScroll:true});
+    }else if(restore){
         const dock=uiContainer.querySelector<HTMLButtonElement>('#service-dock');
         (dock&&visibleLayerControl(dock)?dock:map?.getCanvas())?.focus({preventScroll:true});
     }
@@ -1007,7 +1041,7 @@ function renderMapActions(){
       <div class="map-action-row" data-track-tools>
         <span data-map-price></span>
         <span class="map-shortcuts"><kbd>Enter</kbd> Finish <kbd>Esc</kbd> Cancel</span>
-        <button type="button" data-map-options>Options</button>
+        <button type="button" data-map-options aria-controls="construction-options" aria-expanded="false">Options</button>
         <button type="button" data-map-undo>Undo</button><button type="button" data-map-finish>Finish</button>
       </div>
       <div class="map-action-row" data-exit-tools><button type="button" data-map-cancel>Done</button></div>`;
@@ -1015,7 +1049,14 @@ function renderMapActions(){
     mapPrice=mapActions.querySelector('[data-map-price]')!;
     quickFinish=mapActions.querySelector('[data-map-finish]')!;quickUndo=mapActions.querySelector('[data-map-undo]')!;
     quickFinish.onclick=handleFinishLineClick;quickUndo.onclick=handleUndoPointClick;
-    mapActions.querySelector<HTMLButtonElement>('[data-map-options]')!.onclick=()=>showPanel(true);
+    mapActions.querySelector<HTMLButtonElement>('[data-map-options]')!.onclick=()=>{
+        showPanel(true);
+        const options=document.getElementById('construction-options');
+        if(draftOptionsOpen()&&options){
+            constructionPanel.scrollTop+=options.getBoundingClientRect().top-constructionPanel.getBoundingClientRect().top;
+            options.focus({preventScroll:true});
+        }
+    };
     mapActions.querySelector<HTMLButtonElement>('[data-map-cancel]')!.onclick=()=>{setMode('none');if(leftPanelMode==='journey-planner')showPanel(true);};
     mapActions.querySelectorAll<HTMLButtonElement>('[data-map-tool]').forEach(btn=>btn.onclick=()=>{
         if(!map?.getSource('lines'))return;
@@ -1113,7 +1154,8 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     buildStationBtn.setAttribute('aria-pressed', String(mode === 'place-station'));
     deleteBtn.setAttribute('aria-pressed', String(mode === 'delete'));
     document.getElementById('construction-options').style.display = mode === 'draw-track' ? 'flex' : 'none';
-    
+    updateDraftOptionsToggle();
+
     if(mode !== 'draw-track') {
         drawingLinePoints = [];draftUndo=[];draftRedo=[];moveDraftHandle=-1;
         if(costDisplay)delete costDisplay.dataset.quoteTotal;
@@ -1941,13 +1983,20 @@ function renderRush(){
     write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.`:
         rushStarted?'Choices are set for this run. Change them after the result.':'Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.');
     const recap=read('[data-rush-debrief]');recap.hidden=!rushState.done;
-    if(rushStarted)read('[data-rush-setup-note]').hidden=true;
+    const replayNote=read('[data-rush-setup-note]');
+    const prepared=rushStarted?undefined:rushPreparedReplay;
+    replayNote.hidden=!prepared;
+    if(prepared){
+        const current=line?{fleet,interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
+        write('[data-rush-setup-note]',preparedRushReplayNote(prepared,current));
+    }
     const target=read('[data-rush-recommended]'),tryButton=read('[data-rush-try]') as HTMLButtonElement;
     if(rushState.done){
         const edited=!!rushPlan&&(!line||rushNetworkKey(currentLayout())!==rushPlan.network||
             fleet!==rushPlan.fleet||departureInterval(line.properties.interval)!==rushPlan.interval||rushCapitalBudget!==rushPlan.opening);
         const coach=adviseRush(rushState,rushPlan,rushOperations);
         const recovery=rushFrequencyRecovery(rushState,rushPlan,rushOperations,simulationProgress.budget);
+        const cashGap=rushEmptyReserveGap(rushState,rushPlan,simulationProgress.budget);
         target.hidden=tryButton.hidden=true;
         if(edited){
             write('[data-rush-next]','The result is for your previous setup. Run the new layout before using any advice.');
@@ -1971,6 +2020,9 @@ function renderRush(){
                 :`The tested service needs ${money} more at 07:00 to finish with cash at or above $0.`);
         }else if(coach.kind==='efficient'){
             write('[data-rush-next]','At the default $72M start, this plan kept the most cash of the 40 tested fleet-and-slot combinations that cleared all goals.');
+        }else if(cashGap!==null){
+            const closing=cashGap<.005?'Cash finished below $0 by less than one cent.':`Cash finished at ${formatLedger(-cashGap)} (goal: $0 or more).`;
+            write('[data-rush-next]',`${closing} A retry keeps your trains and purchases and starts at $0 again. Reset challenge starts fresh with ${formatCurrency(RUSH_BUDGET)} and clears this setup and first-run comparison.`);
         }else if(coach.kind==='unverified'&&coach.reason==='layout'){
             write('[data-rush-next]','The starter trials do not apply to this layout. Change one setting and compare your measured results.');
         }else if(coach.kind==='unverified'&&coach.reason==='unmatched'){
@@ -2042,6 +2094,7 @@ function renderRush(){
 }
 function prepareRush(replay=false){
     rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined; rushFirstStudy=null;
+    rushPreparedReplay=undefined;
     rushCard?.querySelectorAll<HTMLDetailsElement>('[data-rush-operations],[data-rush-coverage]').forEach(d=>d.open=false);
     if(!replay)rushCapitalBudget=RUSH_BUDGET;
     simulationProgress=rushOpeningProgress(rushCapitalBudget);
@@ -2201,13 +2254,14 @@ function renderRushEntry(){
             rushCapitalBudget!==rushPlan.opening){
             showErrorBanner('The setup changed since the result. Set up another run to compare your current plan.');return;
         }
+        const trial=coach.recommended.trial;
+        const prepared={kind:coach.kind,plan:{fleet:trial.fleet,interval:trial.interval,
+            opening:rushPlan.opening-coach.recommended.capital,network:rushPlan.network}};
         prepareRush(true);
         if(coach.kind==='fleet')changeFleet(line,1);
-        else changeInterval(line,coach.recommended.trial.interval);
-        const message=rushCard!.querySelector<HTMLElement>('[data-rush-setup-note]')!;
-        message.hidden=false;
-        message.textContent=coach.kind==='fleet'?'Second train purchased. Departure slots unchanged. Press Run to compare.':
-            'Five-minute slots set. Fleet unchanged. Press Run to compare.';
+        else changeInterval(line,trial.interval);
+        rushPreparedReplay=prepared;
+        renderRush();
         rushCard!.querySelector<HTMLElement>('[data-rush-run]')?.focus();
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
@@ -2536,15 +2590,21 @@ function renderRouteDetailsPanel() {
     }
     container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || count <= 1;
     container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || count >= MAX_FLEET;
-    const queues = container.querySelector('[data-queues]')!;
-    const rows = stationsOnLine.map(s =>
-        `<div class="list-item"><span>${escapeHtml(s.properties.name)}</span><span>${formatNumber(lastStationQueues[String(s.id)] ?? 0)} waiting</span></div>`
-    ).join('') || '<p class="mode-hint">No connected stations yet.</p>';
-    if (queues.getAttribute('data-rendered') !== rows) {
-        queues.innerHTML = rows;
-        queues.setAttribute('data-rendered', rows);
-    }
+    renderServiceQueues(container,stationsOnLine);
     restoreServiceFocus();
+}
+function renderServiceQueues(container:HTMLElement,stops:Feature<Point>[]){
+    const queues=container.querySelector('[data-queues]')!;
+    const current=currentStationQueues();
+    const pending=stops.length&&!current?'<p class="mode-hint">Waiting counts update when the simulation runs.</p>':'';
+    const rows=pending+(stops.map(s=>{
+        const waiting=current?`<span>${formatNumber(current[String(s.id)]??0)} waiting</span>`:'';
+        return `<div class="list-item"><span>${escapeHtml(s.properties.name)}</span>${waiting}</div>`;
+    }).join('')||'<p class="mode-hint">No connected stations yet.</p>');
+    if(queues.getAttribute('data-rendered')!==rows){
+        queues.innerHTML=rows;
+        queues.setAttribute('data-rendered',rows);
+    }
 }
 
 let cohortMapRequest=0,cohortOverlayActive=false;
@@ -2918,6 +2978,9 @@ function renderUI() {
 
     const constructionOptions = document.createElement('div');
     constructionOptions.id = 'construction-options';
+    constructionOptions.tabIndex=-1;
+    constructionOptions.setAttribute('role','region');
+    constructionOptions.setAttribute('aria-label','Track options');
     constructionOptions.style.display = 'none';
     constructionTools.after(constructionOptions);
     blueprintCard=document.createElement('aside');blueprintCard.className='blueprint-memory';blueprintCard.hidden=true;
@@ -3266,9 +3329,19 @@ function renderUI() {
             !!target?.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"])'),
             !!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))){event.preventDefault();runManualSave();return;}
         if (document.querySelector('dialog.station-finder[open]') || !map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
-            target?.closest('input,select,textarea,[contenteditable]') ||
             document.querySelector('.modal-backdrop[style*="flex"]')) return;
-        if (event.key === 'Escape' && mode !== 'none') { setMode('none'); return; }
+        const editing=!!target?.closest('input,select,textarea,[contenteditable]');
+        if(event.key==='Escape'&&draftOptionsOpen()&&(!editing||leftPanelContainer.contains(target))){
+            event.preventDefault();dismissInspector();return;
+        }
+        if(editing)return;
+        if (event.key === 'Escape' && mode !== 'none') {
+            event.preventDefault();
+            const restore=mode==='draw-track'&&mapActions.contains(target);
+            setMode('none');
+            if(restore)map.getCanvas()?.focus({preventScroll:true});
+            return;
+        }
         if(event.key==='Escape'&&panelOpen){dismissInspector();return;}
         if (target?.closest('button,a')) return;
         if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2) {
@@ -3514,6 +3587,7 @@ function initializeLayers() {
     setupMapLayers();
     refreshSix();
     handleLayerToggle();
+    paintStationQueueHalos({},currentStationQueues()??{});
     watchNycBuildingViewport(map);
     updateDrawingUIState();
     practiceButton.disabled = NYC_MODE;
@@ -3786,14 +3860,7 @@ function initSimulationWorker() {
             lineRidership = dailyLineRidership;
             serviceCounts = payload.services ?? {};
             
-            const allStationIds = new Set([...Object.keys(lastStationQueues), ...Object.keys(stationQueues)]);
-            allStationIds.forEach(id => {
-                const newSize = stationQueues[id] || 0;
-                if ((lastStationQueues[id] || 0) !== newSize) {
-                    if (map?.getSource('stations')) map.setFeatureState({ source: 'stations', id }, { queueSize: newSize });
-                }
-            });
-            lastStationQueues = stationQueues;
+            replaceStationQueueObservation({revision:payload.revision,counts:stationQueues});
             if(panelOpen&&leftPanelMode==='station-details')renderStationDetails();
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'INCIDENT_EVENT') {

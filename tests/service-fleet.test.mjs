@@ -1,4 +1,5 @@
 import {stationLive} from '../atlas-inspector-views.ts';
+import * as transferBound from '../rail-transfer-bound.ts';
 import * as stopIndex from '../rail-stop-index.ts';
 import {buildQProposal} from '../nyc-q-corridor.ts';
 import * as nycTransfers from '../nyc-interchanges.ts';
@@ -42,18 +43,21 @@ const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',impo
 function harness(seed=627, onClock=()=>{}, fetch, events={}) {
     let rng=seed;const math=Object.create(Math);math.random=()=>((rng=(Math.imul(1664525,rng)+1013904223)>>>0)/4294967296);
     const routeModules={...routing,findClockJourney:(...args)=>{onClock();return routing.findClockJourney(...args);}};
+    const timetableModules=events.timetable?{...timetable,chooseTimetableJourney:(...args)=>{
+        events.timetable(args);return timetable.chooseTimetableJourney(...args);
+    }}:timetable;
     const walkModules=events.walk?{...walk,WalkGraph:class extends walk.WalkGraph{
         plan(...args){events.walk(args);return super.plan(...args);}
     }}:walk;
     const messages=[];
     let tick, cadence, count=0;
     const self={...(fetch?{fetch}:{}),postMessage:msg=>{messages.push(msg);events.message?.(msg);},setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; self.testNycAccess=nycStationAccess; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; self.testNycAccess=nycStationAccess; self.testForecastBase=()=>timedProfile?.base; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-transfer-bound")?transferBound:name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetableModules:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
     const received=type=>messages.filter(m=>m.type===type).map(m=>m.payload);
-    return {send,last,received,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs),nycAccess:self.testNycAccess, journey:self.testJourney, exchange:self.testExchange};
+    return {send,last,received,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs),nycAccess:self.testNycAccess,forecastBase:self.testForecastBase, journey:self.testJourney, exchange:self.testExchange};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -1504,4 +1508,29 @@ test('manual planning uses the current walking graph, not the separate cached NY
     assert.ok(linked.walkToStationTime>0&&linked.walkToStationTime<40);
     assert.equal(broken.request,291);assert.equal(broken.route,undefined);
     assert.match(broken.reason,/No connected rail trip/);
+});
+
+test('skip an impossible timed search, then allow a new Auto connection in the mixed fallback',()=>{
+    const locations=[[100.5,13.74],[100.523,13.74],[100.594,13.74],[100.618,13.74]],calls=[];
+    const stops=locations.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Bound '+(i+1)}}));
+    const route=(id,from,to,interval)=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[locations[from],locations[to]]},properties:{id,interval,fleet:4}});
+    const segmentA=route(1,0,1,240),segmentB=route(2,2,3,240),autoLink=route(3,1,2,0);
+    const w=harness(627,undefined,undefined,{timetable:args=>calls.push(args.slice(0,2))});
+    w.send('UPDATE_NETWORK',{lines:[segmentA,segmentB],stations:stops,revision:184});
+    w.send('PLAN_JOURNEY',{origin:locations[0],destination:locations[3],request:412});
+    assert.match(w.last('JOURNEY_PLAN_RESULT').reason,/No connected rail trip/);
+    assert.equal(calls.length,0,'clock labels are not searched when no route fits even the optimistic transfer budget');
+    assert.equal(w.forecastBase(),0,'the first impossible query still creates the original schedule snapshot');
+    w.send('START');w.tick();w.send('PAUSE');
+    w.send('PLAN_JOURNEY',{origin:locations[0],destination:locations[1],request:414});
+    assert.ok(w.last('JOURNEY_PLAN_RESULT').route);
+    assert.equal(w.forecastBase(),0,'the later reachable query uses that exact existing snapshot');
+    calls.length=0;
+    w.send('UPDATE_NETWORK',{lines:[segmentA,segmentB,autoLink],stations:stops,revision:185,additive:true});
+    w.send('PLAN_JOURNEY',{origin:locations[0],destination:locations[3],request:413});
+    const linked=w.last('JOURNEY_PLAN_RESULT');
+    assert.equal(linked.request,413);assert.equal(linked.timingSource,'mixed-estimate');
+    assert.deepEqual(Array.from(linked.route.legs,l=>l.lineId),[1,3,2]);
+    assert.ok(calls.length>0,'the added Auto service cannot be omitted from the optimistic topology');
+    assert.equal(w.forecastBase(),12,'real topology change still invalidates the old snapshot');
 });
