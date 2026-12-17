@@ -1,6 +1,6 @@
 import {createRailTransferBound} from './rail-transfer-bound';
 import {indexTrackStops,nextTrackStopIndex,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
-import {nycInterchanges,nycInterchangeServedIds} from './nyc-interchanges';
+import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM,samePlatformPoint} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
 import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
@@ -402,12 +402,14 @@ self.onmessage = (e) => {
             sendCheckpoint('pause');
             break;
         case 'SET_CAREER':
+            removalStamp=null;
             if(!careerClock&&!rushEnabled&&!arlEnabled&&simulationInterval===null&&simTime===0&&totalRidership===0){
                 simTime=CAREER_RULES.openingTime;careerClock=openCareerClock(simTime);budget=CAREER_RULES.openingDollars;
             }
             break;
         case 'RESTORE_PROGRESS':
             if (simulationInterval) break;
+            removalStamp=null;
             if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
                 if(simTime!==payload.simTime){
                     inspector.reset(payload.simTime);
@@ -429,12 +431,19 @@ self.onmessage = (e) => {
                 sendCheckpoint('fare');
             }
             break;
-        case 'UPDATE_NETWORK':
-            fareComparison=emptyFareComparison();
-            revision = payload.revision;
-            updateNetwork(payload.lines, payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
-            if (payload.persist !== false) sendCheckpoint('build');
+        case 'UPDATE_NETWORK': {
+            if(preserveAfterUnusedStationRemoval(payload)){
+                revision=payload.revision;publishServiceState();
+            }else{
+                const previousRevision=revision;
+                removalStamp=null;fareComparison=emptyFareComparison();revision=payload.revision;
+                updateNetwork(payload.lines,payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
+                if(Number.isSafeInteger(revision)&&revision>previousRevision)
+                    removalStamp=captureRemovalStamp(payload.lines,payload.stations,revision);
+            }
+            if(payload.persist!==false)sendCheckpoint('build');
             break;
+        }
         case 'SET_FLEET': {
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
@@ -445,6 +454,7 @@ self.onmessage = (e) => {
                     count!==payload.count||count===line.targetFleet)break;
                 lastFleetRequest=payload.request;
             }
+            removalStamp=null;
             line.targetFleet=count;
             fareComparison=emptyFareComparison();
             clearJourneyCache();
@@ -453,6 +463,7 @@ self.onmessage = (e) => {
             break;
         }
         case 'SET_ARL':
+            removalStamp=null;
             if(careerClock)break;
             arlEnabled=payload?.enabled===true;
             if(arlEnabled){
@@ -466,6 +477,7 @@ self.onmessage = (e) => {
             }
             break;
         case 'SET_RUSH':
+            removalStamp=null;
             if(careerClock)break;
             rushEnabled=payload.enabled===true;
             if(rushEnabled&&pace!==1){
@@ -488,6 +500,7 @@ self.onmessage = (e) => {
             const requested=payload.request!==undefined||payload.revision!==undefined;
             if(requested&&(payload.revision!==revision||!Number.isSafeInteger(payload.request)||payload.request<1||interval!==payload.interval))break;
             if(interval!==line.interval){
+                removalStamp=null;
                 line.interval=interval;
                 fareComparison=emptyFareComparison();
                 line.service=newService();
@@ -501,6 +514,7 @@ self.onmessage = (e) => {
             if(Number.isFinite(payload?.cost)&&payload.cost>=0)budget=careerClock?postCareerCash(budget,-Math.round(payload.cost*100)):budget-payload.cost;
             break;
         case 'SET_CITY':
+            removalStamp=null;
             nycEnabled=payload?.city==='new-york';
             if(nycEnabled){simTime=25200;self.postMessage({type:'PLACEMAP_UNAVAILABLE'});}
             break;
@@ -560,6 +574,83 @@ self.onmessage = (e) => {
 };
 
 // --- NETWORK & INITIALIZATION ---
+type RemovalStamp={revision:number;lines:string[];stations:{id:number;json:string}[]};
+let removalStamp:RemovalStamp|null=null;
+const nycSandbox=()=>nycEnabled&&!rushEnabled&&!arlEnabled&&!careerClock;
+const own=(value:object,key:string)=>Object.prototype.hasOwnProperty.call(value,key);
+const onlyKeys=(value:unknown,keys:readonly string[]):value is Record<string,any>=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k));
+const dense=(value:unknown):value is unknown[]=>Array.isArray(value)&&Object.keys(value).length===value.length;
+const finiteIn=(value:unknown,min:number,max:number):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
+const canonicalId=(id:unknown):id is number=>finiteIn(id,0,10_000_000)&&Number.isSafeInteger(id);
+function canonicalPoint(c:unknown):boolean{
+    return Array.isArray(c)&&c.length===2&&dense(c)&&finiteIn(c[0],-180,180)&&finiteIn(c[1],-85.1,85.1);
+}
+// Record bounded raw canonical features in original array order. In particular,
+// default normalization isn't used to equate absent metadata with changed data.
+function captureRemovalStamp(lines:Feature<LineString>[],stations:Feature<Point>[],revision:number):RemovalStamp|null{
+    if(!nycSandbox()||!Array.isArray(lines)||!Array.isArray(stations)||lines.length+stations.length>1000||!dense(lines)||!dense(stations))return null;
+    const result:RemovalStamp={revision,lines:[],stations:[]};
+    let size=0;
+    for(const kind of ['lines','stations'] as const){
+        const ids=new Set<number>();
+        for(const f of (kind==='lines'?lines:stations)){
+            if(!onlyKeys(f,['type','id','properties','geometry'])||f.type!=='Feature'||!canonicalId(f.id)||ids.has(f.id)||
+                !onlyKeys(f.geometry,['type','coordinates']))return null;
+            ids.add(f.id);
+            const p=f.properties,g=f.geometry;
+            if(kind==='lines'){
+                const points=g.coordinates;
+                if(g.type!=='LineString'||!Array.isArray(points)||points.length<2||points.length>500||!dense(points))return null;
+                for(const point of points)if(!canonicalPoint(point))return null;
+                if(!onlyKeys(p,['id','color','cost','elevation','buildMethod','trackCount','fleet','interval','sharedWith','speedZones'])||
+                    p.id!==f.id||typeof p.color!=='string'||!/^#[a-f0-9]{6}$/i.test(p.color)||!finiteIn(p.cost,0,1e12)||
+                    !finiteIn(p.elevation,-40,40)||!['single','parallel','quad'].includes(p.trackCount)||
+                    !['tbm','viaduct','cut-and-cover'].includes(p.buildMethod)||
+                    own(p,'fleet')&&fleetSize(p.fleet)!==p.fleet||
+                    own(p,'interval')&&departureInterval(p.interval)!==p.interval||
+                    own(p,'sharedWith')&&(!canonicalId(p.sharedWith)||p.sharedWith===0))return null;
+                if(own(p,'speedZones')){
+                    if(!Array.isArray(p.speedZones)||p.speedZones.length>500||!dense(p.speedZones))return null;
+                    for(const z of p.speedZones)if(!onlyKeys(z,['fromIndex','toIndex','speedKph'])||
+                        !Number.isInteger(z.fromIndex)||!Number.isInteger(z.toIndex)||z.fromIndex<0||z.toIndex<=z.fromIndex||
+                        z.toIndex>=points.length||!finiteIn(z.speedKph,Number.MIN_VALUE,500))return null;
+                }
+            }else if(g.type!=='Point'||!canonicalPoint(g.coordinates)||!onlyKeys(p,['id','name','cost'])||
+                p.id!==f.id||typeof p.name!=='string'||!p.name.length||p.name.length>80||p.name.trim()!==p.name||
+                !finiteIn(p.cost,0,1e12))return null;
+            const json=JSON.stringify(f);
+            if((size+=json.length)>128*1024)return null;
+            if(kind==='lines')result.lines.push(json);
+            else result.stations.push({id:f.id,json});
+        }
+    }
+    return result;
+}
+function preserveAfterUnusedStationRemoval(payload:any):boolean{
+    const id=payload.removedStation,old=removalStamp;
+    if(!nycSandbox()||!old||old.revision!==revision||!Number.isSafeInteger(payload.revision)||payload.revision!==revision+1||
+        payload.persist!==true||payload.additive!==false||!canonicalId(id)||payload.lines?.length!==old.lines.length||
+        payload.stations?.length!==old.stations.length-1)return false;
+    const target=simStations[id],queue=stationQueues[id];
+    if(!target||!queue||queue.length||target.lines.size||dailyStationRidership[id]||stationTransfers(id).length||
+        Object.values(NYC_PLATFORM).some(point=>samePlatformPoint(point,target.coords))||
+        Object.values(simLines).some(line=>line.coords.some(([x,y])=>x===target.coords[0]&&y===target.coords[1]))||
+        inspector.events(id).length||Object.keys(inspector.byLine(id)).length||
+        Object.values(activeIncidents).some(incident=>incident.targetId===id&&incident.type==='extra_dwell')||
+        Object.values(allPassengers).some(p=>p.originStationId===id||p.destinationStationId===id||
+            p.route?.legs.some(leg=>leg.fromStationId===id||leg.toStationId===id)))return false;
+    const next=captureRemovalStamp(payload.lines,payload.stations,payload.revision);
+    const previousStations=old.stations.filter(s=>s.id!==id);
+    if(!next||previousStations.length!==next.stations.length||
+        !old.lines.every((line,i)=>line===next.lines[i])||
+        !previousStations.every((station,i)=>station.json===next.stations[i].json))return false;
+    delete simStations[id];
+    delete stationQueues[id];
+    plannerEpoch++; // Existing forecasts are still valid; in-flight replies belong to the prior revision.
+    removalStamp=next;
+    return true;
+}
+
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false) {
     clearJourneyCache();
     nycAccessCache.clear();

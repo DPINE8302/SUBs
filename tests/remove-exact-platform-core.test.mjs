@@ -54,7 +54,7 @@ function board(options={}){
     }
     const canvas={clientWidth:sample.w,clientHeight:sample.h,style:{}},effects=[];
     const push=(source,data)=>effects.push([source,data.features.map(s=>s.properties.id)]);
-    const ctx={sample,camera,headings,parents,layers,sources,lines,stations,CITY:city,DEG_M,canvas,
+    const ctx={sample,camera,headings,parents,layers,sources,lines,stations,CITY:city,NYC_MODE:false,DEG_M,canvas,
         corridorMetrics,corridorHitRadius,trackPath,speedPath,STATION_DOT_CORE_RADIUS,platformFootprint,
         tracksToggle:{checked:sample.tracks},stationsToggle:{checked:sample.stations},mode:'delete',
         updateDataSource:push,updateSimulationNetwork(){effects.push(['network',lines.features.length,stations.features.length]);}};

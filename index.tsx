@@ -975,7 +975,7 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false):SaveOutcome {
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
@@ -995,6 +995,7 @@ function updateSimulationNetwork(persist = true, additive = false):SaveOutcome {
             stations: stations.features,
             revision: simulationRevision,
             persist, additive,
+            ...(removedStation===undefined?{}:{removedStation}),
         }
     });
     invalidateTrip();
@@ -2199,6 +2200,10 @@ function onMapClick(e: any) {
         } else if (sourceName === 'stations') {
             stations.features = stations.features.filter(f => f.properties.id !== featureId);
             updateDataSource('stations', stations);
+            if(typeof featureId==='number'&&NYC_MODE&&!RUSH_MODE&&!ARL_MODE&&!CAREER_MODE){
+                updateSimulationNetwork(true,false,featureId);
+                return;
+            }
         }
         updateSimulationNetwork();
     }

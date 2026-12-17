@@ -24,7 +24,7 @@ function fixture(view,{tracks=true,stations=true,express=false}={}){
     }
     const viewLayer=view==='normal'?'lines-main':view==='depth'?'lines-depth':'lines-speed';
     let speed=[],targets=[];
-    const ctx={mode:'delete',SERVICE_SPEED,trackSpeedColor,DRAFT_EDIT_SPEED_DOT,cohortOverlayActive:false,
+    const ctx={NYC_MODE:false,mode:'delete',SERVICE_SPEED,trackSpeedColor,DRAFT_EDIT_SPEED_DOT,cohortOverlayActive:false,
         lines:{features:network.lines},stations:{features:network.stations},
         tracksToggle:{checked:tracks},stationsToggle:{checked:stations},
         depthToggle:{checked:view==='depth'},speedToggle:{checked:view==='speed'},
