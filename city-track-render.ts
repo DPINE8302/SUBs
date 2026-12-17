@@ -66,12 +66,25 @@ export function speedPath(cam:CityCamera,coords:Pair[],parent?:SpeedParent):XY[]
 }
 type PaintedSpeedPath={points:XY[];color:string;shared:boolean;selected:boolean};
 export function paintSpeedPaths(ctx:CanvasRenderingContext2D,ribbons:PaintedSpeedPath[],night:boolean){
+    const subpath=(points:XY[])=>{
+        points.forEach(({x,y},i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+    };
     const trace=(points:XY[],width:number,color:string,dash:number[]=[])=>{
         if(points.length<2)return;
-        ctx.beginPath();points.forEach(({x,y},i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+        ctx.beginPath();subpath(points);
         ctx.setLineDash(dash);ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();
     };
     const list=ribbons.filter(r=>!r.selected).concat(ribbons.filter(r=>r.selected));
+    if(!night){
+        // Light Day paper and water can swallow the pale bands. One backing stroke
+        // keeps ordinary ribbons distinct without changing shared dashes or selection.
+        let hasCasing=false;
+        for(const r of list)if(!r.selected&&!r.shared&&r.points.length>=2){
+            if(!hasCasing){ctx.beginPath();hasCasing=true;}
+            subpath(r.points);
+        }
+        if(hasCasing){ctx.setLineDash([]);ctx.lineWidth=5.2;ctx.strokeStyle='#183120';ctx.stroke();}
+    }
     // Paint outlines before coloured limits so the cap of one segment cannot erase the next.
     for(const r of list)if(r.selected)trace(r.points,8.4,night?'#a9eed3':'#145746');
     for(const r of list)if(r.selected||r.shared)trace(r.points,r.selected?4.8:4.4,night?'#15191e':'#faf8f5');

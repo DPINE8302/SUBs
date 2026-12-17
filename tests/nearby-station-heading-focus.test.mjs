@@ -29,10 +29,11 @@ const code=ts.transpile([
     '}', 'globalThis.p={renderStationDetails,observe};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
-function fixture({ny=false,nullBlur=false,sourceInvisible=false,resultInvisible=false,resultHidden=false,
+function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resultInvisible=false,resultHidden=false,
                    holdActivation=false,externalDuringPaint=false,sourceHidden=false,changeWorkspace=false,staleSelection=false}={}){
     const l=ny?nycCorridorLayout():blueCorridorLayout(),six=ny?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
     const stations={features:[...l.stations,...six.stations]},lines={features:[...l.lines,...six.lines]};
+    for(const line of lines.features)if(reverse.includes(line.id))line.geometry.coordinates.reverse();
     const watched=[],highlights=[],focus=[],scene=[],root={hidden:false};let active=null,writes=0;
     class Node{
         constructor(name,options={}){this.name=name;this.visibility=options.visibility??'visible';this.hidden=!!options.hidden;
@@ -78,7 +79,8 @@ function fixture({ny=false,nullBlur=false,sourceInvisible=false,resultInvisible=
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
         showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){}};
     vm.runInNewContext(code,ctx);ctx.p.renderStationDetails();
-    return {ctx,panel,watched,highlights,scene,focus,outside,body,get active(){return active;},get rows(){return rows;},get title(){return heading;},
+    return {ctx,panel,watched,highlights,scene,focus,outside,body,
+        get transferTitle(){return html.match(/<div><h3[^>]*>[^<]+<\/h3><small>([^<]+)/)?.[1];},get active(){return active;},get rows(){return rows;},get title(){return heading;},
         key(btn,{detail=0,trust=true,target=btn,owner=btn}={}){
             active=owner;btn.onclick({isTrusted:trust,detail,currentTarget:target});
         }};
@@ -120,5 +122,18 @@ test('Nearby does not commandeer pointer, untrusted, hidden, unrelated or extern
         f.key(b,settings?.(f,b)??{});
         assert.deepEqual(f.focus,[],name);assert.deepEqual(f.scene,[],name);
         if(name==='unowned focus'||name==='external focus during render')assert.equal(f.active,f.outside);
+    }
+});
+
+
+test('mapped Union Square transfers keep their timed link when custom route names cannot be inferred',()=>{
+    for(const [reverse,title] of [
+        [[], 'L ↔ 6 · MTA minimum 3 min'],
+        [[1], 'Mapped platform link · MTA minimum 3 min'],
+        [[1,2], 'Mapped platform link · MTA minimum 3 min'],
+    ]){
+        const f=fixture({ny:true,reverse});
+        assert.equal(f.transferTitle,title);
+        assert.equal(f.rows.find(n=>n.name==='14 St-Union Sq (6)').caption,'MTA platform link · 3 min');
     }
 });
