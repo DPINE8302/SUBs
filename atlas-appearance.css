@@ -741,3 +741,73 @@ html.atlas-console #ui-container .ai-track-legend small{color:var(--ap-sub);opac
   max-height:calc(100dvh - var(--atlas-stack) - 64px);
  }
 }
+
+/* Station operations preserve worker/source order. 44px service and history
+   targets remain independent of the more compact read-only metric rows. */
+html.atlas-console #map-inspector #station-details-panel .station-summary{
+ padding-right:0;gap:9px;align-items:start;
+}
+html.atlas-console #map-inspector #station-details-panel .station-summary>div{min-width:0}
+html.atlas-console #map-inspector #station-details-panel .station-summary h3{
+ margin:0;font:730 19px/1.16 var(--ap-font);letter-spacing:-.035em;overflow-wrap:anywhere;
+}
+html.atlas-console #map-inspector #station-details-panel .station-summary p{
+ flex:none;display:grid;justify-items:end;line-height:1.1;color:var(--ap-ink);
+}
+html.atlas-console #map-inspector #station-details-panel .station-summary strong{
+ font-variant-numeric:tabular-nums;font-size:17px;
+}
+html.atlas-console #map-inspector #station-details-panel .station-services{
+ gap:4px;flex-wrap:wrap;overflow:visible;
+}
+html.atlas-console #map-inspector #station-details-panel .station-services button{
+ min-height:44px;min-width:44px;padding:3px 7px;
+ color:var(--ap-ink);background:var(--ap-inset);border:1px solid var(--ap-rule);border-radius:5px;
+}
+html.atlas-console #map-inspector #station-details-panel :is(.station-services b,.ai-badge){
+ color:var(--ap-ink);background:var(--ap-raised);border:1px solid var(--ap-rule);text-shadow:none;flex:none;
+}
+html.atlas-console #map-inspector #station-details-panel .station-services b{border-inline-start:3px solid var(--service-color);padding:3px 5px}
+html.atlas-console #map-inspector #station-details-panel .ai-badge{border-inline-start-color:var(--ai-route)}
+html.atlas-console #map-inspector #station-details-panel .ai-observed{
+ gap:10px;margin-top:5px;width:100%;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section{row-gap:4px;min-width:0}
+html.atlas-console #map-inspector #station-details-panel .ai-observed h4{
+ text-transform:none;font:725 13px/1.28 var(--ap-font);letter-spacing:.01em;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed .ai-stat{
+ min-height:23px;font-size:12px;line-height:1.32;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed :is(.ai-stat,.ai-bar)>span{
+ min-width:0;overflow-wrap:anywhere;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Station ridership"]:not(:has(.ai-bar)){
+ grid-template-columns:repeat(2,minmax(0,1fr));column-gap:8px;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Station ridership"]>:is(h4,p){grid-column:1/-1}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section>p.mode-hint{
+ padding:3px 0;color:var(--ap-sub);font-size:12px;line-height:1.35;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] .ai-departures{
+ padding-block:6px;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] .ai-departures .ai-stat{
+ min-height:27px;display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:baseline;gap:7px;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] .ai-departures .ai-stat>strong{
+ font-variant-numeric:tabular-nums;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details>summary{
+ min-height:44px;color:var(--ap-ink);font:700 12px/1.28 var(--ap-font);cursor:pointer;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details[open]>summary{
+ border-bottom:1px solid var(--ap-rule);margin-bottom:4px;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-nearby button>span:first-child{min-width:0;overflow-wrap:anywhere}
+html.atlas-console #map-inspector #station-details-panel .ai-nearby button small{opacity:1;color:var(--ap-sub)}
+@media (max-width:539px){
+ html.atlas-console #ui-container[data-panel="open"] #map-inspector:has(#station-details-panel.active){
+  height:min(clamp(225px,36dvh,304px),var(--atlas-sheet-cap));
+ }
+}

@@ -25,6 +25,7 @@ import {CORRIDOR,emptyRush,finishedRun,rushDifference,rushReport,rushShareText,r
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
+import {rushFrequencyMessage,rushFrequencyRecovery} from './rush-recovery';
 
 
 import maplibregl from 'maplibre-gl';
@@ -1890,9 +1891,12 @@ function renderRush(){
         const edited=!!rushPlan&&(!line||rushNetworkKey(currentLayout())!==rushPlan.network||
             fleet!==rushPlan.fleet||departureInterval(line.properties.interval)!==rushPlan.interval||rushCapitalBudget!==rushPlan.opening);
         const coach=adviseRush(rushState,rushPlan,rushOperations);
+        const recovery=rushFrequencyRecovery(rushState,rushPlan,rushOperations,simulationProgress.budget);
         target.hidden=tryButton.hidden=true;
         if(edited){
             write('[data-rush-next]','The result is for your previous setup. Run the new layout before using any advice.');
+        }else if(recovery){
+            write('[data-rush-next]',rushFrequencyMessage(recovery));
         }else if(coach.kind==='fleet'||coach.kind==='economy'){
             const {from,recommended:next}=coach,match=next.trial;
             const arrivals=match.arrived-from.arrived;
@@ -3015,7 +3019,7 @@ function renderUI() {
     settingsBtn.onclick = showApiConfigPanel;
     headerButtons.appendChild(settingsBtn);
     mapModeButton=document.createElement('button');mapModeButton.type='button';mapModeButton.id='map-mode';
-    mapModeButton.textContent='City atlas';mapModeButton.onclick=()=>map instanceof SchematicMap?void reloadMap(undefined,true):startSchematic();
+    mapModeButton.textContent='City atlas';mapModeButton.onclick=()=>void switchMapRenderer();
     headerButtons.appendChild(mapModeButton);
 
     rightPanelHeader.appendChild(headerButtons);
@@ -3342,6 +3346,34 @@ function readMapSetting(key:string) {
 }
 let mapGeneration = 0;
 let pendingMapView: MapView|null=null;
+let prefetchingStreet=false;
+let streetRendererHost:HTMLElement|undefined;
+function syncRendererButton(){
+    const waiting=prefetchingStreet||uiContainer.dataset.mapReady!=='true';
+    mapModeButton.textContent=waiting?'Loading map…':map instanceof SchematicMap?'Street map':'City atlas';
+    if(waiting){mapModeButton.setAttribute('aria-busy','true');mapModeButton.setAttribute('aria-disabled','true');}
+    else{mapModeButton.removeAttribute('aria-busy');mapModeButton.removeAttribute('aria-disabled');}
+}
+async function switchMapRenderer(){
+    if(prefetchingStreet||uiContainer.dataset.mapReady!=='true')return;
+    if(!(map instanceof SchematicMap)){startSchematic();return;}
+    const current=map,generation=mapGeneration;
+    prefetchingStreet=true;syncRendererButton();
+    try{
+        // Keep Canvas usable during the network wait. Capture its latest camera only on an actual swap.
+        const prepared=readMapSetting('mapStyleUrl')||await loadPublicBasemap(null);
+        if(map!==current||mapGeneration!==generation)return;
+        if(!prepared){
+            showBanner('Street map could not load. The city atlas is still active.','map-mode-fallback','info-banner');
+            return;
+        }
+        const started=await initMap(true,prepared,current);
+        if(!started&&map===current)
+            showBanner('Street rendering could not start. The city atlas is still active.','map-mode-fallback','info-banner');
+    }finally{
+        prefetchingStreet=false;syncRendererButton();
+    }
+}
 function rememberRendererView(){
     if(uiContainer.dataset.mapReady==='true')pendingMapView=captureMapView(map)??pendingMapView;
 }
@@ -3392,6 +3424,12 @@ function initializeLayers() {
         map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
     }
     restoreRendererContext();
+    syncRendererButton();
+}
+function removeActiveRenderer(){
+    const previous=map,host=streetRendererHost;
+    map=undefined;streetRendererHost=undefined;
+    try{previous?.remove();}catch{}finally{host?.remove();}
 }
 function startSchematic() {
     ++mapGeneration;
@@ -3400,7 +3438,7 @@ function startSchematic() {
     const continuingView=pendingMapView!==null;
     uiContainer.dataset.mapReady='false';
     removePracticeSites();
-    if (map) { const previous=map; map=undefined; previous.remove(); }
+    removeActiveRenderer();
     preferredBasemapLoaded=false;
     try {
         map=new SchematicMap(document.querySelector<HTMLElement>('#map')!);
@@ -3408,7 +3446,6 @@ function startSchematic() {
         for (const surface of Array.from(uiContainer.children)) (surface as HTMLElement).inert=false;
         map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);
         uiContainer.dataset.mapMode='simple';
-        mapModeButton.textContent='Street map';
         mapModeButton.disabled=false;
         initializeLayers();
         if(!continuingView&&NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
@@ -3421,14 +3458,11 @@ function startSchematic() {
     } catch { showMapUnavailable(); }
 }
 
-async function reloadMap(errorMessage?: string, preferStreet=false) {
+async function reloadMap(errorMessage?: string,preferStreet=false) {
     rememberRendererView();
     uiContainer.dataset.mapReady='false';
     removePracticeSites();
-    if (map) {
-        map.remove();
-        map = undefined;
-    }
+    removeActiveRenderer();
     await initMap(preferStreet);
     updateApiBanner();
     if (errorMessage) {
@@ -3471,18 +3505,20 @@ async function loadPublicBasemap(fallback: unknown) {
     return fallback;
 }
 
-async function initMap(preferStreet=false) {
+async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?:SchematicMap):Promise<boolean>{
     const generation=++mapGeneration;
-    uiContainer.dataset.mapReady='false';
-    practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;blueCorridorButton.disabled=true;
-    const saveNow=document.querySelector<HTMLButtonElement>('#save-now-btn');
-    if(saveNow)saveNow.disabled=true;
-    if(!preferStreet&&new URLSearchParams(location.search).get('map')!=='street'&&!readMapSetting('mapStyleUrl')){startSchematic();return;}
+    if(!preserveSimple){
+        uiContainer.dataset.mapReady='false';syncRendererButton();
+        practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;blueCorridorButton.disabled=true;
+        const saveNow=document.querySelector<HTMLButtonElement>('#save-now-btn');
+        if(saveNow)saveNow.disabled=true;
+    }
+    if(!preferStreet&&new URLSearchParams(location.search).get('map')!=='street'&&!readMapSetting('mapStyleUrl')){startSchematic();return false;}
     const styleUrl=readMapSetting('mapStyleUrl');
     const accessToken=readMapSetting('mapAccessToken');
-    let mapStyle:any=styleUrl || await loadPublicBasemap(null);
-    if(generation!==mapGeneration) return;
-    if(!mapStyle) { startSchematic(); return; }
+    let mapStyle:any=preparedStyle ?? (styleUrl || await loadPublicBasemap(null));
+    if(generation!==mapGeneration||preserveSimple&&map!==preserveSimple)return false;
+    if(!mapStyle){if(!preserveSimple)startSchematic();return false;}
     let transformRequest:any;
     if(styleUrl&&accessToken) {
         try {
@@ -3495,11 +3531,27 @@ async function initMap(preferStreet=false) {
             };
         } catch {}
     }
-    try { map=new maplibregl.Map({container:'map',style:mapStyle,center:[...CITY.center],zoom:11,
-        pitch:styleUrl?45:0,antialias:false,transformRequest}); }
-    catch { startSchematic(); return; }
-    const instance=map;
-    uiContainer.dataset.mapMode='street';mapModeButton.textContent='City atlas';mapModeButton.disabled=false;
+    // MapLibre can append its canvas before WebGL construction throws. Give it an
+    // owned child so its failure/removal never clears the app map or old Canvas.
+    const host=document.createElement('div');
+    host.className='street-renderer-host';
+    Object.assign(host.style,{position:'absolute',inset:'0',visibility:'hidden'});
+    document.getElementById('map')!.append(host);
+    let instance:maplibregl.Map;
+    try{instance=new maplibregl.Map({container:host,style:mapStyle,center:[...CITY.center],zoom:11,
+        pitch:styleUrl?45:0,antialias:false,transformRequest});}
+    catch{
+        host.remove();
+        if(!preserveSimple)startSchematic();
+        return false;
+    }
+    if(preserveSimple){
+        rememberRendererView();removePracticeSites();
+        try{preserveSimple.remove();}catch{}
+        uiContainer.dataset.mapReady='false';
+    }
+    map=instance;streetRendererHost=host;host.style.visibility='';
+    uiContainer.dataset.mapMode='street';mapModeButton.disabled=false;syncRendererButton();
     updateApiBanner();
     const current=()=>map===instance&&generation===mapGeneration;
     const ready=()=>{if(current())initializeLayers();};
@@ -3524,6 +3576,7 @@ async function initMap(preferStreet=false) {
     setTimeout(()=>{
         if(current()&&(uiContainer.dataset.mapReady!=='true'||(!styleUrl&&!sourceLoaded&&tileErrors>0))) startSchematic();
     },7500);
+    return true;
 }
 
 function initSimulationWorker() {

@@ -144,3 +144,26 @@ test('revision status is an advisory read only and never adopts a different reco
  deny=true;assert.equal(guard.revisionStatus(),'unavailable');
  deny=false;assert.equal(guard.revisionStatus(),'conflict');
 });
+
+test('invalid canonical v2 cash or clock and empty stored bytes are never adopted',()=>{
+    const bare={version:2,savedAt:1000,layout};
+    for(const raw of ['',JSON.stringify(bare),
+        JSON.stringify({...bare,progress:{simTime:25200,budget:null}}),
+        JSON.stringify({...bare,progress:{simTime:-1,budget:-400.35}})]){
+        const store=fake(raw),guard=createDraftWriteGuard(store);
+        assert.throws(()=>guard.load());
+        assert.equal(guard.revisionStatus(),'unavailable');
+        assert.deepEqual(guard.save(noGeometry,INITIAL_PROGRESS,2000),{kind:'unavailable'});
+        assert.equal(store.writes,0);
+        assert.equal(store.getItem(DRAFT_KEY),raw);
+    }
+    const genuineV1=JSON.stringify({version:1,savedAt:1000,layout});
+    for(const [raw,progress] of [[genuineV1,INITIAL_PROGRESS],
+        [record(1000,-400.35),{simTime:25200,budget:-400.35}],
+        [record(1000,0),{simTime:25200,budget:0}]]){
+        const store=fake(raw);
+        assert.deepEqual(createDraftWriteGuard(store).load().progress,progress);
+        assert.equal(store.writes,0);
+        assert.equal(store.getItem(DRAFT_KEY),raw);
+    }
+});

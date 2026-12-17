@@ -182,3 +182,37 @@ test('coverage trace explains the measured edit, but no other setup or aggregate
     assert.equal(matchedRushCoverage(measured.first,finishedRun(failed.score,failed.saved.plan,failed.operations)),null);
 
 });
+
+test('Rush recovery separates frequency from coverage when every requested slot ran but a ridership goal failed',async()=>{
+    const {RUSH_FREQUENCY_RECOVERY,rushFrequencyRecovery,rushFrequencyMessage}=await import('../rush-recovery.ts');
+    const run=workerFixture({captureChoices:true}),opening=RUSH_BUDGET-TRAIN_PURCHASE;
+    const summarize=r=>({arrived:r.score.arrived,rail:r.score.rail,car:r.score.car,walk:r.score.walk,
+        scheduled:r.operations.scheduled,served:r.operations.served,netCents:r.operations.netCents});
+    for(const item of RUSH_FREQUENCY_RECOVERY){
+        const layout=item.corridor==='original'?rushStarterLayout():twoStopRushLayout();
+        const fail=run(2,item.interval,opening,0,layout),pass=run(2,360,opening,0,layout),p=fail.saved.plan;
+        assert.deepEqual(summarize(fail),item.failed);
+        assert.deepEqual(summarize(pass),item.replay);
+        assert.deepEqual(fail.review.checks,{arrivals:item.interval===480,railShare:false,budget:true});
+        assert.deepEqual(pass.review.checks,{arrivals:true,railShare:true,budget:true});
+        assert.deepEqual({...p,interval:360},pass.saved.plan);
+        assert.deepEqual(fail.choices.map(x=>[x.index,x.salt,x.railPath]),pass.choices.map(x=>[x.index,x.salt,x.railPath]),
+            'each of the same 500 trips retained the exact same rail path or lacks one in both runs');
+        const selected=rushFrequencyRecovery(fail.score,p,fail.operations,fail.budget);
+        assert.equal(selected,item);
+        const copy=rushFrequencyMessage(selected);
+        assert.match(copy,new RegExp(`All ${item.failed.served} requested departures ran`));
+        assert.match(copy,item.interval===480?/arrival goal was met, but 50.8% chose rail/:/Only (0|63) arrived on time/);
+        assert.ok(copy.includes('Choose Set up another run, then Every 6 min under Terminal departures.'));
+        assert.equal(copy.includes('River interchange still removed'),item.corridor==='without-river');
+        assert.equal(rushFrequencyRecovery(pass.score,pass.saved.plan,pass.operations,pass.budget),null);
+        assert.equal(rushFrequencyRecovery({...fail.score,done:false},p,fail.operations,fail.budget),null);
+        assert.equal(rushFrequencyRecovery(fail.score,{...p,opening:0},fail.operations,fail.budget),null);
+        assert.equal(rushFrequencyRecovery(fail.score,{...p,network:'v1-unrelated'},fail.operations,fail.budget),null);
+        assert.equal(rushFrequencyRecovery(fail.score,p,{...fail.operations,served:0},fail.budget),null);
+        assert.equal(rushFrequencyRecovery(fail.score,p,fail.operations,-1),null);
+    }
+    const edited=run(2,480,opening,0,twoStopRushLayout());
+    assert.equal(edited.score.passed,true,'the eight-minute setting is not universally bad');
+    assert.equal(rushFrequencyRecovery(edited.score,edited.saved.plan,edited.operations,edited.budget),null);
+});
