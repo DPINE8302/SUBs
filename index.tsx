@@ -1413,10 +1413,12 @@ function refreshDraftEditor(){
 function handleUndoPointClick(){
     const before=draftUndo.pop();
     if(!before)return;
+    if(mode==='draw-track')map?.invalidateCapturedTap?.();
     draftRedo.push(drawingLinePoints);drawingLinePoints=before;refreshDraftEditor();
 }
 function handleRedoPointClick(){
     const after=draftRedo.pop();if(!after)return;
+    if(mode==='draw-track')map?.invalidateCapturedTap?.();
     draftUndo.push(drawingLinePoints);drawingLinePoints=after;refreshDraftEditor();
 }
 function handleCancelDrawClick() {
@@ -1700,13 +1702,29 @@ function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:b
 }
 function renderJourneyRailReply(){
     const before=document.activeElement;
-    const ownsGroundFocus=panelOpen&&leftPanelMode==='journey-planner'&&groundPair!==undefined&&groundPair===groundComparisonPair()&&before;
+    const open=panelOpen&&leftPanelMode==='journey-planner';
+    const endpoint=open&&before?[
+        '#set-origin-btn','#set-dest-btn','[data-pick-station="origin"]','[data-pick-station="destination"]',
+    ].find(key=>{
+        const node=journeyPlannerPanel.querySelector<HTMLButtonElement>(key);
+        return node&&node===before&&visibleLayerControl(node)&&getComputedStyle(node).visibility==='visible';
+    }):undefined;
+    const pair=endpoint||open&&groundPair!==undefined&&before?groundComparisonPair():undefined;
+    const ownsGroundFocus=open&&groundPair!==undefined&&groundPair===pair&&before;
     const selector=ownsGroundFocus?[
         '[data-toggle-driving]','[data-toggle-fullwalk]',
         '[data-graph-result-note="drive"]','[data-graph-result-note="walk"]',
     ].find(key=>journeyPlannerPanel.querySelector(key)===before):undefined;
     renderJourneyPlannerPanel();
     const active=document.activeElement;
+    if(endpoint&&pair!==undefined&&before?.isConnected===false&&(!active||active===document.body)&&
+        panelOpen&&leftPanelMode==='journey-planner'&&groundComparisonPair()===pair){
+        // A rail result redraws the sheet, but not the endpoint action the player is on.
+        const target=journeyPlannerPanel.querySelector<HTMLButtonElement>(endpoint);
+        if(target&&visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible')
+            target.focus({preventScroll:true});
+        return;
+    }
     if(selector&&before?.isConnected===false&&(!active||active===document.body||!active.isConnected))
         journeyPlannerPanel.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
 }
@@ -3829,7 +3847,10 @@ function renderUI() {
     handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button>';
     const handlePicker=handleControls.querySelector<HTMLSelectElement>('select')!;
     handlePicker.onchange=()=>{
-        moveDraftHandle=Number(handlePicker.value);
+        const next=Number(handlePicker.value);
+        if(mode==='draw-track'&&next!==moveDraftHandle&&Number.isInteger(next)&&next>=-1&&next<drawingLinePoints.length)
+            map?.invalidateCapturedTap?.();
+        moveDraftHandle=next;
         // The last-point guide previews appending, not relocating an existing point.
         if(moveDraftHandle>=0)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         updateCostDisplay();

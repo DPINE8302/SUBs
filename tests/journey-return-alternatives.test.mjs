@@ -40,6 +40,8 @@ function engine(city,layout={lines:[],stations:[]},fetchGraph){
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const clearMarkup=app.match(/<button id="clear-journey-btn">Clear<\/button>/)?.[0];
 assert.ok(clearMarkup);
+const endpointFindMarkup=[...app.matchAll(/<button type="button" class="sf-pick" data-pick-station="(?:origin|destination)"[^>]*>Find<\/button>/g)].map(match=>match[0]).join('');
+assert.equal(endpointFindMarkup.match(/<button /g)?.length,2);
 const part=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i+a.length);assert.ok(i>=0&&j>i);return app.slice(i,j);};
 const clearBinding=part("    const clear=container.querySelector<HTMLButtonElement>('#clear-journey-btn')", "    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');");
 const lifecycle=ts.transpile([
@@ -55,7 +57,7 @@ const lifecycle=ts.transpile([
     'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel;let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
     part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){', '    const example=demoCoordinates'),
-    'witness.render(resultHtml+'+JSON.stringify(clearMarkup)+');',clearBinding,
+    'witness.render(resultHtml+'+JSON.stringify(clearMarkup+endpointFindMarkup)+');',clearBinding,
     part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
     '}',
     'function receive(type,payload){if(false){',
@@ -74,13 +76,15 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
         }
         controls.clear();
         for(const key of ['#set-origin-btn','#set-dest-btn',...(html.includes(clearMarkup)?['#clear-journey-btn']:[])]){
-            controls.set(key,{isConnected:true,label:key,hidden:!!(key==='#clear-journey-btn'&&this.hideClear),
+            controls.set(key,{isConnected:true,label:key,hidden:!!(key==='#clear-journey-btn'&&this.hideClear||key===this.hideEndpoint),
                 focus(opts){focus.push(key);this.focusOpts=opts;document.activeElement=this;}});
         }
         for(const match of html.matchAll(/<(button|p) ([^>]+)>([^<]*)<\/(?:button|p)>/g)){
-            const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,focus(){focus.push(label);document.activeElement=this;}};
+            const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,focus(options){focus.push(label);this.focusOpts=options;document.activeElement=this;}};
             for(const key of attrs.matchAll(/(data-[\w-]+)(?:="([^"]+)")?/g)){
-                controls.set('['+key[1]+(key[2]?'="'+key[2]+'"':'')+']',node);
+                const selector='['+key[1]+(key[2]?'="'+key[2]+'"':'')+']';
+                if(selector===this.hideEndpoint)node.hidden=true;
+                controls.set(selector,node);
             }
         }
         if(this.acquireFocus)document.activeElement=this.acquireFocus;
@@ -854,6 +858,51 @@ test('the genuine later rail reply leaves focus on the exact owned same-pin grou
     }
 });
 
+
+test('a current packaged rail reply preserves only the focused equivalent Journey endpoint action',{timeout:14000},async()=>{
+    for(const [city,network] of [['new-york',nycCorridorLayout()],['bangkok',blueCorridorLayout()]]){
+        const origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+        const worker=engine(city,network);
+        const earlier=await worker('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{request:5,dispatchRevision:0,origin,destination});
+        assert.equal(earlier.route.legs.length,1);
+        const initial={city,journey:earlier,lines:network.lines,origin,destination};
+        const pending=()=>{
+            const f=view(initial);f.resumeTripView();f.planJourney();f.resumeTripView();
+            return f;
+        };
+        const request=pending().requests[0];
+        const current=await worker(request.type,'JOURNEY_PLAN_RESULT',request.payload);
+        assert.equal(current.route.legs.length,1);
+        assert.equal(current.route.legs[0].lineId,network.lines[0].id);
+        for(const action of ['#set-origin-btn','#set-dest-btn','[data-pick-station="origin"]','[data-pick-station="destination"]']){
+            const player=pending(),old=player.controls.get(action);
+            old.focus();
+            player.receive('JOURNEY_PLAN_RESULT',earlier);
+            assert.equal(player.ctx.journeyResult,null);
+            assert.equal(player.document.activeElement,old);assert.equal(old.isConnected,true);
+            player.receive('JOURNEY_PLAN_RESULT',current);
+            const next=player.controls.get(action);
+            assert.equal(old.isConnected,false);assert.notEqual(next,old);
+            assert.equal(player.document.activeElement,next);assert.equal(next.focusOpts.preventScroll,true);
+            assert.equal(player.ctx.journeyResult,current);assert.equal(player.counts().rail,1);
+            assert.equal(player.requests.length,1);
+        }
+        for(const circumstance of ['outside','acquired','closed','hidden replacement','mismatched pane']){
+            const player=pending(),key='[data-pick-station="destination"]',old=player.controls.get(key);
+            const external={isConnected:true,label:'Map Layers'};
+            old.focus();
+            if(circumstance==='outside'||circumstance==='mismatched pane')player.document.activeElement=external;
+            if(circumstance==='acquired')player.witness.acquireFocus=external;
+            if(circumstance==='closed')player.ctx.panelOpen=false;
+            if(circumstance==='hidden replacement')player.witness.hideEndpoint=key;
+            if(circumstance==='mismatched pane')player.ctx.leftPanelMode='route-details';
+            player.receive('JOURNEY_PLAN_RESULT',current);
+            const expected=['closed','hidden replacement'].includes(circumstance)?player.document.body:external;
+            assert.equal(player.document.activeElement,expected,circumstance);
+            assert.equal(player.focus.length,1,circumstance);
+        }
+    }
+});
 
 test('native keyboard Clear keeps focus on its visible replacement and never changes external or internal focus',{timeout:10000},async()=>{
     const network=nycCorridorLayout();
