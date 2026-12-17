@@ -359,6 +359,7 @@ test('Service pattern, queues and ridership use the same exact Blue stop as the 
    const waiting=new Intl.NumberFormat('en-US').format(tick.stationQueues[id]??0);
    assert.ok(queues.includes('<span>'+stopById(id).properties.name+'</span><span>'+waiting+' waiting</span>'));
   }
+  fx.node('[data-map-ridership]').onclick();
   const marker=fx.lastRidership().features.find(f=>f.geometry.coordinates.join(',')===stock.stations[1].geometry.coordinates.join(','));
   const observedStop=observed.line.byStation[String(expectId)];
   assert.ok(observedStop&&observedStop.boarded>0);

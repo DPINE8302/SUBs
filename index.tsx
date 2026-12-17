@@ -3532,7 +3532,7 @@ function renderRouteDetailsPanel() {
     const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
     setText('[data-fleet-cost]', !activeLine?'—':sandboxCrew?.rate??('$'+formatNumber(count*plannedCrewRate)));
     setText('[data-line-riders]',lineRidership===null?'—':formatNumber(lineRidership[String(line.id)] ?? 0));
-    publishServiceRidership(line,stationsOnLine);
+    if(mapRidership)publishServiceRidership(line,stationsOnLine);
     container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || rushSetupLocked || count <= 1;
     container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
     renderServiceQueues(container,stationsOnLine);
