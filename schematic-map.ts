@@ -507,6 +507,7 @@ export class SchematicMap {
         if(target.source==='lines'&&data.selected===false&&this.routeFitTerminals?.lineId===target.id)this.routeFitTerminals=null;
         const key=target.source+':'+target.id;this.states.set(key,{...this.states.get(key),...data});this.draw();
     }
+    getFeatureState(target:{source:string;id:number|string}){return {...this.states.get(target.source+':'+target.id)};}
     private state(l:Layer,f:Feature){return this.states.get(l.source+':'+f.id)??{};}
     private features(l:Layer){
         const d=this.sources.get(l.source)?.data;return d?'features' in d?d.features:[d]:[];

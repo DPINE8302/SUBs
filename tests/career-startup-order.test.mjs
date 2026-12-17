@@ -192,3 +192,70 @@ test('Bangkok Career and Sandbox, Rush Hour and Airport Rail Link retain their s
     assert.equal(history.arl.released,5647);
     assert.equal(history.careerClock,undefined);
 });
+
+const citySource=readFileSync(new URL('../atlas-console.ts',import.meta.url),'utf8');
+const pickerStart=citySource.indexOf(" const city=document.createElement('button');");
+const pickerEnd=citySource.indexOf(' const dock=parent.querySelector',pickerStart);
+assert.ok(pickerStart>=0&&pickerEnd>pickerStart);
+const actualCityPicker=ts.transpile(citySource.slice(pickerStart,pickerEnd)+'\nglobalThis.picker={city,dialog};',{target:ts.ScriptTarget.ES2022});
+function currentCityPicker(url){
+    let address=url,focused;const writes=[],page=new URL(url);
+    const mode=parseLaunchSelection(page.search);
+    class Element{
+        constructor(tag){this.tag=tag;this.attrs={};this.children=[];}
+        append(node){this.children.push(node);}
+        setAttribute(k,v){this.attrs[k]=v;}
+        querySelector(q){return q==='button'?(this.closeControl??=new Element('button')):(this.rows??=new Element('div'));}
+        focus(){focused=this;}
+        showModal(){this.open=true;this.querySelector('button').focus();}
+        close(){this.open=false;this.onclose?.();}
+    }
+    const ctx={title:new Element('title'),icon:()=>'',ACTIVE_CITY:mode.city,CITY:{name:mode.city==='bangkok'?'Bangkok':'New York'},
+        document:{body:new Element('body'),createElement:tag=>new Element(tag)},
+        location:{get href(){return address;},set href(v){address=v;writes.push(['url',v]);},reload(){writes.push(['reload']);}},
+        localStorage:{getItem(){return null;},setItem(k,v){writes.push(['store',k,v]);},removeItem(k){writes.push(['remove',k]);}},
+        history:{replaceState(...args){writes.push(['replace',...args]);},pushState(...args){writes.push(['push',...args]);}}};
+    vm.runInNewContext(actualCityPicker,ctx);
+    const {city,dialog}=ctx.picker;city.onclick();
+    return {city,dialog,mode,writes,get focused(){return focused;},get url(){return address;},
+        current:dialog.rows.children.find(e=>e.attrs['aria-current']==='location'),
+        other:dialog.rows.children.find(e=>e.attrs['aria-current']!=='location')};
+}
+
+test('the current city button closes the dialog without rebooting live Career, Rush or ARL or losing mapped demand',async()=>{
+    const cases=[
+      {search:NYC+CAREER+'&map=simple&view=retained',network:nycCorridorLayout(),progress:{simTime:29100,budget:2950000000},packaged:true,key:'nyc'},
+      {search:BKK+CAREER+'&bkk-mode=career&map=simple',network:EMPTY,packaged:true,key:'bangkok'},
+      {search:'?challenge=rush&map=simple',network:rushStarterLayout(),key:'rush'},
+      {search:'?challenge=arl2018&map=simple',network:arlCorridorLayout(4,360),key:'arl'},
+    ];
+    for(const {search,network,progress,packaged,key} of cases){
+        const original='https://example.invalid/SUBs/'+search;
+        const game=await runtime(search,{network,progress,packaged});game.send('START');
+        const control=await runtime(search,{network,progress,packaged});control.send('START');
+        const regular=control.run(2),live=game.run(1),ui=currentCityPicker(original);
+        assert.equal(ui.dialog.open,true);assert.equal(ui.focused,ui.dialog.querySelector('button'));
+        assert.equal(ui.current.tag,'button');assert.equal(ui.current.type,'button');assert.equal(ui.current.href,undefined);
+        assert.match(ui.current.innerHTML,/>Current<\/b>/);
+        assert.equal(ui.current.attrs['aria-label'],'Stay in '+(key==='nyc'?'New York':'Bangkok'));
+        assert.equal(ui.other.tag,'a');assert.equal(ui.other.href,key==='nyc'?'?city=bangkok':'?city=new-york');
+        assert.equal(ui.other.onclick,undefined,'other city still uses its original native link');
+        ui.current.focus();ui.current.onclick();
+        assert.equal(ui.dialog.open,false);assert.equal(ui.focused,ui.city);
+        assert.equal(ui.url,original);assert.deepEqual(ui.writes,[],'no save, preferred city, history or URL mutation');
+        assert.deepEqual(parseLaunchSelection(new URL(ui.url).search),ui.mode);
+        const still=game.run(1);
+        assert.ok(still.simTime>live.simTime,'same worker continues its existing live clock');
+        for(const k of ['simTime','budget','fareCents','careerClock','rush','arl','nycDemand']){
+            assert.deepEqual(still[k],regular[k],key+' keeps its ordinary live '+k+' after the dialog closes');
+        }
+        if(key==='nyc'||key==='bangkok'){
+            assert.equal(still.fareCents,300);assert.ok(still.careerClock);
+            if(key==='nyc')assert.equal(still.nycDemand.mappedAlternatives,true);
+        }else{
+            assert.equal(still.careerClock,undefined);
+            if(key==='rush')assert.ok(still.rush&&!still.rush.done);
+            else assert.ok(still.arl&&!still.arl.done);
+        }
+    }
+});

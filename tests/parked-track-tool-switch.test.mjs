@@ -60,7 +60,7 @@ function app(width){
         const node=new Elem(tag);node.tag=tag;node.append=()=>{};
         if(tag==='dialog'){
             const close=new Elem('Close city selector'),links=new Elem('Cities');
-            close.closest=s=>s==='button,a'?close:null;links.append=()=>{};
+            close.closest=s=>s==='button,a'?close:null;links.append=node=>links.children.set(String(links.children.size),node);
             node.children.set('button',close);node.children.set('.ac-cities',links);
             node.open=false;node.showModal=()=>{node.open=true;close.focus();};
             node.close=()=>{node.open=false;node.onclose?.();};
@@ -194,4 +194,19 @@ test('closing the City dialog does not close an ordinary open Build inspector',(
     const modal=f.openCity();assert.equal(f.modalEscape(modal),false);
     assert.equal(modal.open,false);assert.equal(f.ctx.panelOpen,true);
     f.modalEscape(modal);assert.equal(f.ctx.panelOpen,false,'with no native dialog, the normal Escape dismisses Build');
+});
+
+test('staying in the Current city does not navigate away or discard the existing Track blueprint',()=>{
+    const f=app(390),pack=blueCorridorLayout();
+    f.ctx.lines.features=pack.lines;f.ctx.stations.features=pack.stations;
+    f.api.useTool('draw-track');for(const at of authored)f.click(at);f.api.undo();f.arm(1);
+    const before=f.draft(),writes=f.writes.length,commands=f.commands.length,budget=f.budget();
+    const modal=f.openCity(),rows=[...modal.querySelector('.ac-cities').children.values()];
+    const current=rows.find(n=>n.attrs['aria-current']==='location');
+    assert.equal(current.tag,'button');assert.equal(current.type,'button');assert.equal(current.href,undefined);
+    assert.equal(rows.find(n=>n!==current).href,'?city=new-york');
+    current.focus();current.onclick();
+    assert.equal(modal.open,false);assert.equal(f.focus(),'button');
+    assert.equal(f.ctx.mode,'draw-track');assert.equal(f.ctx.panelOpen,false);assert.deepEqual(f.draft(),before);
+    assert.equal(f.writes.length,writes);assert.equal(f.commands.length,commands);assert.equal(f.budget(),budget);
 });

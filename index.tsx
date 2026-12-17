@@ -810,7 +810,7 @@ function startBlueCorridor():StarterResult {
         return fail('The existing browser save could not be checked. It has not been replaced.');
     }
     if (BLUE_CORRIDOR_COST>simulationProgress.budget) {
-        return fail('The Sandbox balance cannot fund the Blue Line starter.');
+        return fail('The current balance cannot fund the Blue Line starter.');
     }
     const layout=blueCorridorLayout();
     setPlaying(false);
@@ -1909,19 +1909,34 @@ function onMapMouseMove(e: any) {
     const nearest = nearestBuildStation(e.point);
     let snappedPoint = [e.lngLat.lng, e.lngLat.lat];
     
-    clearStationHover();
+    const nextHover = nearest?.id ?? null;
+    if (hoveredStationId !== nextHover) clearStationHover();
 
     if (nearest) {
         snappedPoint = nearest.geometry.coordinates.slice();
-        hoveredStationId = nearest.id ?? null;
-        if (hoveredStationId !== null) map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: true });
+        hoveredStationId = nextHover;
+        if (nextHover !== null) {
+            const station = {source:'stations',id:nextHover};
+            // Consult the live renderer, not just the remembered id after a style swap.
+            if (map.getFeatureState?.(station)?.hover !== true) map.setFeatureState(station,{hover:true});
+        }
         canvas.style.cursor = 'pointer';
     } else {
         canvas.style.cursor = 'crosshair';
     }
 
     if (drawingLinePoints.length > 0 && moveDraftHandle < 0) {
-        const currentPoints = [drawingLinePoints.at(-1),snappedPoint];
+        const currentPoints = [drawingLinePoints.at(-1)!,snappedPoint];
+        const source = map.getSource('drawing-guide');
+        let data: Feature<LineString> | undefined;
+        // Read only the active, locally owned guide. Clears and style replacement
+        // go through the real source, so no cached intent can suppress a new guide.
+        try { data = source?.data ?? source?.serialize?.()?.data; } catch {}
+        if (data?.type === 'Feature' && data.geometry?.type === 'LineString') {
+            const points = data.geometry.coordinates;
+            if (Array.isArray(points) && points.length === 2 && points.every((p,i)=>
+                Array.isArray(p) && p.length === 2 && p[0]===currentPoints[i][0] && p[1]===currentPoints[i][1])) return;
+        }
         updateDataSource('drawing-guide', {
             type: 'Feature',
             geometry: { type: 'LineString', coordinates: currentPoints }
