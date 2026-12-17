@@ -60,7 +60,7 @@ function fixture(){
  };
  const ctx={routeDetailsPanel,normalizeLayout,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget:5e9},
   simulationWorker:{postMessage:m=>messages.push(JSON.parse(JSON.stringify(m)))},
-  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:null,uiContainer:{dataset:{}},trainsCountDisplay:{},
+  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
   inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
   updateDataSource:noop,refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
   invalidateTrip:noop,setSelectedLine:noop,updateRidershipVisibility:noop,renderRush:noop,renderFareComparison:noop,updateFundingDisplay:noop,

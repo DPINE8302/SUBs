@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
+import {CAREER_RULES} from '../career-finance.ts';
+import {departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
+import {departureTiming,terminalSummary} from '../dispatch-summary.ts';
+import {emptyLineAccount,SANDBOX_SERVICE_PAYMENT} from '../line-accounts.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),source=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(source).importedFiles){
@@ -17,31 +22,43 @@ const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worke
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
 });
 
-function sandboxFixture(){
-    let seed=627,timer,last,service;
+function serviceFixture({career=false,packaged=false}={}){
+    let seed=627,timer,last,service,confirmPack;
+    const loaded=packaged?new Promise(resolve=>confirmPack=resolve):null;
     const math=Object.create(Math);
     math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
     const self={postMessage(m){
         if(m.type==='TICK')last=structuredClone(m.payload);
         if(m.type==='SERVICE_STATE')service=structuredClone(m.payload);
+        if(m.type==='PLACEMAP_DATA')confirmPack?.(m.payload.footprints.length);
     },setInterval(f){timer=f;return 1;},clearInterval(){timer=undefined;}};
-    vm.runInNewContext(code,{self,Math:math,URL,TextDecoder,exports:{},require:n=>deps[n]});
+    if(packaged)self.fetch=async url=>{
+        assert.equal(url.protocol,'file:','read only packaged assets');
+        return new Response(gunzipSync(readFileSync(url)));
+    };
+    vm.runInNewContext(code,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const board=rushStarterLayout(),base=board.lines[0];
+    if(packaged){
+        const mappedCorridor=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
+        board.stations.forEach((s,i)=>s.geometry.coordinates=mappedCorridor[i]);
+        base.geometry.coordinates=mappedCorridor;
+    }
     Object.assign(base.properties,{fleet:2,interval:240});
     const express=structuredClone(base);express.id=express.properties.id=2;
     Object.assign(express.properties,{fleet:4,interval:180,sharedWith:1});
     board.lines.push(express);
     send('SET_CITY',{city:'bangkok'});
-    send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+    if(career)send('SET_CAREER');
+    else send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
     send('UPDATE_NETWORK',{...normalizeLayout(board),revision:1});
     send('GET_DEMAND_GRID');
     send('START');
-    return {send,latestService:()=>service,step:()=>{timer();return last;}};
+    return {send,board,loaded,latestService:()=>service,step:()=>{timer();return last;}};
 }
 
 test('Sandbox distinguishes planned crew reductions from actual billed withdrawal on a shared express',()=>{
-    const op=sandboxFixture(),before=Array.from({length:30},()=>op.step()).at(-1);
+    const op=serviceFixture(),before=Array.from({length:30},()=>op.step()).at(-1);
     assert.equal(before.simTime,25560);
     assert.equal(before.trains.features.find(t=>t.properties.id===6).properties.loadFactor,23/200);
     op.send('SET_FLEET',{id:2,count:3});
@@ -67,4 +84,114 @@ test('Sandbox distinguishes planned crew reductions from actual billed withdrawa
     assert.ok(Math.abs((after.lineAccounts[2].crew-settled.lineAccounts[2].crew)*3600/12-375)<1e-8);
     assert.deepEqual(sandboxCrewReadout(1,1,after.services[2]),{rate:'$375',message:''});
     assert.equal(sandboxCrewReadout(1,1,after.services[1]).rate,'$250','local crew is counted separately');
+});
+
+
+
+const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+const functions=['renderRouteDetailsPanel','formatCurrency','formatLedger','formatNumber','formatJourneyTime','escapeHtml','serviceName','turfDistance'];
+const appRenderer=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&functions.includes(s.name?.text))
+    .map(s=>s.getText()).join('\n')+'\nrenderRouteDetailsPanel();',{target:ts.ScriptTarget.ES2022});
+function renderCosts(board,tick,id,{career=true,rush=false,arl=false,services=tick.services}={}){
+    const elements=new Map();
+    const querySelector=selector=>{
+        if(!elements.has(selector))elements.set(selector,{dataset:{},style:{},after(){}});
+        return elements.get(selector);
+    };
+    const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
+    vm.runInNewContext(appRenderer,{
+        CAREER_MODE:career,RUSH_MODE:rush,ARL_MODE:arl,NYC_MODE:false,routeDetailsPanel:panel,
+        lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:1,confirmedServiceRevision:1,
+        routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
+        simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
+        operatingSpend:tick.operatingSpend,stationOverhead:tick.stationOverhead,lineAccounts:tick.lineAccounts,
+        transfersDelivered:tick.transfersDelivered,serviceCounts:services,lineRidership:tick.dailyLineRidership,
+        sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{},isPlaying:true,transitSections:[],mapRidership:false,mapQueueSignature:'',
+        fleetChangeMessage:'Withdrawing at terminal.',serviceScheduleFeedback:{state:()=> 'current'},inspectorTelemetry:null,
+        updateDataSource(){},renderServiceQueues(){},renderLiveInspector(){},renderFareComparison(){},updateFundingDisplay(){},attachLineWorkspaces(){},
+        mappedRouteBadge:()=>null,CAREER_RULES,departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR,
+        departureTiming,terminalSummary,emptyLineAccount,SANDBOX_SERVICE_PAYMENT,sandboxCrewReadout,FARE_PLANS:[],
+    });
+    const text=selector=>querySelector(selector).textContent;
+    const match=panel.innerHTML.match(/<dt([^>]*)>([^<]*)<\/dt><dd data-fleet-cost>/);
+    return {label:match?.[2],title:match?.[1].match(/title="([^"]+)"/)?.[1],rate:text('[data-fleet-cost]'),
+        live:text('[data-fleet-live]'),crew:text('[data-line-crew]'),track:text('[data-line-movement]'),
+        stations:text('[data-station-overhead]'),network:panel.innerHTML.match(/<strong data-running-cost>([^<]+)/)?.[1]};
+}
+const cents=n=>Math.round(n*100);
+function advance(sim,steps){let last;for(let i=0;i<steps;i++)last=sim.step();return last;}
+async function readyCareer(){
+    const op=serviceFixture({career:true,packaged:true});
+    assert.equal(await Promise.race([op.loaded,new Promise((_,reject)=>setTimeout(()=>reject(Error('Packaged mapped demand did not load')),10000).unref())]),6177);
+    return op;
+}
+
+test('Career selected-route price is a fleet plan, not the active withdrawing crew or all-network ledger',async()=>{
+    const op=await readyCareer();
+    const before=advance(op,74);
+    assert.equal(before.simTime,26088);
+    assert.equal(before.trains.features.find(t=>t.properties.id===6).properties.loadFactor,26/200);
+    assert.equal(renderCosts(op.board,before,1).rate,'$91,250');
+    assert.equal(renderCosts(op.board,before,2).rate,'$182,500');
+
+    // Change the main-thread assignment just as changeFleet() mutates it, then
+    // drive the actual worker and render its current SERVICE_STATE and billing tick.
+    op.board.lines[1].properties.fleet=3;
+    op.send('SET_FLEET',{id:2,count:3});
+    const services=op.latestService();
+    const pending=renderCosts(op.board,before,2,{services});
+    assert.equal(pending.rate,'$136,875');
+    assert.equal(pending.live,'4 dispatched · 1 withdrawing');
+
+    const quarter=op.step();
+    assert.equal(quarter.simTime,26100);
+    assert.equal(quarter.trains.features.find(t=>t.properties.id===6).properties.loadFactor,26/200);
+    const local=renderCosts(op.board,quarter,1),express=renderCosts(op.board,quarter,2),network=renderCosts(op.board,quarter,null);
+    assert.equal(express.label,'Planned train cost / hr');
+    assert.equal(local.label,express.label);
+    assert.match(express.title,/assigned trains only.*Track and station upkeep are separate.*Withdrawing trains still incur costs/);
+    const sandbox=renderCosts(op.board,quarter,2,{career:false});
+    assert.equal(sandbox.label,'Crew / hr');
+    assert.equal(sandbox.title,undefined);
+    assert.equal(sandbox.rate,'$500','Sandbox still uses actual dispatched including withdrawing');
+    for(const flags of [{rush:true},{arl:true}]){
+        const challenge=renderCosts(op.board,quarter,2,{career:false,...flags});
+        assert.equal(challenge.label,'Crew / hr');
+        assert.equal(challenge.title,undefined);
+        assert.equal(challenge.rate,'$375');
+    }
+    assert.equal(local.rate,'$91,250');
+    assert.equal(local.live,'2 dispatched');
+    assert.equal(local.crew,'$22,812.50');
+    assert.equal(local.track,'$52.69');
+    assert.equal(express.rate,'$136,875');
+    assert.equal(express.crew,'$45,625.00');
+    assert.equal(express.track,'$0.00','shared track is not charged to the express again');
+    assert.equal(express.stations,'$37.50');
+    assert.equal(network.rate,undefined,'All routes has no selected fleet rate');
+    assert.equal(network.network,'$68,527.69','both train operating accounts plus local-owned track and all station charges');
+    assert.equal(cents(quarter.operatingSpend),6852769);
+
+    let removed=quarter;
+    while(removed.services[2].retiring&&removed.simTime<26300)removed=op.step();
+    assert.equal(removed.simTime,26256);
+    assert.equal(removed.services[2].active,3);
+    assert.equal(removed.services[2].retiring,0);
+    assert.ok(!removed.trains.features.some(t=>t.properties.id===6));
+    assert.equal(renderCosts(op.board,removed,2).rate,pending.rate,'unchanged plan when actual fleet catches up');
+
+    const end=advance(op,(28800-removed.simTime)/12);
+    const peer=await readyCareer();
+    const stable=advance(peer,300);
+    assert.equal(end.totalRidership,1476);
+    assert.equal(end.fareReceipts,1616220);
+    assert.equal(stable.totalRidership,1496);
+    assert.equal(stable.fareReceipts,1638120);
+    assert.equal(cents(end.operatingSpend),24186912);
+    assert.equal(cents(stable.operatingSpend),27411079);
+    assert.equal(cents(end.stationOverhead),cents(stable.stationOverhead));
+    assert.equal(cents(end.lineAccounts[1].movement),cents(stable.lineAccounts[1].movement));
+    assert.equal(cents(end.lineAccounts[2].movement),0);
+    assert.equal(cents(end.budget-CAREER_RULES.openingDollars),cents(end.fareReceipts)-cents(end.operatingSpend));
 });
