@@ -493,6 +493,7 @@ button,input,select { font-family: var(--font-text); }
 #map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}
 
 .local-draft-note { font-size:.77rem; line-height:1.45; margin:8px 0 0; color:#b5c9c9; }
+#layout-export-notice:empty { margin:0; }
 
 .mission-card{display:grid;gap:7px;padding:10px;border:1px solid #3c645e;border-radius:12px;background:#102e30;color:#e4f6f1}
 .mission-row{display:flex;align-items:center;justify-content:space-between;gap:8px}

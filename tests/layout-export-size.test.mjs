@@ -29,7 +29,7 @@ test('a large UTF-8 layout round-trips through the app export and the unchanged 
         ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,draftStatus:{textContent:''},MAX_IMPORT_BYTES,normalizeLayout,
         loadScenario:value=>{opened=value;},
         FileReader:class{readAsText(value){reads++;this.onload({target:{result:value.text}});}},
-        document:{body:{appendChild(){}},createElement(tag){
+        document:{body:{appendChild(){}},getElementById:()=>null,createElement(tag){
             return tag==='a'?
                 {setAttribute(k,v){if(k==='href')download=v;},click(){},remove(){}}:
                 {click(){this.onchange({target:{files:[file]}});}};
@@ -50,4 +50,34 @@ test('a large UTF-8 layout round-trips through the app export and the unchanged 
     assert.equal(reads,1);
     assert.deepEqual(JSON.parse(JSON.stringify(opened)),layout);
     assert.equal(opened.stations[0].properties.name,'ก'.repeat(80));
+});
+
+test('oversized export warns by UTF-8 bytes without changing filename, body or save status',()=>{
+    const notice={textContent:''},draftStatus={textContent:'Another tab changed this save.'};
+    const downloads=[];
+    const ctx={ACTIVE_CITY:'bangkok',lines:{features:[]},stations:{features:[]},draftStatus,TextEncoder,MAX_IMPORT_BYTES,
+        document:{body:{appendChild(){}},getElementById:id=>id==='layout-export-notice'?notice:null,
+            createElement(){const attrs={};return {
+                setAttribute:(key,value)=>{attrs[key]=value;},click:()=>downloads.push({...attrs}),remove(){}
+            };}},
+    };
+    vm.createContext(ctx);vm.runInContext(js,ctx);
+    // Exercise exact byte boundaries without percent-encoding length or JSON character count.
+    const make=n=>{
+        const station={properties:{name:'ก'.repeat(80)}};
+        const current=Buffer.byteLength(JSON.stringify({lines:[],stations:[station]}),'utf8');
+        station.properties.name+='a'.repeat(n-current);
+        return [station];
+    };
+    for(const bytes of [MAX_IMPORT_BYTES+1,MAX_IMPORT_BYTES,MAX_IMPORT_BYTES+5,350]){
+        ctx.stations.features=make(bytes);ctx.handleExportScenario();
+        assert.equal(downloads.at(-1).download,'Metro-Atlas-bangkok-scenario.json');
+        const saved=decodeURIComponent(downloads.at(-1).href.split(',')[1]);
+        assert.equal(Buffer.byteLength(saved,'utf8'),bytes);
+        assert.deepEqual(JSON.parse(saved),{lines:[],stations:ctx.stations.features});
+        if(bytes>MAX_IMPORT_BYTES)assert.match(notice.textContent,/over.*2 MiB.*keep the download/);
+        else assert.equal(notice.textContent,'');
+        assert.equal(draftStatus.textContent,'Another tab changed this save.');
+    }
+    assert.equal(downloads.length,4);
 });

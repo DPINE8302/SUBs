@@ -1376,6 +1376,8 @@ function setPlaying(play: boolean) {
             const shortcut=!lines.features.length&&!stations.features.length&&demoButton&&!demoButton.disabled&&
                 visibleLayerControl(demoButton)&&getComputedStyle(demoButton).visibility==='visible'?demoButton.textContent?.trim():null;
             modeHint.textContent=instruction+(shortcut?' Or choose '+shortcut+'.':'');
+            // Bring the guidance back into view without changing Run or map focus.
+            if(!RUSH_MODE&&!ARL_MODE&&constructionPanel.scrollTop>0)constructionPanel.scrollTo(0,0);
         }
         return;
     }
@@ -1508,10 +1510,19 @@ function updateJourneyAge(){
 }
 function resumeTripView(){
     if(tripNeedsRefresh&&!tripChecking)planJourney(false,true);
+    mapCurrentJourneyPaths();
+    renderJourneyPlannerPanel();
+}
+function mapCurrentJourneyPaths(){
     if(journeyResult?.route)showJourneyOnMap(journeyResult.route,journeyResult.walkAccess??[]);
     // Road and walking comparisons can be valid even if rail was unavailable.
     mapDrivingRoute();mapFullWalk();
-    renderJourneyPlannerPanel();
+}
+function mapJourneyPoints(){
+    const features=[];
+    if(journeyOrigin)features.push({type:'Feature',geometry:journeyOrigin,properties:{type:'origin'}});
+    if(journeyDestination)features.push({type:'Feature',geometry:journeyDestination,properties:{type:'destination'}});
+    updateDataSource('journey-points',{type:'FeatureCollection',features});
 }
 
 type JourneyFocusMap=SchematicMap&{focusJourney:()=>boolean};
@@ -1876,13 +1887,17 @@ function handleExportScenario() {
         lines: lines.features,
         stations: stations.features,
     };
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(scenario));
+    const json=JSON.stringify(scenario);
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(json);
     const downloadAnchorNode = document.createElement('a');
     downloadAnchorNode.setAttribute("href", dataStr);
     downloadAnchorNode.setAttribute("download", 'Metro-Atlas-'+ACTIVE_CITY+'-scenario.json');
     document.body.appendChild(downloadAnchorNode);
     downloadAnchorNode.click();
     downloadAnchorNode.remove();
+    const notice=document.getElementById('layout-export-notice');
+    if(notice)notice.textContent=new TextEncoder().encode(json).byteLength>MAX_IMPORT_BYTES
+        ?'This file is over Metro Atlas’s 2 MiB import limit. You can still keep the download.':'';
 }
 
 function handleImportScenario() {
@@ -2274,6 +2289,12 @@ function renderRushEntry(){
         career.href=target.href;
         career.textContent=CAREER_MODE?'Return to Sandbox · original NYC save':'Play Career · separate NYC save';
         constructionPanel.appendChild(career);
+        if(CAREER_MODE){
+            const note=document.createElement('p');note.className='mode-hint';
+            const fare=CAREER_RULES.fareCents/100,scale=CAREER_RULES.multiplier;
+            note.textContent=`Career · New games start at ${formatBoardingClock(CAREER_RULES.openingTime).slice(0,5)} with ${formatCurrency(CAREER_RULES.openingDollars)}. Saves keep their balance and clock. Each completed trip earns $${formatNumber(fare*scale)} ($${formatNumber(fare)} fare × ${scale}). No subsidies or grants.`;
+            constructionPanel.prepend(note);
+        }
         return;
     }
     if(ARL_MODE){createArlPanel();return;}
@@ -2958,11 +2979,8 @@ function renderJourneyPlannerPanel() {
         journeyDestination={type:'Point',coordinates:demoCoordinates[2]};
         planJourney();renderJourneyPlannerPanel();
     };
-    const features=[];
-    if(journeyOrigin)features.push({type:'Feature',geometry:journeyOrigin,properties:{type:'origin'}});
-    if(journeyDestination)features.push({type:'Feature',geometry:journeyDestination,properties:{type:'destination'}});
     if(leftPanelMode==='journey-planner'){
-        updateDataSource('journey-points',{type:'FeatureCollection',features});
+        mapJourneyPoints();
         if(tripChecking&&tripRefreshFocus&&panelOpen)container.querySelector<HTMLElement>('[data-trip-checking]')?.focus({preventScroll:true});
         if(!tripChecking&&!journeyResult?.route&&tripRefreshFocus){
             if(panelOpen)recheck?.focus({preventScroll:true});
@@ -3072,7 +3090,7 @@ function renderUI() {
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
     modeHint.setAttribute('role','status');
-    constructionPanel.appendChild(modeHint);
+    if(RUSH_MODE||ARL_MODE)constructionPanel.appendChild(modeHint);
     const constructionTools = document.createElement('div');
     constructionTools.className = 'tool-grid';
     if(RUSH_MODE&&rushCard)rushCard.after(constructionTools);else constructionPanel.prepend(constructionTools);
@@ -3108,6 +3126,7 @@ function renderUI() {
     blueprintCard.setAttribute('aria-label','Paused track draft');
     blueprintCard.innerHTML='<p></p><div class="blueprint-choice"><button type="button" data-blueprint-resume>Resume track</button><button type="button" data-blueprint-discard>Discard draft</button></div>';
     constructionTools.after(blueprintCard);
+    if(!RUSH_MODE&&!ARL_MODE)constructionTools.after(modeHint);
     blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]')!.onclick=()=>{
         setMode('draw-track','resume');
         if(panelOpen)constructionOptions.querySelector<HTMLElement>('button:not(:disabled)')?.focus({preventScroll:true});
@@ -3221,6 +3240,7 @@ function renderUI() {
         <button id="import-btn">Import layout</button>
         <button id="export-btn">Export layout</button>
       </div>
+      <p id="layout-export-notice" class="local-draft-note" role="status"></p>
     `;
     draftStatus = document.createElement('p');
     draftStatus.className = 'local-draft-note';
@@ -3734,6 +3754,11 @@ function initializeLayers() {
         map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
     }
     restoreRendererContext();
+    if(panelOpen&&leftPanelMode==='journey-planner'){
+        // Renderer sources were recreated. Redraw this open plan without replanning or stealing focus.
+        mapCurrentJourneyPaths();
+        mapJourneyPoints();
+    }
     syncRendererButton();
 }
 function removeActiveRenderer(){
