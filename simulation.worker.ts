@@ -433,7 +433,8 @@ self.onmessage = (e) => {
             break;
         case 'UPDATE_NETWORK': {
             if(preserveAfterUnusedStationRemoval(payload)){
-                revision=payload.revision;publishServiceState();
+                revision=payload.revision;
+                publishServiceState(undefined,undefined,{stationId:payload.removedStation,comparison:fareComparison});
             }else{
                 const previousRevision=revision;
                 removalStamp=null;fareComparison=emptyFareComparison();revision=payload.revision;
@@ -759,8 +760,11 @@ function serviceSnapshot() {
     }
     return counts;
 }
-function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},fleetAck?:{id:number|string;request:number;count:number}) {
-    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{})});
+function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},
+    fleetAck?:{id:number|string;request:number;count:number},
+    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>}) {
+    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
+        ...(retainedFareComparison?{retainedFareComparison}:{})});
     publishInspector();
 }
 

@@ -23,7 +23,7 @@ const code=ts.transpile([
     'class Simple{camera=new CityCamera();sources=new Map();states=new Map();center=[...start];scale=startScale;pitch=startPitch;bearing=-28;',
     'scaleMin=1700;scaleMax=370000;routeFitTerminals=null;stationLabelTargets=[];listeners=new Map();gesture=new Map();',
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}}; constructor(surface){this.canvas=surface;this.syncCamera();',
-    part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
+    part(renderer,"        this.canvas.addEventListener('wheel'","    onKeyboardPan?:()=>void;"),
     'moving(){motion();} draw(){} getLayer(){return {};} getCanvas(){return this.canvas;} rebuildHeadings(){}',
 ...['on','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
     cls.members.find(n=>n.name?.getText()==='stationaryPointerForKeyboard')?.getText()??'',
@@ -70,8 +70,13 @@ function fixture(city,{startScale=58000,startPitch=41,offCenter=false}={}){
     const key=(key,options={})=>{
         let consumed=false;map.canvas.events.get('keydown')({key,preventDefault(){consumed=true;},...options});return consumed;
     };
+    const wheel=(pixel,deltaY,deltaMode=0)=>{
+        let consumed=false;const rect=map.canvas.getBoundingClientRect();
+        map.canvas.events.get('wheel')({clientX:rect.left+pixel.x,clientY:rect.top+pixel.y,deltaY,deltaMode,preventDefault(){consumed=true;}});
+        return consumed;
+    };
     const info=()=>({guide:plain(map.getSource('drawing-guide').data),state:plain(map.getFeatureState(target)),cursor:map.canvas.style.cursor});
-    return {p,map,target,key,stop,start:station,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
+    return {p,map,target,key,wheel,stop,start:station,prev,info,document,writes,motions,refreshes,create,centerPixel:{x:w/2,y:h/2}};
 }
 
 for(const city of ['bangkok','new-york'])test(`${city}: keyboard pan cannot leave a stale Construction snap at a stationary pointer`,()=>{
@@ -181,4 +186,53 @@ test('a slightly off-center platform still inside the exact snap threshold keeps
     assert.ok(delta>2&&delta<15);
     assert.deepEqual(f.info(),feedback);assert.deepEqual(f.writes,[]);
     p.click(old);assert.deepEqual(plain(p.geo()),[f.prev,f.start]);
+});
+
+for(const city of ['bangkok','new-york'])test(`${city}: stationary wheel zoom cannot show the wrong next Build point on either edge of a real station snap`,()=>{
+    for(const out of [false,true])for(const units of [0,1]){
+        const f=fixture(city),{map,p,centerPixel:c}=f;
+        const pixel={x:c.x+(out?19:12.6),y:c.y+2.1};
+        map.setFeatureState(f.target,{selected:true,queueSize:8});p.pointer(pixel);
+        const guide=f.info().guide.geometry.coordinates[1],before=plain(map.unproject(pixel));
+        assert.equal(f.info().state.hover===true,!out);
+        const geo=p.geo(),undo=p.undo(),redo=p.redo();
+        f.writes.length=0;
+        const delta=(out?1:-1)*(units===0?240:6);
+        assert.equal(f.wheel(pixel,delta,units),true);
+        assert.ok(p.turfDistance(before,plain(map.unproject(pixel)))<.00001,'wheel stays exactly anchored at the actual pointer');
+        assert.equal(map.scale,58000*Math.exp(out?-.36:.36));
+        assert.equal(map.pitch,41);assert.equal(map.bearing,-28);assert.equal(f.motions.length,1);
+        assert.deepEqual(f.info().guide,empty());
+        assert.equal(f.info().state.hover??false,false);
+        assert.equal(f.info().state.selected,true);assert.equal(f.info().state.queueSize,8);
+        assert.equal(f.info().cursor,'crosshair');
+        assert.deepEqual(f.writes,out?[['guide',empty()]]:[['state',{hover:false}],['guide',empty()]]);
+        assert.strictEqual(p.geo(),geo);assert.strictEqual(p.undo(),undo);assert.strictEqual(p.redo(),redo);
+        assert.strictEqual(f.document.activeElement,map.canvas);assert.equal(f.refreshes.length,0);
+        p.click(pixel);
+        assert.deepEqual(plain(p.geo()),[f.prev,out?f.start:plain(map.unproject(pixel))]);
+        assert.ok(p.turfDistance(guide,p.geo()[1])>23,'the old graphic disagreed with the real click');
+        p.pointer(map.project(f.start));
+        assert.equal(f.info().state.hover,true);
+        assert.deepEqual(f.info().guide.geometry.coordinates,[p.geo().at(-1),f.start]);
+    }
+});
+
+test('wheel leaves correct, clamped and armed Move feedback on its existing path',()=>{
+    for(const control of ['center','still inside','still outside','clamped','move']){
+        const f=fixture('new-york',{startScale:control==='clamped'?370000:58000}),{map,p,centerPixel:c}=f;
+        const pixel={x:c.x+(control==='still inside'?6:control==='still outside'?31:control==='move'?12.6:0),y:c.y};
+        if(control==='move')p.arm(0);
+        p.pointer(pixel);
+        const feedback=f.info(),camera=[...map.center,map.scale,map.pitch,map.bearing];
+        f.writes.length=0;
+        const original=map.onWheelZoom;let checks=0;
+        if(original)map.onWheelZoom=()=>{checks++;original();};
+        assert.equal(f.wheel(pixel,-240),true);
+        if(original)assert.equal(checks,Number(control!=='clamped'));
+        if(control==='clamped')assert.deepEqual([...map.center,map.scale,map.pitch,map.bearing],camera);
+        assert.deepEqual(f.info(),feedback);assert.deepEqual(f.writes,[]);
+        assert.strictEqual(f.document.activeElement,map.canvas);
+        if(control==='move')assert.equal(p.armed(),0);
+    }
 });

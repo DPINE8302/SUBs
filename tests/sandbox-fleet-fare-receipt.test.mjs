@@ -23,7 +23,9 @@ for(const {fileName:name} of ts.preProcessFile(workerSource).importedFiles){
 }
 const app=appSource;
 const service=app.slice(app.indexOf("        } else if (type === 'SERVICE_STATE') {"),app.indexOf("        } else if (type === 'TICK') {")).split('\n').slice(1).join('\n');
-const fareTick=app.match(/if\(payload\.fareComparison[^\n]+/)?.[0];assert.ok(fareTick?.includes('pendingFareReset'));
+const tickStart=app.indexOf('if(payload.fareComparison'),tickEnd=app.indexOf('const transferText=',tickStart);
+assert.ok(tickStart>=0&&tickEnd>tickStart);
+const fareTick=app.slice(tickStart,tickEnd);assert.ok(fareTick.includes('pendingFareReset'));
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['changeFleet','changeInterval','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
 const appScript=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).concat([
@@ -53,7 +55,7 @@ function makeApp(game,nyc,before){
  const node=s=>{if(!nodes.has(s))nodes.set(s,{textContent:'',querySelector:part=>node(s+part)});return nodes.get(s);};
  const container={querySelector:node},schedule=createServiceScheduleFeedback();
  const c={FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,departureInterval,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
-  simulationRevision:1,fareFleetRequest:0,pendingFareReset:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
+  simulationRevision:1,fareFleetRequest:0,pendingFareReset:undefined,pendingRetainedFare:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
   simulationWorker:{postMessage(m){commands.push(structuredClone(m));game.send(m.type,m.payload);}},
   simulationProgress:{simTime:before.simTime,budget:before.budget},routeDetailsPanel:container,stationService:null,leftPanelMode:'route-details',panelOpen:true,
   showErrorBanner:no,storeLayout:()=>saves.push(1),invalidateTrip:no,renderRush:no,renderRouteDetailsPanel:()=>c.renderFareComparison(container),fleetChangeMessage:'',
