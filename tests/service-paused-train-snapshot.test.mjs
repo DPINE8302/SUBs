@@ -9,6 +9,8 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {connectedTrackCount} from '../first-service.ts';
 import {serviceLive} from '../atlas-inspector-views.ts';
 const noop=()=>{};
+import {CityCamera} from '../city-camera.ts';
+import {CITY_PROFILES} from '../city-profile.ts';
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps=new Map();
 for(const {fileName:name} of ts.preProcessFile(raw).importedFiles){
     if(!name.startsWith('.'))continue;
@@ -189,3 +191,93 @@ test('Service totals distinguish no current station report from a genuine record
         ctx.setPlaying(false);
     }
 });
+
+
+const railwaySource=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
+const chunk=(src,begin,end)=>{
+    const a=src.indexOf(begin),b=src.indexOf(end,a+begin.length);assert.ok(a>=0&&b>a,begin);return src.slice(a,b);
+};
+const trainMapCode=compile([
+    'class SchematicMap{sources=new Map();layers=[];states=new Map();frame=0;headingIndex=new Map();',
+    chunk(railwaySource,'    addSource(','    private paintAtlas('),
+    'project(coord){return camera.project(coord);} paint(){settle();}}',
+    'let map=null,stationsToggle,trainsToggle,tracksToggle,depthToggle,demandToggle,buildingsToggle,speedToggle;',
+    ...['updateDataSource','clearTrainsFromCurrentServiceSnapshot','handleLayerToggle','updateRidershipVisibility'].map(extract),
+    chunk(app,'    function createToggle(', '    attachNetworkPrint(rightPanel'),
+    'function tick(payload){if(payload.revision!==simulationRevision)return;const trainData=payload.trains;',
+    chunk(app,'            trains.features = trainData.features;', '            ridershipDisplay.textContent'),'}',
+    'function mount(scene){map=scene;scene.addLayer({id:"lines-main"});',
+    chunk(app,"    map.addSource('trains',","    map.addSource('demand-grid',"),
+    'scene.addLayer({id:"trains-layer",source:"trains"});handleLayerToggle(false);}',
+    'globalThis.scene={make:()=>new SchematicMap(),mount,tick,detach:()=>{map=null;},clear:clearTrainsFromCurrentServiceSnapshot};',
+].join('\n'));
+function trainLayer(city,layout){
+    const nodes=new Map(),queue=[],camera=new CityCamera(),end=layout.stations.at(-1).geometry.coordinates;
+    camera.update(end,17000,CITY_PROFILES[city].longitudeScale,21,15,390,740);
+    let paints=0;
+    class El {
+        children=[]; id=''; setAttribute(){}
+        appendChild(node){this.children.push(node);if(node.id)nodes.set(node.id,node);}
+    }
+    const document={createElement:()=>new El()};
+    const ctx={document,requestAnimationFrame:cb=>{queue.push(cb);return 1;},settle:()=>paints++,
+        camera,rightPanel:new El(),NYC_MODE:city==='new-york',clearTrackAnchorCue:noop,mode:'none',renderTrackLegend:noop,
+        refreshTrackSpeeds:noop,routeDetailsPanel:null,panelOpen:false,cohortOverlayActive:false,isPlaying:true,
+        trains:{type:'FeatureCollection',features:[]},trainsCountDisplay:{},simulationRevision:1,lines:{features:layout.lines}};
+    trainMapCode.runInNewContext(ctx);
+    const activate=(name,value)=>{
+        const node=nodes.get('layer-'+name);assert.ok(node);node.checked=value;node.onchange({target:node,currentTarget:node});
+    };
+    const flush=()=>{while(queue.length)queue.shift()();};
+    const install=()=>{const surface=ctx.scene.make();ctx.scene.mount(surface);flush();return surface;};
+    return {ctx,activate,flush,install,queue,get paints(){return paints;}};
+}
+for(const [city,stock] of [['bangkok',blueCorridorLayout],['new-york',nycCorridorLayout]]){
+    test(city+' hidden Simple train snapshots do not paint, but Show uses the latest exact Worker positions', {timeout:14000},async()=>{
+        const layout=stock(),service=fixture(city,layout,390),f=trainLayer(city,layout),{scene}=f.ctx;
+        await service.start();service.step(60);
+        const first=f.install(),before=service.lastTick;
+        scene.tick(before);f.flush();
+        const trainPayload=surface=>surface.getSource('trains').data;
+        const copy=x=>JSON.stringify(x);
+        assert.equal(copy(trainPayload(first)),copy(before.trains));
+
+        f.activate('trains',false);f.flush();
+        const paintCount=f.paints,hiddenHashes=[];
+        for(let n=0;n<12;n++){
+            service.step(1);const tick=service.lastTick;scene.tick(tick);
+            hiddenHashes.push(copy(tick.trains));
+            assert.equal(copy(f.ctx.trains),copy(tick.trains));
+            assert.equal(f.ctx.trainsCountDisplay.textContent,String(tick.trains.features.length));
+            assert.equal(f.queue.length,0);
+        }
+        assert.ok(new Set(hiddenHashes).size>1);assert.equal(f.paints,paintCount);
+        assert.equal(copy(trainPayload(first)),copy(before.trains));
+        const latest=service.lastTick;
+        scene.tick({...before,revision:0}); // stale packets do not replace canonical positions.
+        const sample=latest.trains.features[0];assert.ok(sample);
+        const point=first.project(sample.geometry.coordinates);
+        assert.equal(first.queryRenderedFeatures(point,{layers:['trains-layer']}).length,0);
+        f.activate('trains',true);
+        assert.equal(copy(trainPayload(first)),copy(latest.trains),'latest source is set before the first available frame');
+        assert.ok(first.queryRenderedFeatures(point,{layers:['trains-layer']}).some(x=>x.properties.id===sample.properties.id));
+        assert.equal(f.queue.length,1);f.flush();
+
+        f.activate('trains',false);f.flush();scene.detach();
+        service.step(1);scene.tick(service.lastTick);
+        const next=f.install();
+        assert.equal(next.getLayer('trains-layer').layout.visibility,'none');
+        assert.equal(copy(trainPayload(next)),copy(service.lastTick.trains));
+        service.step(1);scene.tick(service.lastTick);
+        f.activate('trains',true);
+        assert.equal(copy(trainPayload(next)),copy(service.lastTick.trains));
+        assert.equal(copy(trainPayload(first)),copy(latest.trains),'retired source did not receive later positions');
+        f.flush();
+
+        f.activate('trains',false);f.flush();f.ctx.isPlaying=false;
+        scene.clear(Object.fromEntries(layout.lines.map(l=>[l.id,{active:0,retiring:0}])));
+        f.activate('trains',true);
+        assert.equal(trainPayload(next).features.length,0,'explicit authoritative pause clears even when hidden');
+        assert.equal(f.ctx.trains.features.length,0);
+    });
+}

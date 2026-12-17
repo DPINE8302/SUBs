@@ -221,7 +221,7 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=7
         setStyle(_style,options){assert.equal(options.diff,false);this.sources.clear();this.layers.clear();}
     }
     const document={activeElement:null,modal:false,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:k.startsWith('dialog[open]')&&document.modal?{}:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
-    const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
+    const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,isPlaying:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
        captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,rightPanel,layersTrigger,closeLayers,leftPanelContainer,TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,
        document,
        localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://app.invalid/?map=simple'},URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://source.invalid/',

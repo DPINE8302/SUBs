@@ -135,7 +135,7 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
  const document={...events(),body,activeElement:body,visibilityState:'visible',hasFocus:()=>activeWindow.value,
       createElement:tag=>new Node(tag==='a'?credit:null),querySelector:k=>k==='#map'?root:k.includes('dialog[open]')&&modal.open?{}:null,getElementById:k=>k==='map'?root:k==='ui-container'?uiContainer:k==='atlas-camera-mode'?tilt:null};
  root.ownerDocument=document;
- const ctx={Renderer,maplibregl:{Map:Street,LngLatBounds:maplibre.LngLatBounds},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,
+ const ctx={Renderer,maplibregl:{Map:Street,LngLatBounds:maplibre.LngLatBounds},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,isPlaying:false,
    ...elevation,...speed,frame,localAtlas:async()=>({}),CityCamera,fitGroundBox,fitGroundPoints,serviceFitGeometry,serviceFitInsets,...handoff,mapLabels,fittedTerminalBottom,
    nycCorridorLayout,blueCorridorLayout,layout,initialArmedHandle,drafting:initialArmedHandle>=0,
    draftPoints:initialArmedHandle>=0?[[-74.003,40.713],[-73.991,40.701],[-73.988,40.702]]:[],

@@ -30,7 +30,7 @@ const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worke
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
 });
 
-function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,localOnly=false,arlFleet=6,arlInterval=300}={}){
+function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,localOnly=false,arlFleet=6,arlInterval=300,stockSharedInterval}={}){
     let seed=627,timer,last,service,inspector,confirmPack;
     const loaded=packaged?new Promise(resolve=>confirmPack=resolve):null;
     const math=Object.create(Math);
@@ -47,18 +47,19 @@ function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,lo
     };
     vm.runInNewContext(code,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
-    const board=arl?arlCorridorLayout(arlFleet,arlInterval):rushStarterLayout(),base=board.lines[0];
-    if(packaged){
+    const stockShared=stockSharedInterval!==undefined;
+    const board=arl?arlCorridorLayout(arlFleet,arlInterval):stockShared?blueCorridorLayout():rushStarterLayout(),base=board.lines[0];
+    if(packaged&&!stockShared){
         const mappedCorridor=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
         board.stations.forEach((s,i)=>s.geometry.coordinates=mappedCorridor[i]);
         base.geometry.coordinates=mappedCorridor;
     }
     if(coldRush)Object.assign(base.properties,{fleet:8,interval:360});
     else if(!arl){
-        Object.assign(base.properties,{fleet:2,interval:240});
+        Object.assign(base.properties,{fleet:stockShared?4:2,interval:240});
         if(!localOnly){
             const express=structuredClone(base);express.id=express.properties.id=2;
-            Object.assign(express.properties,{fleet:4,interval:180,sharedWith:1});
+            Object.assign(express.properties,{fleet:stockShared?2:4,interval:stockSharedInterval??180,sharedWith:1});
             board.lines.push(express);
         }
     }
@@ -152,10 +153,42 @@ function renderCosts(board,tick,id,{
         expressDisabled:querySelector('button[data-express-action]').disabled,
         intervalDisabled:querySelector('select[aria-label="Departure interval"]').disabled,
         live:text('[data-fleet-live]'),crew:text('[data-line-crew]'),track:text('[data-line-movement]'),
+        signal:text('[data-signal-summary]'),signalHidden:querySelector('[data-signal-summary]').hidden,
         stations:text('[data-station-overhead]'),network:panel.innerHTML.match(/<strong data-running-cost>([^<]+)/)?.[1]};
 }
 const cents=n=>Math.round(n*100);
 function advance(sim,steps){let last;for(let i=0;i<steps;i++)last=sim.step();return last;}
+test('Service separates real in-line slowing from the accumulated wait at terminal signals',async()=>{
+    const auto=serviceFixture({packaged:true,stockSharedInterval:0});
+    assert.equal(await auto.loaded,6177);
+    const unloaded=auto.step();
+    const noHold=renderCosts(auto.board,unloaded,2,{career:false});
+    assert.equal(unloaded.totalRidership,0);
+    assert.equal(noHold.signal,'');
+    assert.equal(noHold.signalHidden,true);
+    const inLine=advance(auto,35);
+    assert.equal(inLine.simTime,7*3600+7*60+12);
+    const autoStats=inLine.services[2];
+    assert.deepEqual([autoStats.runningLimited,autoStats.signalHeld,autoStats.signalSeconds],[1,0,0]);
+    assert.equal(renderCosts(auto.board,inLine,2,{career:false}).signal,
+        'Shared track: 0 held at terminals · 1 slowed behind trains. Total wait at terminal signals across trains: 0 s.');
+
+    const timed=serviceFixture({packaged:true,stockSharedInterval:240});
+    assert.equal(await timed.loaded,6177);
+    const due=advance(timed,20);
+    assert.equal(due.simTime,7*3600+4*60);
+    const held=due.services[2];
+    assert.deepEqual([held.signalHeld,held.signalSeconds],[2,24]);
+    const signal=renderCosts(timed.board,due,2,{career:false});
+    assert.equal(signal.signalHidden,false);
+    assert.match(signal.signal,/2 held at terminals .*Total wait at terminal signals across trains: 24 s\.$/);
+    const released=advance(timed,12);
+    const releaseStats=released.services[2];
+    assert.deepEqual([releaseStats.signalHeld,releaseStats.signalSeconds,releaseStats.dispatchReliability.late],[0,72,2]);
+    assert.match(renderCosts(timed.board,released,2,{career:false}).signal,
+        /0 held at terminals .*Total wait at terminal signals across trains: 72 s\.$/);
+});
+
 test('Historical Service describes its fixed route instead of offering express',()=>{
     const historical=serviceFixture({arl:true});
     const morning=advance(historical,150);

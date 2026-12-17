@@ -31,7 +31,7 @@ function screen(network=layout,{rushMode=true,playing=true}={}){
     const node=k=>{if(!nodes.has(k))nodes.set(k,{textContent:'',dataset:{},focus:noop,querySelector:child=>node(k+' '+child)});return nodes.get(k);};
     class FakeWorker{postMessage(message){commands.push(structuredClone(message));}}
     const ctx={...rush,...advisor,...recovery,matchedRushCoverage,MAX_FLEET,fleetSize,departureInterval,normalizeProgress,URL,Worker:FakeWorker,
-        RUSH_MODE:rushMode,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',
+        RUSH_MODE:rushMode,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',map:undefined,SchematicMap:class {},
         rushState:rush.emptyRush(),rushStarted:true,rushFinalWaiting:null,rushClosingBudget:null,rushCapitalBudget:opening,rushFirstStudy:null,rushPlan:undefined,rushOperations:undefined,rushPreparedReplay:undefined,
         rushCard:rushMode?{querySelector:node,querySelectorAll:()=>[],dataset:{}}:undefined,playBtn:{},
         lines:{features:network.lines},stations:{features:network.stations},trains:{features:[]}, simulationRevision:1,

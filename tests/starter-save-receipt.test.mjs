@@ -28,3 +28,12 @@ for(const variant of ['local','express'])test('Bangkok paid '+variant+' demo exp
     const proof=JSON.parse(execFileSync(process.execPath,['--experimental-strip-types',fixture,root,query]));
     assert.deepEqual(proof.result.map(row=>row.mode),['healthy','persistent','transient','focused','raced','guardless','older-basic','older-detail','older-two','manual-draft','manual-later-peer'].map(label=>'demo-'+label));
 });
+
+
+for(const [city,variant] of [['bangkok','local'],['bangkok','express'],['new-york','local']]){
+    test(city+' '+variant+' starter Run parks authored Track without changing the paid save',()=>{
+        const query='?city='+city+'&map=simple&fixture=blueprint&variant='+variant;
+        const proof=JSON.parse(execFileSync(process.execPath,['--experimental-strip-types',fixture,root,query]));
+        assert.deepEqual(proof.result.map(row=>row.mode),['active','parked','refused','cancel',...(city==='bangkok'?['blue']:[])]);
+    });
+}

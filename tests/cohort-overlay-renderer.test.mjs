@@ -71,7 +71,7 @@ function fixture(){
         setStyle(style,options){styleCalls.push([style,options]);this.style=style;this.sources.clear();this.layers.clear();}
     }
     const ctx={...handoff,...speed,...depth,URL,URLSearchParams,AbortSignal,
-        lines,stations,trains:empty(),ACTIVE_CITY:'new-york',CITY:{center:[-73.99,40.73]},NYC_MODE:true,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,
+        lines,stations,trains:empty(),ACTIVE_CITY:'new-york',CITY:{center:[-73.99,40.73]},NYC_MODE:true,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,isPlaying:false,
         leftPanelContainer:{offsetWidth:285,querySelector:()=>null},demandDetailsPanel:{querySelector:k=>k==='[data-cohort-overlay]'?notice:null},
         SchematicMap,maplibregl:{Map:Street,LngLatBounds:maplibre.LngLatBounds},OPENFREEMAP_STYLE:'https://fixture.invalid/style',
         uiContainer,mapModeButton,simulationWorker:{postMessage:m=>requests.push(m)},localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://fixture.invalid/?map=simple'},
