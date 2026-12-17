@@ -165,7 +165,8 @@ let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string;
     plannedAt?:number;timingSource?:TimingSource;request?:number;dispatchRevision?:number} | null = null;
-let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,tripRefreshFocus=false,dispatchRevision=0;
+let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,dispatchRevision=0;
+let tripRefreshFocus:HTMLElement|null=null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
 const NYC_MODE=ACTIVE_CITY==='new-york';
@@ -1102,6 +1103,7 @@ function stationPlacementHint(includeRushRestart=true){
     const readyToConnect=stations.features.length>=2&&!lines.features.length;
     if(!RUSH_MODE&&!ARL_MODE){
         const price=formatCurrency(STATION_BUILD_COST);
+        if(lines.features.length)return `Tap to place a station (${price} in-game). Use Track to connect new stops.`;
         return readyToConnect
             ? `Two stops are ready. Choose Track to connect them, or add a stop for ${price}.`
             : `Tap the map to place a station (${price} in-game).`;
@@ -1441,7 +1443,7 @@ function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
     if(newMode!=='station-details'&&!fromStation)selectStationForInspection(null);
     const changedWorkspace=leftPanelMode!==newMode;
     if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
-    if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner'){tripRefreshFocus=false;hideTripMap();}
+    if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner'){tripRefreshFocus=null;hideTripMap();}
     leftPanelMode = newMode;
     
     constructionPanel.classList.toggle('active', leftPanelMode === 'construction');
@@ -1931,7 +1933,7 @@ function clearJourney() {
     journeyOrigin = null;
     journeyDestination = null;
     journeyResult = null;
-    tripNeedsRefresh=false;tripChecking=false;tripAutoRetry=true;tripRefreshFocus=false;
+    tripNeedsRefresh=false;tripChecking=false;tripAutoRetry=true;tripRefreshFocus=null;
     journeyRequest++;
     hideTripMap();
     if(leftPanelMode==='journey-planner')renderJourneyPlannerPanel();
@@ -1940,7 +1942,7 @@ function clearJourney() {
 function planJourney(retry=false,refreshing=false) {
     syncGroundComparisonPair();
     if (!journeyOrigin || !journeyDestination) return;
-    if(!retry)tripAutoRetry=true;
+    if(!retry){tripAutoRetry=true;tripRefreshFocus=null;}
     journeyResult=null;tripChecking=true;tripNeedsRefresh=refreshing;
     updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
@@ -3803,6 +3805,11 @@ function hasDrawableJourneyPath(coords:readonly (readonly number[])[]){
 }
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
+    // Repaint only the same focused Refresh/checking control; a later focus is the player's.
+    const refreshFrom=panelOpen&&leftPanelMode==='journey-planner'&&tripRefreshFocus&&
+        document.activeElement===tripRefreshFocus&&visibleLayerControl(tripRefreshFocus)&&
+        getComputedStyle(tripRefreshFocus).visibility==='visible'?tripRefreshFocus:null;
+    tripRefreshFocus=null;
     const comparisonFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyComparison():undefined;
     const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
     const originText=at(journeyOrigin)?.properties.name ?? (journeyOrigin?'Selected on map':'Pick origin on map');
@@ -3927,13 +3934,15 @@ function renderJourneyPlannerPanel() {
             const refresh=document.createElement('button');
             refresh.type='button';refresh.className='trip-refresh-button';refresh.textContent='Refresh times';
             refresh.onclick=()=>{
-                tripRefreshFocus=document.activeElement===refresh;
-                planJourney();renderJourneyPlannerPanel();
+                const ownsFocus=panelOpen&&leftPanelMode==='journey-planner'&&document.activeElement===refresh&&
+                    visibleLayerControl(refresh)&&getComputedStyle(refresh).visibility==='visible';
+                planJourney();
+                tripRefreshFocus=ownsFocus?refresh:null;
+                renderJourneyPlannerPanel();
             };
             actions.append(refresh);
             const trip=container.querySelector('.journey-result')!;
             trip.querySelector('.journey-summary')?.after(actions,fitState);
-            if(tripRefreshFocus&&panelOpen){refresh.focus({preventScroll:true});tripRefreshFocus=false;}
             updateJourneyAge();
         }
         syncJourneyFitCapability();
@@ -3948,10 +3957,16 @@ function renderJourneyPlannerPanel() {
         mapJourneyPoints();
         const active=document.activeElement;
         if(comparisonFocus&&(!active||active===document.body||!active.isConnected))journeyComparisonButton(comparisonFocus)?.focus({preventScroll:true});
-        if(tripChecking&&tripRefreshFocus&&panelOpen)container.querySelector<HTMLElement>('[data-trip-checking]')?.focus({preventScroll:true});
-        if(!tripChecking&&!journeyResult?.route&&tripRefreshFocus){
-            if(panelOpen)recheck?.focus({preventScroll:true});
-            tripRefreshFocus=false;
+        if(refreshFrom?.isConnected===false&&panelOpen){
+            const after=document.activeElement;
+            if(!after||after===document.body||after===refreshFrom){
+                const next=tripChecking?container.querySelector<HTMLElement>('[data-trip-checking]'):
+                    container.querySelector<HTMLButtonElement>('.journey-map-controls .trip-refresh-button')??recheck;
+                if(next&&visibleLayerControl(next)&&getComputedStyle(next).visibility==='visible'){
+                    next.focus({preventScroll:true});
+                    if(tripChecking&&document.activeElement===next)tripRefreshFocus=next;
+                }
+            }
         }
     }
 }

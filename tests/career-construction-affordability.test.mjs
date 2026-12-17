@@ -310,7 +310,7 @@ function foregroundReplay(f){
 test('an active station refusal survives real low-fund ticks, then clears only once when actual fares make it affordable',async()=>{
     const f=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost-.01}});
     f.ctx.setPlaying(true);f.enterStation();f.station();
-    const replay=foregroundReplay(f),normal='Tap the map to place a station ($25.0M in-game).';
+    const replay=foregroundReplay(f),normal='Tap to place a station ($25.0M in-game). Use Track to connect new stops.';
     assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
     let first,latest;
     for(let i=0;i<300;i++){
