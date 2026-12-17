@@ -114,6 +114,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         getLayer(id){return ['lines-main','stations-points'].includes(id);}
         queryRenderedFeatures(){return this.hit===undefined?[]:[{source:'lines',properties:{id:this.hit}}];}
     }
+    ctx.SchematicMap=Renderer;
     const original=new Renderer(true);ctx.map=original;
     receive(prior);assert.deepEqual(ids(ctx.trains),ids(prior.payload.trains));
     assert.deepEqual(ids(original.getSource('trains').data),ids(prior.payload.trains));

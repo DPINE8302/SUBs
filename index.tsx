@@ -754,7 +754,8 @@ function startDemo(express=false) {
     const opening=compactScene&&{source:compactScene.getSource('lines'),canvas:compactScene.getCanvas(),revision:simulationRevision,
         selectedStop:selectedStationId,selectedRoute:selectedLineId};
     map.fitBounds(bounds,{padding,maxZoom,duration:0});
-    setMode('none');
+    // Starting service leaves Track; it is not the player's explicit Clear blueprint action.
+    setMode('none',mode==='draw-track'&&!RUSH_MODE&&!ARL_MODE?'workspace':'normal');
     setPlaying(true);
     if(compactScene&&opening?.source&&map===compactScene&&compactScene.getSource('lines')===opening.source&&
         compactScene.getCanvas()===opening.canvas&&uiContainer.dataset.mapReady==='true'&&uiContainer.dataset.panel==='map'&&
@@ -784,7 +785,7 @@ function startNewYork():StarterResult{
     setPlaying(false);
     payForConstruction(NYC_CORRIDOR_COST);
     const saved=loadScenario(layout);
-    if(mode!=='none')setMode('none');
+    if(mode!=='none')setMode('none',mode==='draw-track'?'workspace':'normal');
     fitCityCorridor();
     setPlaying(true);
     showStarterSaveReceipt(saved);
@@ -3707,7 +3708,7 @@ function renderRouteDetailsPanel() {
     setText('[data-measured-headway]',!timetableKnown||running.headway==null?'—':formatJourneyTime(running.headway));
     setText('[data-platform-wait]',!timetableKnown||running.platformWait==null?'—':formatJourneyTime(running.platformWait));
     const signalMessage=timetableKnown&&(running.signalSeconds||running.signalHeld||running.runningLimited)?
-        'Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Total signal wait across trains: '+formatNumber(running.signalSeconds??0)+' s.':'';
+        'Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Total wait at terminal signals across trains: '+formatNumber(running.signalSeconds??0)+' s.':'';
     setText('[data-slot-summary]',timetableKnown?terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber):waiting);
     setText('[data-signal-summary]',signalMessage);
     const signalRow=container.querySelector<HTMLElement>('[data-signal-summary]')!;
@@ -4719,7 +4720,11 @@ function renderUI() {
     };
     tracksToggle = createToggle('Tracks', true, ()=>{updateTrackOverlayNote();handleLayerToggle();});
     stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle(false);if(mode==='place-station')refreshStopLayerHint();});
-    trainsToggle = createToggle('Trains', true, ()=>handleLayerToggle(false));
+    trainsToggle = createToggle('Trains', true, ()=>{
+        if(map instanceof SchematicMap&&trainsToggle.checked&&map.getLayer('trains-layer')?.layout?.visibility==='none')
+            updateDataSource('trains',{...trains});
+        handleLayerToggle(false);
+    });
     depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;updateTrackOverlayNote();handleLayerToggle();});
     speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;updateTrackOverlayNote();handleLayerToggle();});
     rightPanel.appendChild(trackOverlayNote);
@@ -5251,9 +5256,11 @@ function removeActiveRenderer(){
     map=undefined;streetRendererHost=undefined;
     try{previous?.remove();}catch{}finally{host?.remove();}
 }
-function startSchematic() {
-    ++mapGeneration;
+function startSchematic(failedStreet?:maplibregl.Map) {
+    const generation=++mapGeneration;
     if (map instanceof SchematicMap) return;
+    const pauseIfUnavailable=!!failedStreet&&map===failedStreet&&!RUSH_MODE&&!ARL_MODE&&isPlaying&&
+        uiContainer.dataset.mapReady==='true'&&!!failedStreet.getSource('lines');
     rememberRendererView();
     const continuingView=pendingMapView!==null;
     uiContainer.dataset.mapReady='false';
@@ -5311,7 +5318,14 @@ function startSchematic() {
             if(camera){camera.textContent='2D';camera.setAttribute('aria-pressed','true');}
         }
         updateApiBanner();
-    } catch { showMapUnavailable(); }
+    } catch(error) {
+        const terminal=showMapUnavailable();
+        // A working fallback or any newer renderer still owns its ordinary playback.
+        if(pauseIfUnavailable&&isPlaying&&generation===mapGeneration&&!map&&
+            error instanceof Error&&error.message==='Canvas unavailable'&&terminal&&
+            uiContainer.dataset.mapReady==='false'&&document.getElementById('map-unavailable')===terminal)
+            setPlaying(false);
+    }
 }
 
 async function reloadMap(errorMessage?: string,preferStreet=false) {
@@ -5342,6 +5356,7 @@ function showMapUnavailable() {
         if (surface !== notice) (surface as HTMLElement).inert = true;
     }
     notice.querySelector('button').focus();
+    return notice;
 }
 
 async function loadPublicBasemap(fallback: unknown) {
@@ -5432,7 +5447,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
             pendingFittedService=null;
     });
     instance.on('click',onMapClick);instance.on('mousemove',onMapMouseMove);
-    instance.on('webglcontextlost',()=>{if(current())startSchematic();});
+    instance.on('webglcontextlost',()=>{if(current())startSchematic(instance);});
     let labelsDisabled=false, tileErrors=0, sourceLoaded=false;
     instance.on('sourcedata',(e:any)=>{
         if(current()&&e.sourceId==='openmaptiles'&&e.tile?.state==='loaded')sourceLoaded=true;
@@ -5617,7 +5632,9 @@ function initSimulationWorker() {
             }
 
             trains.features = trainData.features;
-            updateDataSource('trains', trainData);
+            // Keep the latest positions for Show without scheduling invisible Canvas paints.
+            if(!(map instanceof SchematicMap)||map.getLayer('trains-layer')?.layout?.visibility!=='none')
+                updateDataSource('trains',trainData);
             trainsCountDisplay.textContent = String(trainData.features.length);
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;
             completedSessionTrips = totalRidership;

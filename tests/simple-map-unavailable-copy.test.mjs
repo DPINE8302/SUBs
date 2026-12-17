@@ -14,7 +14,7 @@ const code=ts.transpile([
     // The actual Canvas capability gate, with a lightweight host for positive setup.
     cut(simple,'    constructor(private host: HTMLElement) {','        this.labelLayer=document.createElement'),
     '} on(){} getPitch(){return 0;} }',
-    cut(app,'function startSchematic() {','async function reloadMap('),
+    cut(app,'function startSchematic(','async function reloadMap('),
     cut(app,'function showMapUnavailable() {','async function loadPublicBasemap('),
     cut(app,'async function initMap(', 'function initSimulationWorker('),
     'globalThis.qa={initMap,showMapUnavailable,get map(){return map;}};',
@@ -35,7 +35,7 @@ function setup(city,{canvas=true}={}){
     const root=new Node('div'),host=new Node('div'),dock=new Node('nav'),save=new Node('button');
     root.append(dock);root.append(save);focus=save;
     const noop=()=>{};
-    const ctx={uiContainer:root,CITY:CITY_PROFILES[city==='New York'?'new-york':'bangkok'],NYC_MODE:city==='New York',RUSH_MODE:false,ARL_MODE:false,mapModeButton:{},
+    const ctx={uiContainer:root,CITY:CITY_PROFILES[city==='New York'?'new-york':'bangkok'],NYC_MODE:city==='New York',RUSH_MODE:false,ARL_MODE:false,mapModeButton:{},isPlaying:false,
         maplibregl:{Map:class{constructor(){actions.push('Street attempt');throw new Error('fixture Street could not open');}}},
         window:{addEventListener:(event,listener)=>windowListeners.set(event,listener)},
         location:{search:'?map=simple',href:'https://fixture.invalid/?map=simple',reload(){actions.push('Reload');}},

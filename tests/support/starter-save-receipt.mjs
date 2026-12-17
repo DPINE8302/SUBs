@@ -27,12 +27,16 @@ const demoBinding=name=>{
     return binding;
 };
 const demoOwner=source.match(/^    const runDemoFromBuild=[\s\S]*?^    \};/m)?.[0];
+const withBlueprint=search.includes('fixture=blueprint');
+const blueprint=withBlueprint?await load('blueprint-memory'):null;
+const draftEditor=withBlueprint?await load('track-blueprint'):null;
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const raw=ts.transpile([
     ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT','demoCoordinates','STATION_BUILD_COST'].map(decl),
     ...['main','storeLayout','runManualSave','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','startDemo','bangkokDemoBuildCost','turfDistance','formatLedger','canStartBlueCorridor','setPlaying','payForConstruction',
         'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
         'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
+    ...(withBlueprint?['setMode','practicePinsAreDecorative','onMapClick','handleUndoPointClick','handleCancelDrawClick'].map(get):[]),
     intro,storageListener,
     demoOwner,demoBinding('demoButton'),demoBinding('expressDemoButton'),
     'globalThis.openBuild=()=>showPanel(true);',
@@ -104,7 +108,7 @@ async function run(mode){
     primary.disabled=false;
     const noop=()=>{};
     doc={createElement:tag=>new El(tag),querySelector:key=>key==='.right-panel'?inspector:null,
-        getElementById:id=>rootUI.findId(id),get activeElement(){return active;}};
+        getElementById:id=>rootUI.findId(id)??(withBlueprint&&id==='construction-options'?new El(id):null),get activeElement(){return active;}};
     const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,CAREER_RULES:finance.CAREER_RULES,
         ACTIVE_CITY:city.ACTIVE_CITY,Worker,URL,URLSearchParams,window:{addEventListener:(event,fn)=>storageEvents.set(event,fn)},DRAFT_KEY:saves.DRAFT_KEY,
         localStorage:store,location:{search},uiContainer:rootUI,leftPanelContainer:inspector,draftStatus:footer,
@@ -129,9 +133,78 @@ async function run(mode){
             ctx.renderFirstService();
         },
     };
+    if(withBlueprint)Object.assign(ctx,{
+        blueprintMemory:new blueprint.BlueprintMemory(),blueprintCard:inspector.child('#held-blueprint'),editTrackDraft:draftEditor.editTrackDraft,
+        draftUndo:[],draftRedo:[],moveDraftHandle:-1,trackAnchorCue:undefined,costDisplay:null,pendingDemandTap:null,
+        buildTrackBtn:new El('Track'),buildStationBtn:new El('Place station'),deleteBtn:new El('Remove'),
+        clearTrackAnchorCue:noop,clearStationHover:noop,startNycConstructionSurvey:noop,nearestBuildStation:()=>undefined,
+        refreshDraftEditor:noop,renderBlueprintMemory:noop,showErrorBanner:noop,
+        matchMedia:q=>({matches:q==='(min-width:901px)'}),
+        map:{...ctx.map,getLayer:()=>true,getCanvas:()=>({style:{}})},
+    });
+    if(withBlueprint)ctx.blueprintCard.child('[data-blueprint-resume]');
     vm.createContext(ctx);
     vm.runInContext(raw,ctx);
     await ctx.startup;
+    if(withBlueprint){
+        const draft=()=>JSON.parse(JSON.stringify({points:ctx.drawingLinePoints,undo:ctx.draftUndo,redo:ctx.draftRedo}));
+        ctx.openBuild();ctx.setMode('draw-track');
+        assert.equal(ctx.state().panelOpen,true,'desktop Build remains open while drawing');
+        const points=city.ACTIVE_CITY==='bangkok'?[[100.5,13.74],[100.505,13.746],[100.511,13.75]]:[[-74.001,40.738],[-73.995,40.739],[-73.988,40.734]];
+        for(const [lng,lat] of points)ctx.onMapClick({lngLat:{lng,lat},point:{x:105,y:160}});
+        ctx.handleUndoPointClick();
+        const before=draft();
+        assert.deepEqual(before,{points:points.slice(0,2),undo:[[],points.slice(0,1)],redo:[points]});
+        if(mode==='cancel'){
+            ctx.handleCancelDrawClick();
+            assert.equal(ctx.blueprintMemory.summary,null);
+            assert.deepEqual(draft(),{points:[],undo:[],redo:[]});
+            assert.equal(writes.length,0);
+            return {mode};
+        }
+        if(mode==='parked'||mode==='blue'){
+            ctx.setMode('none','workspace');
+            if(mode==='parked'){
+                ctx.setMode('draw-track'); // Track offers Resume; it does not open a competing draft.
+                assert.equal(active,ctx.blueprintCard.querySelector('[data-blueprint-resume]'));
+            }
+            assert.equal(ctx.mode,'none');
+            assert.deepEqual(ctx.blueprintMemory.summary,{points:2,canUndo:true,canRedo:true});
+        }
+        if(mode==='refused')ledger.set(saves.DRAFT_KEY,peer);
+        const button=search.includes('variant=express')?ctx.expressDemoButton:ctx.demoButton;
+        assert.equal(button.visible,true);
+        if(mode==='blue')assert.equal(ctx.startBlueCorridor().built,true);
+        else button.onclick({currentTarget:button,detail:1,isTrusted:true});
+        const commands=worker[0].posts.filter(m=>['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START'].includes(m.type));
+        if(mode==='refused'){
+            assert.equal(ctx.mode,'draw-track');
+            assert.deepEqual(draft(),before);
+            assert.deepEqual(commands,[]);
+            assert.equal(ledger.get(saves.DRAFT_KEY),peer);
+            assert.equal(writes.length,0);
+            return {mode};
+        }
+        const after=ctx.state();
+        assert.equal(after.playing,true);
+        assert.equal(ctx.mode,'none');
+        assert.deepEqual(ctx.blueprintMemory.summary,{points:2,canUndo:true,canRedo:true});
+        assert.deepEqual(commands.map(m=>m.type),['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START']);
+        const cost=city.ACTIVE_CITY==='new-york'?nyc.NYC_CORRIDOR_COST:mode==='blue'?blue.BLUE_CORRIDOR_COST:ctx.bangkokDemoBuildCost();
+        assert.equal(commands[1].payload.cost,cost);
+        const saved=saves.loadDraft(store);
+        assert.equal(saved.progress.budget,5e9-cost);
+        assert.equal(saved.layout.lines.length,after.built);
+        assert.equal(saved.layout.stations.length,after.stops);
+        assert.equal(writes.length,1);
+        ctx.openBuild();ctx.setMode('draw-track','resume');
+        assert.equal(ctx.mode,'draw-track');
+        assert.deepEqual(draft(),before);
+        assert.equal(ctx.blueprintMemory.summary,null);
+        assert.equal(writes.length,1);
+        assert.equal(worker[0].posts.filter(m=>m.type==='BUILD_INFRASTRUCTURE').length,1);
+        return {mode,cost,stops:after.stops};
+    }
     if(mode==='skipped')ctx.suppressSave=true;
     const brief=rootUI.querySelector('section'),start=brief.querySelector('[data-commission]');
     const title=brief.querySelector('[data-dispatch-title]');
@@ -385,7 +458,9 @@ async function run(mode){
         saved:expectedSaved,writeAttempts:writes.length,receipt:initialReceipt,lastReceipt:finalText,focus:active.name,mounts,commands,slot:saves.DRAFT_KEY};
 }
 const result=[];
-if(search.includes('fixture=demo')){
+if(withBlueprint){
+    for(const mode of ['active','parked','refused','cancel',...(city.ACTIVE_CITY==='bangkok'?['blue']:[])])result.push(await run(mode));
+}else if(search.includes('fixture=demo')){
     for(const mode of ['healthy','persistent','transient','focused','raced','guardless','older-basic','older-detail','older-two','manual-draft','manual-later-peer'])
         result.push(await run('demo-'+mode));
 }else if(search.includes('fixture=recovered')){

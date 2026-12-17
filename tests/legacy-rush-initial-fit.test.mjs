@@ -15,7 +15,7 @@ const app=read('index.tsx'),renderer=read('schematic-map.ts');
 const part=(s,a,b)=>{const start=s.indexOf(a),end=s.indexOf(b,start+a.length);assert.ok(start>=0&&end>start,a);return s.slice(start,end);};
 const demo=part(app,'function startDemo(', 'function startNewYork(');
 const practice=part(app,'function togglePracticeSites(', 'const BANGKOK_STARTER_SAVE_CONFLICT');
-const init=part(app,'function initializeLayers(', 'function startSchematic()');
+const init=part(app,'function initializeLayers(', 'function startSchematic(');
 const code=ts.transpile([
     app.match(/const demoCoordinates=[^;]+;/)[0],
     part(app,'const PRACTICE_SITES =', 'let practiceMarkers'),
@@ -28,7 +28,7 @@ const code=ts.transpile([
     part(renderer,'    fitBounds(', '    addMarker('),'}',
     'const scene=new Simple();const inputs=[];const map={fitBounds(bounds,options){inputs.push({bounds,options});return scene.fitBounds(bounds,options);}};',
     'function fitDemo(){const coordinates=demoCoordinates;',
-    part(demo,'    const bounds = ', "    setMode('none');"),'}',
+    part(demo,'    const bounds = ', "    setMode('none',"),'}',
     'function fitPractice(){',
     part(practice,'    const bounds = ', '    if (stations.features.length'),'}',
     'function fitRush(){const RUSH_MODE=true;',

@@ -90,7 +90,7 @@ function scene(city,layout,nativeKernel){
     rightPanel.classList={contains:k=>flags.has(k),add:k=>flags.add(k),remove:k=>flags.delete(k)};
     rightPanel.querySelectorAll=()=>[closeLayers,...items.values()].filter(x=>x!==items.get('layer-track-overlay-note'));
     const width=nativeKernel?320:390;
-    const ctx={NYC_MODE:city==='new-york',mode:'place-station',lines:{features:layout.lines},SERVICE_SPEED,trackSpeedColor,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,TRACK_ELEVATION_BANDS,
+    const ctx={SchematicMap:mock.SimpleSources,trains:empty(),NYC_MODE:city==='new-york',mode:'place-station',lines:{features:layout.lines},SERVICE_SPEED,trackSpeedColor,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,TRACK_ELEVATION_BANDS,
         panelOpen:true,leftPanelMode:'route-details',selectedLineId:1,mapRidership:true,cohortOverlayActive:false,routeDetailsPanel:null,
         rightPanel,layersTrigger,closeLayers,pickLayerFocus,visibleLayerControl:el=>el.isConnected&&!el.hidden,
         matchMedia:q=>({matches:q==='(max-width:700px)'&&width<=700}),constructionBtn:null,closeMapLayers:null,
@@ -98,8 +98,8 @@ function scene(city,layout,nativeKernel){
         updateDraftOptionsToggle:noop,watchInspector:noop,trackLegend:new Item(),document:{createElement:()=>new Item()},
         escapeHtml:s=>String(s).replaceAll('<','&lt;'),
         clearTrackAnchorCue:()=>cues.push('cue'),refreshStopLayerHint:()=>cues.push('stop hint'),
-        map:{getSource:id=>id==='lines-speed'?current.source:undefined,getLayer:id=>({id,layout:layers.get(id)}),
-            setLayoutProperty(id,k,v){layers.set(id,{[k]:v});},setPaintProperty(id,k,v){paints.set(id+':'+k,v);}}};
+        map:Object.assign(nativeKernel?{}:new mock.SimpleSources(),{getSource:id=>id==='lines-speed'?current.source:undefined,getLayer:id=>({id,layout:layers.get(id)}),
+            setLayoutProperty(id,k,v){layers.set(id,{[k]:v});},setPaintProperty(id,k,v){paints.set(id+':'+k,v);}})};
     vm.runInNewContext(code,ctx);
     return {ctx,writes,layers,paints,cues,read:()=>JSON.stringify(current.read()),replace,
         openLayers(){layersTrigger.focus();layersTrigger.onclick();assert.equal(active,closeLayers);assert.equal(rightPanel.inert,false);},
