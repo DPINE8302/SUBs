@@ -2,6 +2,7 @@
 // plan, not a real agency timetable. Projected calls assume base future dwell,
 // no new disruptions and no capacity constraint; actual boarding remains physical.
 import {curveSpeed,type SpeedSpan} from './rail-speed-zones.ts';
+import {nextTrackStopIndex} from './rail-stop-index.ts';
 import {CONSIST_METERS} from './terminal-signals.ts';
 import {SERVICE_DWELL,SERVICE_SPEED} from './service-fleet.ts';
 import {MAX_TRANSFERS,boardingStops,noTransfers,type TransfersFrom,type StopId,type Ride,type Itinerary} from './transit-routing.ts';
@@ -24,10 +25,10 @@ export function forecastRuns(lines:readonly ForecastLine[],trains:readonly Forec
         const slots=[...line.service.slot];
         const fleet=trains.filter(t=>t.lineId===line.id&&!t.retired&&!t.retiring).map(t=>{
             const run:ForecastRun={line:line.id,train:t.id,calls:[]};
-            const marks=(t.direction===1?stops.map((s,i)=>s.distance>t.distanceAlongLine?i:-1):
-                stops.map((s,i)=>s.distance<t.distanceAlongLine?i:-1).reverse()).find(i=>i!==-1);
-            // A pre-positioned vehicle may already be at a stop or between stops.
-            let next=t.currentStationIndex>=0?t.currentStationIndex+t.direction:marks??-1;
+            // A dwelling train already knows its current stop. Only a
+            // pre-positioned moving vehicle needs a position lookup.
+            const next=t.currentStationIndex>=0?t.currentStationIndex+t.direction:
+                nextTrackStopIndex(stops,t.distanceAlongLine,t.direction);
             return {...t,run,next,initial:t.state==='dwelling'&&(t.currentStationIndex===0||t.currentStationIndex===last)&&t.dwellTimeRemaining<=step};
         });
         for(let at=now+step;at<=until&&fleet.length;at+=step){

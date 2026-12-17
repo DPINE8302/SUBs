@@ -1,0 +1,116 @@
+// Child of save-flow-matrix.test.mjs. No actual browser, user storage, or network.
+import vm from 'node:vm';
+
+const spec=JSON.parse(process.argv[2]),data=new Map(Object.entries(spec.values));
+const access=[];let fault=spec.fault;
+const store={
+    getItem(key){access.push(['get',key]);return data.get(key)??null;},
+    setItem(key,value){access.push(['set',key]);if(fault?.op==='set'&&key===fault.key)throw new Error('Synthetic quota failure');data.set(key,value);},
+    removeItem(key){access.push(['remove',key]);if(fault?.op==='remove'&&key===fault.key)throw new Error('Synthetic blocked delete');data.delete(key);}
+};
+const location=new URL('http://127.0.0.1/isolated-fixture/'+spec.search);
+const reloads=[],listeners={};
+location.reload=()=>reloads.push(location.href);
+globalThis.location=location;
+globalThis.window={localStorage:store,location,addEventListener:(event,fn)=>{listeners[event]=fn;}};
+const saves=await import('../../scenario-storage.ts');
+const {ACTIVE_CITY}=await import('../../city-profile.ts');
+const {manual,js,helper:helperJs}=spec.ui;
+const helper={exports:{}};
+if(helperJs)vm.runInNewContext(helperJs,helper);
+const {RUSH_START}=await import('../../rush-hour.ts');
+
+const toJson=o=>JSON.parse(JSON.stringify(o));
+let focused=null;
+class Element {
+    constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.query=new Map();this.hidden=false;this.open=false;this.textContent='';}
+    setAttribute(key,value){this[key]=value;}
+    append(...kids){this.children.push(...kids);}
+    before(el){this.predecessor=el;}
+    after(el){this.successor=el;}
+    querySelector(key){
+        if(!this.query.has(key))this.query.set(key,new Element(key));
+        return this.query.get(key);
+    }
+    showModal(){this.open=true;}
+    close(){this.open=false;}
+    focus(){focused=this.tag;}
+}
+const body=new Element('body'),draftStatus=new Element('status'),importer=new Element('importer');
+const phases=[],banners=[],worker=[],fits=[];
+let sourceFeatures={lines:[],stations:[]};
+const maps={
+    fitBounds(b,opts){fits.push({points:b.points,options:opts});},
+    resize(){phases.push('resize');}, getSource(){return true;},
+    getPitch(){return 35;}
+};
+class SchematicMap {
+    getSource(name){return maps.getSource(name);}
+    focusJourney(){phases.push('schematic-focus-journey');return spec.focusResult??true;}
+}
+const planner=new Element('journey-planner');
+const vars={
+    ...saves,URL,URLSearchParams,location,window:globalThis.window,localStorage:store,Error,
+    history:{state:null,replaceState(_state,_title,next){location.href=String(next);}},
+    ACTIVE_CITY,RUSH_START,
+    document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
+    formatCurrency:v=>'$'+v,
+    draftStatus,suppressSave:false,simulationProgress:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
+    map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
+    journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
+    maplibregl:{LngLatBounds:class{constructor(){this.points=[];}extend(p){this.points.push(p);}}},
+    matchMedia:q=>({matches:q.includes('min-width')?!spec.phone:!!spec.phone}),panelOpen:true,
+    leftPanelContainer:{offsetWidth:290,getBoundingClientRect:()=>({right:290})},
+    lines:{features:[]},stations:{features:[]},
+    drawingLinePoints:spec.unfinished?[[-74,40.73]]:[],manualSaveMessage:helper.exports.manualSaveMessage,
+    blueprintMemory:{summary:spec.suspendedDraft?{pointCount:2}:null},
+    currentLayout:()=>sourceFeatures,
+    renderUI:()=>phases.push('ui'),initSimulationWorker:()=>phases.push('worker'),updateProgressDisplay:()=>{},
+    simulationWorker:{postMessage:m=>worker.push(toJson(m))},
+    loadScenario(layout,restoring){
+        vars.lines.features=layout.lines;vars.stations.features=layout.stations;sourceFeatures=layout;
+        phases.push(restoring?'layout-restored':'layout-applied');
+    },
+    prepareRush:prior=>phases.push(prior?'rush-restored':'rush-new'),prepareArl:()=>phases.push('historical'),
+    setLeftPanelMode:mode=>phases.push(mode),
+    initMap:async()=>phases.push('map'),
+    showBanner:(message,id,kind)=>banners.push({message,id,kind}),
+    setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');}
+};
+vm.createContext(vars);
+vm.runInContext(js,vars);
+await vars.main();
+const dialog=body.children.find(e=>e.tag==='dialog');
+const card=draftStatus.predecessor;
+const button=card?.querySelector('button');
+const fixtureBefore=Object.fromEntries(data),startupAccess=access.slice();
+access.length=0;
+if(spec.operation==='fit'){
+    vars.fitCityCorridor?.();
+}else if(spec.operation==='journey-fit'){
+    vars.fitJourney?.();
+}else if(spec.operation==='manual'){
+    if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+    if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
+    if(manual)vars.runManualSave();else vars.storeLayout();
+}else if(spec.operation==='reset'){
+    if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
+    if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
+    if(spec.choice==='confirm')dialog?.querySelector('[data-reset-confirm]').onclick();
+    if(spec.pagehide)listeners.pagehide?.();
+}else if(spec.operation==='migration'){
+    if(!button?.hidden)button?.onclick();
+    if(spec.choice==='confirm'){
+        if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+        if(!button?.hidden)button?.onclick();
+    }
+}
+console.log(JSON.stringify({
+    key:saves.DRAFT_KEY,city:ACTIVE_CITY,career:saves.CAREER_MODE,phases,manual,
+    state:vars.simulationProgress,installed:vars.stations.features.map(s=>s.properties.name),status:draftStatus.textContent,
+    prior:fixtureBefore,after:Object.fromEntries(data),startupAccess,access,worker,banners,fits,reloads,focused,search:location.search,
+    migration:card?{open:card.open,hidden:button.hidden,button:button.textContent,info:card.querySelector('p').textContent}:null,
+    reset:dialog?{open:dialog.open,error:dialog.querySelector('[data-reset-error]').textContent}:null,
+    suppress:vars.suppressSave,importerDisabled:!!importer.disabled,
+    journeyFitStatus:planner.querySelector('[data-journey-fit-state]').textContent
+}));

@@ -4,8 +4,9 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {readFileSync} from 'node:fs';
 import {CORRIDOR, RUSH_COHORT, RUSH_BUDGET,RUSH_START,RUSH_END,TRAIN_PURCHASE, finishedRun,
-    rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushReport,rushDifference,rushShareText,tripFor} from '../rush-hour.ts';
+    rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushReport,rushDifference,rushShareText,rushNetworkKey,tripFor} from '../rush-hour.ts';
 import {SIMULATION_STEP_SECONDS} from '../simulation-clock.ts';
+import {adviseRush,rushStarterLayout,previewRushSetup,RUSH_TRIALS,rushStudyMatched} from '../rush-advisor.ts';
 
 const worker=new URL('../simulation.worker.ts',import.meta.url);
 const source=readFileSync(worker,'utf8');
@@ -61,7 +62,6 @@ test('different plans yield interpretable actual-worker choices and outcomes, wi
     const starter=capture(1,360,RUSH_BUDGET);
     const shorter=capture(1,180,RUSH_BUDGET);
     const extra=capture(2,360,rushCapitalAfterBuild(RUSH_BUDGET,TRAIN_PURCHASE));
-    console.log(JSON.stringify({starter,shorter,extra}));
     assert.equal(shorter.score.arrived,starter.score.arrived,'one train cannot serve more riders merely by asking for shorter slots');
     assert.equal(shorter.score.rail,starter.score.rail);
     assert.equal(starter.score.passed,false);
@@ -113,4 +113,59 @@ test('debrief only attributes a result to one changed setting when setup evidenc
     assert.notEqual(rushNetworkKey(next),network);
     assert.equal(rushComparison(a,{...b,plan:{...b.plan,network:rushNetworkKey(next)}}).kind,'network');
     assert.ok(!finishedRun({...a,operations:{...a.operations,costCents:-1}}).operations);
+});
+
+test('all displayed trial numbers match current worker, and advice respects remaining cash and one-change experiment',()=>{
+    const capture=workerFixture();
+    const network=rushNetworkKey(rushStarterLayout());
+    const observe=(fleet,interval,opening)=>{
+        const v=capture(fleet,interval,opening);
+        const plan={fleet,interval,opening,network};
+        return {v,plan,coach:adviseRush(v.score,plan,v.operations)};
+    };
+    // Exactly the data shown in the comparison leaflet, not a separately inferred prediction.
+    for(const t of RUSH_TRIALS){
+        const {v}=observe(t.fleet,t.interval,RUSH_BUDGET-(t.fleet-1)*TRAIN_PURCHASE);
+        assert.deepEqual({arrived:v.score.arrived,rail:v.score.rail,
+            served:v.operations.served,scheduled:v.operations.scheduled,netCents:v.operations.netCents},
+        {arrived:t.arrived,rail:t.rail,served:t.served,scheduled:t.scheduled,netCents:t.netCents});
+    }
+    const little=observe(1,360,TRAIN_PURCHASE+170.76);
+    assert.equal(little.coach.kind,'reserve');assert.equal(little.coach.deficitCents,1);
+    assert.equal(observe(1,360,TRAIN_PURCHASE+170.765).coach.kind,'reserve');
+    const can=observe(1,360,TRAIN_PURCHASE+170.78);
+    assert.equal(can.coach.kind,'fleet');assert.equal(can.coach.recommended.closingCents,1);
+    assert.equal(can.coach.recommended.capital,18_000_000);
+    assert.equal(can.coach.recommended.trial.fleet,2);assert.equal(can.coach.recommended.trial.interval,360);
+    const more=observe(2,180,RUSH_BUDGET-TRAIN_PURCHASE);
+    assert.equal(more.coach.kind,'economy');assert.equal(more.coach.recommended.trial.fleet,2);
+    assert.equal(more.coach.recommended.trial.interval,360);assert.equal(more.coach.recommended.capital,0);
+    assert.equal(more.coach.recommended.trial.netCents-more.v.operations.netCents,2008);
+    assert.equal(observe(2,360,RUSH_BUDGET-TRAIN_PURCHASE).coach.kind,'efficient');
+    assert.equal(adviseRush({...more.v.score,arrived:more.v.score.arrived-1},more.plan,more.v.operations).kind,'unverified');
+    assert.equal(adviseRush(more.v.score,{...more.plan,network:'v1-unmatched'},more.v.operations).kind,'unverified');
+    assert.equal(adviseRush(more.v.score,more.plan,{...more.v.operations,netCents:0}).kind,'unverified');
+});
+
+test('first-run card changes with the operator’s choice but distinguishes requested slots from arrivals',()=>{
+    const capture=workerFixture(),network=rushNetworkKey(rushStarterLayout());
+    const original={fleet:1,interval:360,opening:RUSH_BUDGET,network};
+    const initial=previewRushSetup(original),shorter=previewRushSetup({...original,interval:180});
+    assert.equal(initial.clearsTargets,false);
+    assert.equal(initial.trial.served,5);assert.equal(initial.trial.scheduled,10);
+    assert.equal(shorter.trial.served,6);assert.equal(shorter.trial.scheduled,22);
+    assert.equal(initial.trial.arrived,shorter.trial.arrived);
+    assert.equal(initial.alternative.fleet,1);assert.equal(initial.capital,0);
+    assert.equal(shorter.alternative.fleet,2);assert.equal(shorter.capital,TRAIN_PURCHASE);
+    assert.equal(shorter.alternativeClosingCents,(RUSH_BUDGET-TRAIN_PURCHASE)*100-19085);
+    const purchased=previewRushSetup({...original,fleet:2,opening:RUSH_BUDGET-TRAIN_PURCHASE});
+    assert.equal(purchased.clearsTargets,true);
+    assert.equal(purchased.closingCents,5_399_982_923,'do not subtract an existing train purchase again');
+    assert.equal(previewRushSetup({...original,fleet:2,opening:0}).clearsTargets,false);
+    assert.equal(previewRushSetup({...original,interval:120}),null);
+    assert.equal(previewRushSetup({...original,network:'edited'}),null);
+    const outcome=capture(1,180,RUSH_BUDGET);
+    assert.equal(rushStudyMatched(shorter,outcome.score,outcome.operations,outcome.budget),true);
+    assert.equal(rushStudyMatched(initial,outcome.score,outcome.operations,outcome.budget),false,'same arrivals are not proof of the same trial');
+    assert.equal(rushStudyMatched(shorter,{...outcome.score,done:false},outcome.operations,outcome.budget),false);
 });

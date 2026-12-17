@@ -91,6 +91,10 @@ export class SharedTerminalDispatcher{
     }
     protected(lineId:RailId){return this.blocks.has(lineId);}
     heldSlot(lineId:RailId,terminal:0|1){return this.pending.get(JSON.stringify([lineId,terminal]))?.slot??null;}
+    isHolding(train:number,lineId:RailId,terminal:0|1,interval:number){
+        const held=this.pending.get(JSON.stringify([lineId,terminal]));
+        return held?.request.train===train&&held.interval===interval;
+    }
     stats(lineId:RailId){return {signalSeconds:this.seconds.get(lineId)??0,signalHeld:this.held.get(lineId)??0};}
     dispatch(now:number,step:number,trains:readonly Train[],lineFor:(id:RailId)=>Line|undefined){
         const grants=new Map<number,SignalRelease>();this.held.clear();

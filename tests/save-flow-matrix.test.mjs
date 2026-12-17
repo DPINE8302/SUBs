@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {captureUi} from './support/save-flow-source.mjs';
+import {
+    SANDBOX_DRAFT_KEY as BKK,ARL_DRAFT_KEY as ARL,RUSH_DRAFT_KEY as RUSH,
+    RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY
+} from '../scenario-storage.ts';
+import {CITY_SANDBOX_NYC as NYC} from '../city-profile.ts';
+import {careerSaveKey} from '../career-finance.ts';
+
+const BKK_C=careerSaveKey('bangkok'),NYC_C=careerSaveKey('new-york');
+const recoveryKey='bangkok-transit.pre-consolidation.v1';
+const keys=[BKK,NYC,BKK_C,NYC_C,RUSH,ARL];
+const which=k=>k===NYC||k===NYC_C;
+const stats=index=>({simTime:25200+index*60,budget:-1000-index-.375});
+const trackFor=k=>which(k)?[[-73.99,40.74],[-73.97,40.73]]:[[100.5,13.75],[100.51,13.76]];
+const source=name=>fileURLToPath(new URL('./support/'+name,import.meta.url));
+const ui=captureUi(process.env.METRO_SAVE_MATRIX_UI_ROOT);
+const record=(k,index=keys.indexOf(k),savedAt=1000)=>JSON.stringify({
+    version:2,savedAt,progress:stats(index),layout:{
+        lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:trackFor(k)},properties:{id:1,interval:360,fleet:3}}],
+        stations:[{type:'Feature',id:1,geometry:{type:'Point',coordinates:trackFor(k)[0]},properties:{id:1,name:'Synthetic '+k}}]
+    }
+});
+const oldEdition=JSON.stringify({version:2,network:{
+    lines:{type:'FeatureCollection',features:[]},
+    stations:{type:'FeatureCollection',features:[{type:'Feature',id:37,
+        geometry:{type:'Point',coordinates:[460,14]},properties:{id:37,name:'Synthetic earlier Bangkok'}}]}
+},checkpoint:{elapsed:600,budget:-27.25}});
+const defaults=()=>Object.fromEntries([
+    ...keys.map((k,i)=>[k,record(k,i)]),[SECOND_EDITION_KEY,oldEdition],[RUSH_BASELINE_KEY,'same fixture score'],['outside-game','unrelated fixture']
+]);
+const play=(search,operation,options={})=>JSON.parse(execFileSync(process.execPath,[
+    '--experimental-strip-types',source('save-flow-harness.mjs'),JSON.stringify({search,operation,values:defaults(),ui,...options})
+],{encoding:'utf8',timeout:10000}));
+const effects=result=>result.access.filter(([op])=>op!=='get');
+
+test('six active paths restore debt and manual save can identify and update only their own key',()=>{
+    const cases=[
+        ['?city=bangkok',BKK,'bangkok',false],['?city=new-york',NYC,'new-york',false],
+        ['?city=bangkok&rules=career',BKK_C,'bangkok',true],['?city=new-york&rules=career',NYC_C,'new-york',true],
+        ['?city=new-york&rules=career&challenge=rush',RUSH,'bangkok',false],
+        ['?city=new-york&rules=career&challenge=arl2018',ARL,'bangkok',false],
+    ];
+    for(const [search,key,city,career] of cases){
+        const out=play(search,'manual',{unfinished:true});
+        assert.equal(out.key,key);assert.equal(out.city,city);assert.equal(out.career,career);
+        assert.deepEqual(out.worker[0],{type:'RESTORE_PROGRESS',payload:stats(keys.indexOf(key))});
+        assert.deepEqual(out.installed,['Synthetic '+key]);
+        assert.deepEqual(JSON.parse(out.after[key]).progress,key===RUSH&&ui.rushSetupOnly
+            ? {...stats(keys.indexOf(key)),simTime:25200} : stats(keys.indexOf(key)));
+        assert.notEqual(out.after[key],out.prior[key]);assert.deepEqual(effects(out),[['set',key]]);
+        for(const k of Object.keys(out.prior).filter(k=>k!==key))assert.equal(out.after[k],out.prior[k],k+' untouched');
+        if(out.manual){assert.equal(out.banners.at(-1).kind,'info-banner');assert.match(out.status,/Unfinished drawing was not saved/);}
+        else assert.match(out.status,/saved on this device/);
+        assert.deepEqual(out.reloads,[]);
+    }
+});
+
+test('manual save explicitly warns that a suspended blueprint is not written to the city save',()=>{
+    if(!ui.manual) return;
+    const out=play('?city=bangkok','manual',{suspendedDraft:true});
+    assert.match(out.status,/Unfinished drawing was not saved/);
+    assert.deepEqual(effects(out),[['set',BKK]]);
+    const featureGeometry=record=>Object.fromEntries(Object.entries(JSON.parse(record).layout).map(([key, features])=>[
+        key,features.map(({ id, geometry })=>({ id, geometry })),
+    ]));
+    assert.deepEqual(featureGeometry(out.after[BKK]),featureGeometry(out.prior[BKK]));
+});
+
+test('unrecognized city and rules tokens fall back without writing a foreign save mode',()=>{
+    const badCity=play('?city=typo','manual',{values:{...defaults(),'metro-atlas.last-city':'new-york'}});
+    assert.equal(badCity.city,'new-york');assert.equal(badCity.key,NYC);assert.deepEqual(effects(badCity),[['set',NYC]]);
+    const badRules=play('?city=bangkok&rules=typo','manual');
+    assert.equal(badRules.career,false);assert.equal(badRules.key,BKK);assert.deepEqual(effects(badRules),[['set',BKK]]);
+    const fresh=play('?city=typo','none',{values:{}});assert.equal(fresh.city,'new-york');assert.equal(fresh.key,NYC);
+});
+
+test('v1 city layouts open unchanged, then explicit save upgrades only that city without inventing old progress',()=>{
+    for(const [city,key,other] of [['bangkok',BKK,NYC],['new-york',NYC,BKK]]){
+        const old=JSON.parse(record(key));
+        const v1=JSON.stringify({version:1,savedAt:1000,layout:old.layout});
+        const values={...defaults(),[key]:v1};
+        const opened=play('?city='+city,'none',{values});
+        assert.deepEqual(opened.installed,['Synthetic '+key]);
+        assert.deepEqual(opened.worker[0].payload,{simTime:0,budget:5_000_000_000});
+        assert.equal(opened.prior[key],v1);assert.equal(opened.after[key],v1);
+        assert.ok(!opened.startupAccess.some(([op,k])=>op!=='get'&&keys.includes(k)));
+        const saved=play('?city='+city,'manual',{values});
+        assert.deepEqual(effects(saved),[['set',key]]);
+        assert.equal(saved.after[other],values[other]);
+        const entry=JSON.parse(saved.after[key]);
+        assert.equal(entry.version,2);assert.ok(entry.savedAt>1000);
+        assert.equal(entry.layout.stations[0].id,old.layout.stations[0].id);
+        assert.equal(entry.layout.stations[0].properties.name,old.layout.stations[0].properties.name);
+        assert.deepEqual(entry.layout.lines.map(l=>l.geometry),old.layout.lines.map(l=>l.geometry));
+        assert.deepEqual(entry.progress,{simTime:0,budget:5_000_000_000});
+    }
+});
+
+test('older Bangkok layout with missing city preference still opens in Bangkok, not the NYC save',()=>{
+    const old=JSON.parse(record(BKK));
+    const values={...defaults(),[BKK]:JSON.stringify({version:1,savedAt:1000,layout:old.layout})};
+    const out=play('?city=bogus&challenge=typo','none',{values});
+    assert.equal(out.city,'bangkok');assert.equal(out.key,BKK);
+    assert.deepEqual(out.installed,['Synthetic '+BKK]);
+    assert.deepEqual(out.startupAccess.filter(([op])=>op!=='get'),[]);
+    assert.deepEqual(out.after,values);
+});
+
+test('malformed Career launch never opens an older Sandbox layout when the Career save is empty',{
+    skip:!existsSync(new URL('../launch-selection.ts',import.meta.url))&&'strict launch validator is not present in the older source'
+},()=>{
+    const old=JSON.parse(record(NYC));
+    const sandbox=JSON.stringify({version:1,savedAt:1000,layout:old.layout});
+    const values={[NYC]:sandbox,'outside-game':'same fixture'};
+    const out=play('?city=new-york&rules=career&challenge=typo','none',{values});
+    assert.equal(out.key,NYC_C);assert.equal(out.career,true);
+    assert.deepEqual(out.installed,[]);assert.deepEqual(out.worker,[]);
+    assert.deepEqual(out.startupAccess.filter(([op])=>op!=='get'),[]);
+    assert.deepEqual(out.after,values);
+});
+
+test('manual save preserves bytes and gives an honest outcome on stale, corrupt and quota-blocked data',()=>{
+    const newer=record(NYC,1,1250),broken='{synthetic corrupted bytes';
+    for(const [name,options,expected] of [
+        ['A newer layout',{attach:newer},newer],
+        ['(could not|failed)',{attach:broken},broken],
+        ['(could not|failed)',{fault:{op:'set',key:NYC}},defaults()[NYC]],
+    ]){
+        const out=play('?city=new-york','manual',options);
+        assert.equal(out.after[NYC],expected);
+        assert.equal(out.state.budget,stats(1).budget);
+        assert.match(out.status,new RegExp(name,'i'));
+        assert.equal(effects(out).length,options.fault?1:0);
+        if(out.manual)assert.equal(out.banners.at(-1).kind,'error-banner');
+        for(const other of keys.filter(k=>k!==NYC))assert.equal(out.after[other],out.prior[other]);
+    }
+});
+
+test('initial corrupt record shows recovery status and Fit neither writes nor manufactures a route',()=>{
+    const broken='{synthetic corrupted bytes';
+    const out=play('?city=new-york','fit',{values:{...defaults(),[NYC]:broken}});
+    assert.equal(out.after[NYC],broken);assert.deepEqual(out.fits,[]);assert.deepEqual(out.installed,[]);
+    assert.match(out.status,/could not be read/i);assert.deepEqual(effects(out),[]);
+});
+
+test('Fit in a restored NYC layout uses only current route coordinates and no stored bytes',()=>{
+    const out=play('?city=new-york','fit',{phone:true});
+    assert.equal(out.fits.length,1);
+    assert.deepEqual(out.fits[0].points,trackFor(NYC));
+    assert.notDeepEqual(out.fits[0].points,trackFor(BKK));
+    assert.deepEqual(out.access,[]);assert.deepEqual(out.after,out.prior);assert.deepEqual(out.reloads,[]);
+});
+
+test('earlier Bangkok edition is a confirmed operation: no write on first click or in the other city',()=>{
+    const first=play('?city=bangkok&continue','migration');
+    assert.equal(first.migration.button,'Confirm switch');assert.deepEqual(effects(first),[]);
+    const other=play('?city=new-york&continue','migration',{choice:'confirm'});
+    assert.equal(other.migration,null);assert.deepEqual(effects(other),[]);
+    const confirm=play('?city=bangkok&continue','migration',{choice:'confirm'});
+    assert.equal(confirm.reloads.length,1);
+    assert.equal(confirm.after[recoveryKey],confirm.prior[BKK]);
+    assert.equal(confirm.after[SECOND_EDITION_KEY],oldEdition);
+    assert.equal(confirm.after[NYC],confirm.prior[NYC]);
+    assert.equal(confirm.after[MIGRATION_KEY],'yes');
+    const restored=JSON.parse(confirm.after[BKK]);
+    assert.deepEqual(restored.progress,{simTime:600,budget:-27.25});
+    assert.deepEqual(restored.layout.stations[0].geometry.coordinates,[100,14]);
+});
+
+test('interleaved newer Bangkok data or corrupt earlier edition makes migration non-destructive',()=>{
+    const later=record(BKK,0,5000);
+    const stale=play('?city=bangkok&continue','migration',{choice:'confirm',attach:later});
+    assert.equal(stale.after[BKK],later);assert.equal(stale.after[recoveryKey],undefined);
+    assert.equal(stale.reloads.length,0);assert.match(stale.migration.info,/Another tab updated/);
+    const corrupted='Synthetic non-JSON previous edition';
+    const corrupt=play('?city=bangkok&continue','migration',{choice:'confirm',values:{...defaults(),[SECOND_EDITION_KEY]:corrupted}});
+    assert.equal(corrupt.migration.hidden,true);assert.match(corrupt.migration.info,/original data is unchanged/);
+    assert.deepEqual(corrupt.after,corrupt.prior);
+});
+
+test('quota during confirmed migration keeps the current save, the legacy source and the recovery copy',()=>{
+    const out=play('?city=bangkok&continue','migration',{choice:'confirm',fault:{op:'set',key:BKK}});
+    assert.equal(out.after[BKK],out.prior[BKK]);assert.equal(out.after[NYC],out.prior[NYC]);
+    assert.equal(out.after[SECOND_EDITION_KEY],out.prior[SECOND_EDITION_KEY]);
+    assert.equal(out.after[recoveryKey],out.prior[BKK]);
+    assert.equal(out.after[MIGRATION_KEY],undefined);assert.deepEqual(out.reloads,[]);
+    assert.match(out.migration.info,/quota failure/i);
+});
+
+test('reset query opens confirmation only; Cancel writes nothing; failure rolls back and keeps original debt',()=>{
+    const parked=play('?city=new-york&reset=all','none');
+    assert.equal(parked.reset.open,true);assert.equal(parked.focused,'[data-reset-cancel]');assert.doesNotMatch(parked.search,/reset=/);
+    assert.deepEqual(parked.after,parked.prior);
+    const cancel=play('?city=new-york&reset=all','reset',{choice:'cancel'});
+    assert.equal(cancel.reset.open,false);assert.deepEqual(effects(cancel),[]);
+    const rollback=play('?city=new-york','reset',{choice:'confirm',fault:{op:'set',key:RUSH}});
+    assert.deepEqual(rollback.after,rollback.prior);assert.match(rollback.reset.error,/could not be fully erased/i);
+    assert.equal(rollback.suppress,false);assert.deepEqual(rollback.reloads,[]);assert.equal(JSON.parse(rollback.after[NYC]).progress.budget,stats(1).budget);
+});
+
+test('confirmed test-only reset clears expected keys and late pagehide cannot recreate old balances',()=>{
+    const out=play('?city=new-york','reset',{choice:'confirm',pagehide:true});
+    assert.equal(out.reloads.length,1);assert.equal(out.suppress,true);
+    assert.equal(out.after[SECOND_EDITION_KEY],undefined);assert.equal(out.after[RUSH_BASELINE_KEY],undefined);
+    assert.equal(out.after['outside-game'],'unrelated fixture');
+    for(const key of keys){
+        const next=JSON.parse(out.after[key]);assert.deepEqual(next.layout,{lines:[],stations:[]});
+        assert.ok(next.savedAt>1000);assert.ok(next.progress.budget>0);
+    }
+});
+
+test('valid Career intent is not silently redirected to Sandbox by an unknown challenge token',{
+    skip:!existsSync(new URL('../launch-selection.ts',import.meta.url))&&'strict launch validator is not present in the older source'
+},()=>{
+    const out=play('?city=new-york&rules=career&challenge=typo','manual');
+    assert.equal(out.career,true);
+    assert.equal(out.key,NYC_C);
+    assert.equal(out.after[NYC],out.prior[NYC]);
+    assert.deepEqual(effects(out),[['set',NYC_C]]);
+    const bangkok=play('?city=bangkok&rules=career&challenge=typo&continue','migration',{choice:'confirm'});
+    assert.equal(bangkok.key,BKK_C);assert.equal(bangkok.importerDisabled,true);
+    assert.equal(bangkok.migration,null,'malformed challenge should not expose the earlier-edition Sandbox replacement flow');
+    assert.deepEqual(bangkok.after,bangkok.prior);
+});
+
+test('Rush opening save records setup capital and 07:00 rather than the mid-run snapshot',{
+    skip:!ui.rushSetupOnly&&'setup-only save is not present in the older source'
+},()=>{
+    const out=play('?city=bangkok&challenge=rush','manual',{liveProgress:{simTime:26000,budget:4028}});
+    assert.deepEqual(JSON.parse(out.after[RUSH]).progress,{simTime:25200,budget:stats(4).budget});
+    assert.deepEqual(effects(out),[['set',RUSH]]);
+    assert.equal(out.after[BKK],out.prior[BKK]);
+});
+
+test('Rush manual save accurately says reload restarts the setup at 07:00',{
+    skip:!ui.rushSetupOnly&&'setup-only save is not present in the older source'
+},()=>{
+    const out=play('?city=bangkok&challenge=rush','manual',{liveProgress:{simTime:26000,budget:4028}});
+    assert.match(out.status,/07:00/);assert.doesNotMatch(out.status,/clock saved/i);
+});
+
+
+test('whole trip fit uses all active transport and walking legs and changes no city save',{
+    skip:!ui.journeyFit&&'whole trip fit is not present in the older source'
+},()=>{
+    const rail1=[[-73.99,40.74],[-73.98,40.73]],rail2=[[-73.98,40.73],[-73.95,40.72]];
+    const origin=[-74.02,40.747],destination=[-73.94,40.71];
+    const walk1=[origin,rail1[0]],walk2=[rail2.at(-1),destination];
+    const journey={route:{legs:[{coords:rail1},{coords:rail2}]},walkAccess:[{coords:walk1},{coords:walk2}]};
+    const args={journey,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination}};
+    const street=play('?city=new-york','journey-fit',args);
+    assert.deepEqual(street.fits[0].points,[...rail1,...rail2,...walk1,...walk2,origin,destination]);
+    assert.equal(street.fits[0].options.retainPadding,false);
+    assert.deepEqual(street.access,[]);assert.deepEqual(street.after,street.prior);
+
+    const compact=play('?city=new-york','journey-fit',{...args,phone:true,schematic:true,focusResult:false});
+    assert.equal(compact.phases.at(-1),'schematic-focus-journey');
+    assert.match(compact.journeyFitStatus,/Not enough map is visible/);
+    assert.deepEqual(compact.fits,[]);assert.deepEqual(compact.access,[]);assert.deepEqual(compact.after,compact.prior);
+
+    const empty=play('?city=new-york','journey-fit',{phone:true,schematic:true});
+    assert.ok(!empty.phases.includes('schematic-focus-journey'));
+    assert.deepEqual(empty.access,[]);assert.deepEqual(empty.after,empty.prior);
+});
+
+
+test('an equal-timestamp foreign write is unmodified by Manual Save once the revision guard is wired',{
+    todo:'Known integrated gap: equal-timestamp guard exists only as an opt-in, not wired to the current UI.'
+},()=>{
+    const remote=record(NYC,92,1000);
+    const out=play('?city=new-york','manual',{attach:remote});
+    assert.equal(out.after[NYC],remote);
+    assert.deepEqual(effects(out),[]);
+    assert.doesNotMatch(out.status,/saved on this device/);
+});

@@ -1,7 +1,7 @@
-import {indexTrackStops,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
+import {indexTrackStops,nextTrackStopIndex,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
 import {nycInterchanges} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
-import {InspectorTelemetry,estimateDepartures,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
+import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
 import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
@@ -274,8 +274,9 @@ let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
 const clockServices=new Map<string|number,ServiceLine>();
 let clockServicesTime=-1;
+let plannerEpoch=0; // Invalidates an in-flight walking-access load after a service/layout/clock edit.
 let timedProfile:{base:number;eligible:Set<string|number>;needsNominalFallback:boolean;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
-function clearJourneyCache(){timedProfile=null;journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
+function clearJourneyCache(){plannerEpoch++;timedProfile=null;journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
 
 
 // Economic State
@@ -460,15 +461,25 @@ self.onmessage = (e) => {
                 self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
             }
             break;
-        case 'PLAN_JOURNEY':
-            if(typeof self.fetch==='function'){
-                const plannedRevision=revision;
-                void loadWalkingData().then(graph=>{
-                    if(revision===plannedRevision)handlePlanJourney(payload.origin,payload.destination,payload.request,graph);
-                    else self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request:payload.request,reason:'The network changed. Plan this trip again.'}});
-                });
-            }else handlePlanJourney(payload.origin, payload.destination, payload.request);
+        case 'PLAN_JOURNEY': {
+            const networkAtRequest=revision,epochAtRequest=plannerEpoch;
+            // The caller stamp is correlation, not permission to plan against
+            // a previous schedule. The private epoch guards the async load.
+            const stamp=Number.isSafeInteger(payload.dispatchRevision)&&payload.dispatchRevision>=0?
+                {dispatchRevision:payload.dispatchRevision}:{};
+            const plan=(graph:WalkGraph|null)=>{
+                if(revision!==networkAtRequest||plannerEpoch!==epochAtRequest){
+                    const reason=revision!==networkAtRequest?'The network changed. Plan this trip again.':
+                        'Service or the game clock changed. Plan this trip again.';
+                    self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request:payload.request,...stamp,stale:true,reason}});
+                    return;
+                }
+                handlePlanJourney(payload.origin,payload.destination,payload.request,graph,stamp);
+            };
+            if(typeof self.fetch==='function')void loadWalkingData().then(plan);
+            else plan(null);
             break;
+        }
         case 'PLAN_FULL_WALK':
             if(typeof self.fetch==='function')void loadWalkingData().then(graph=>{
                 const walk=graph?.plan(payload.origin,[payload.destination],false,8000)[0]??null;
@@ -691,6 +702,22 @@ function simulationTick() {
 }
 
 function toward(line:SimLine,direction:1|-1){return line.stationDistances[direction===1?line.stationDistances.length-1:0].id;}
+function upcomingAt(station:SimStation){
+    const relevant=trains.filter(t=>station.lines.has(t.lineId)),heldDepartures:HeldDeparture[]=[];
+    for(const t of relevant){
+        if(t.retired||t.retiring||t.state!=='dwelling'||!terminalDispatcher.protected(t.lineId))continue;
+        const line=simLines[t.lineId];if(!line)continue;
+        const terminal=terminalIndex(t,line);
+        if(terminal===-1||!terminalDispatcher.isHolding(t.id,line.id,terminal,line.interval))continue;
+        heldDepartures.push({trainId:t.id,lineId:line.id,toward:toward(line,t.direction),heldAt:line.stationDistances[t.currentStationIndex].id});
+    }
+    // Keep other estimates' slot order, but don't show a numeric next-slot
+    // guess for a train already held on a live reservation.
+    const hideEta=heldDepartures.length?new Set(heldDepartures.map(h=>h.trainId)):undefined;
+    const upcoming=estimateDepartures(simTime,station.id,relevant,id=>simLines[id],
+        {tick:TICK_SECONDS,dwell:BASE_DWELL_TIME,maxSpeed:MAX_TRAIN_SPEED,acceleration:TRAIN_ACCELERATION},hideEta);
+    return {upcoming,...(heldDepartures.length?{heldDepartures}:{})};
+}
 function publishInspector(force=false){
     const {stationId,lineId}=inspectorWatch;
     if(!force&&stationId==null&&lineId==null)return;
@@ -701,8 +728,7 @@ function publishInspector(force=false){
     for(const p of queue)if(p.readyAt<=simTime){waiting++;if(p.currentLegIndex>0)waitingTransfers++;}
     const packet:InspectorSnapshot={at:simTime,day:Math.floor(simTime/86400)+1,
         station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
-            upcoming:estimateDepartures(simTime,s.id,trains.filter(t=>s.lines.has(t.lineId)),id=>simLines[id],
-                {tick:TICK_SECONDS,dwell:BASE_DWELL_TIME,maxSpeed:MAX_TRAIN_SPEED,acceleration:TRAIN_ACCELERATION})}:null,
+            ...upcomingAt(s)}:null,
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
             id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
         }))}:null};
@@ -1270,8 +1296,8 @@ function generateIncident() {
 
 // --- JOURNEY PLANNER & ANALYTICS ---
 
-function handlePlanJourney(originCoords:number[],destCoords:number[],request:number,graph:WalkGraph|null=null) {
-    const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...result}});
+function handlePlanJourney(originCoords:number[],destCoords:number[],request:number,graph:WalkGraph|null,stamp:{dispatchRevision?:number}) {
+    const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...stamp,plannedAt:simTime,...result}});
     const gather=(point:number[],reverse:boolean)=>{
         const candidates=nearbyServedStops(point);
         const walks=graph?.plan(point,candidates.map(c=>simStations[c.id].coords),reverse);
@@ -1292,7 +1318,14 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
         return;
     }
     const {route}=trip;
+    // Finite means every leg actually came from a modeled finite train. The
+    // fallback may still offer one nominal planned terminal slot, but that
+    // does not make the rest of the itinerary timetable-backed.
+    const finite=route.timetableCandidates!==undefined&&route.legs.every(l=>l.forecastBoarding!==undefined);
+    const types=new Set(route.legs.map(l=>simLines[l.lineId]?.interval>0?
+        terminalDispatcher.protected(l.lineId)?'shared timetable estimate':'independent timetable estimate':'frequency estimate'));
     reply({
+        timingSource:finite?'finite-timetable':types.size>1?'mixed-estimate':'nominal-estimate',
         walkAccess:[access.routes.get(trip.origin),egress.routes.get(trip.destination)],
         walkToStationTime:trip.walkIn,
         walkFromStationTime:trip.walkOut,
@@ -1349,33 +1382,9 @@ function findNearestStation(coords: number[]): SimStation | null {
 }
 
 function getNextStation(train: Train, line: SimLine) {
-    let nextStation = null;
-    let distToNextStation = Infinity;
-
-    if (train.direction === 1) {
-        for (const station of line.stationDistances) {
-            if (station.distance > train.distanceAlongLine) {
-                const dist = station.distance - train.distanceAlongLine;
-                if (dist < distToNextStation) {
-                    distToNextStation = dist;
-                    nextStation = station;
-                }
-            }
-        }
-    } else { // direction -1
-        for (const station of line.stationDistances) {
-            if (station.distance < train.distanceAlongLine) {
-                const dist = train.distanceAlongLine - station.distance;
-                if (dist < distToNextStation) {
-                    distToNextStation = dist;
-                    nextStation = station;
-                }
-            }
-        }
-    }
-    return { nextStation, distToNextStation };
+    const nextStation=line.stationDistances[nextTrackStopIndex(line.stationDistances,train.distanceAlongLine,train.direction)];
+    return {nextStation,distToNextStation:nextStation?
+        Math.abs(nextStation.distance-train.distanceAlongLine):Infinity};
 }
-
-
 
 })();

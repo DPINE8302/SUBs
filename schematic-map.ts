@@ -1,6 +1,7 @@
-import {CityCamera,DEG_M} from './city-camera';
-import {mapLabels, stationLabelAnchor, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
+import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints} from './city-camera';
+import {mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
+import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
 import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius} from './city-track-render';
@@ -173,7 +174,7 @@ export class SchematicMap {
         });
         this.canvas.addEventListener('pointermove',e=>{
             const to=this.relative(e), from=this.gesture.get(e.pointerId);
-            if(!from) {this.emit('mousemove',this.inspectPoint(to));return;}
+            if(!from) {this.emit('mousemove',to);return;}
             if(this.orbit&&this.gesture.size===1){
                 this.cancel=true;this.moved=true;this.moving();
                 this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
@@ -198,7 +199,7 @@ export class SchematicMap {
             this.gesture.delete(e.pointerId);
             if(e.type==='pointerup'&&!this.cancel&&!this.moved){
                 this.pickingPointer=e.pointerType;
-                try{this.emit('click',this.inspectPoint(this.relative(e)));}finally{this.pickingPointer='';}
+                try{this.emit('click',this.relative(e));}finally{this.pickingPointer='';}
             }
         };
         this.canvas.addEventListener('contextmenu',e=>e.preventDefault());
@@ -225,13 +226,12 @@ export class SchematicMap {
     }
     off(event:string,callback:(event:any)=>void){this.listeners.get(event)?.delete(callback);}
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
-    private inspectPoint(point:XY):XY{
+    private emit(event:string,input:XY){
         const tool=this.host.ownerDocument.getElementById('ui-container')?.dataset.tool;
-        // Never turn a caption into a placement, drawing or deletion target.
-        return stationLabelAnchor(point,this.stationLabelTargets,tool)??point;
-    }
-    private emit(event:string,point:XY){
-        const c=this.unproject(point);
+        // A built stop's caption can inspect it or name a plan endpoint, never edit it.
+        // Use the source coordinate unchanged so the planner can resolve the exact station name.
+        const target=stationLabelTarget(input,this.stationLabelTargets,tool);
+        const point=target?.anchor??input,c=target?.station??this.unproject(point);
         for(const cb of this.listeners.get(event)??[])cb({point,lngLat:{lng:c[0],lat:c[1]}});
     }
     private resetView(){this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});}
@@ -244,6 +244,10 @@ export class SchematicMap {
     getPitch(){return this.pitch;}
     getBearing(){return this.bearing;}
     getCenter(){return {lng:this.center[0],lat:this.center[1]};}
+    getZoom(){return streetZoomForScale(this.scale,this.center[1]);}
+    jumpTo(view:MapView){
+        return this.setSceneView({center:view.center,zoomScale:schematicScaleForZoom(view.zoom,view.center[1]),pitch:view.pitch,bearing:view.bearing});
+    }
     zoomIn(){this.changeZoom(1.35);}
     zoomOut(){this.changeZoom(1/1.35);}
     setPitch(degrees:number){return this.setSceneView({pitch:degrees});}
@@ -287,6 +291,40 @@ export class SchematicMap {
     private changeZoom(factor:number,p={x:this.canvas.clientWidth/2,y:this.canvas.clientHeight/2}){
         this.syncCamera();const a=this.unproject(p);this.scale=clamp(this.scale*factor,this.scaleMin,this.scaleMax);this.syncCamera();
         const b=this.unproject(p);this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera();this.draw();
+    }
+    focusJourney():boolean{
+        const points:Geo[]=[];let hasPath=false;
+        const valid=(g:unknown):g is Geo=>Array.isArray(g)&&g.length>=2&&g.slice(0,2).every(Number.isFinite)&&Math.abs(g[0])<=180&&Math.abs(g[1])<=90;
+        for(const id of ['journey-route','journey-walk','journey-full-walk','journey-road','journey-points']){
+            const layer=this.getLayer(id);if(!layer||layer.layout?.visibility==='none')continue;
+            for(const feature of this.features(layer)){
+                const coords=feature.geometry.coordinates;
+                if(feature.geometry.type==='LineString'&&Array.isArray(coords)&&coords.length>=2&&coords.every(valid)){
+                    hasPath||=coords.some(p=>p[0]!==coords[0][0]||p[1]!==coords[0][1]);
+                    for(const p of coords)points.push(p);
+                }else if(feature.geometry.type==='Point'&&valid(coords))points.push(coords);
+            }
+        }
+        if(!hasPath)return false;
+        const map=this.canvas.getBoundingClientRect(),w=map.width,h=map.height;
+        const ui=this.host.ownerDocument.getElementById('ui-container');
+        const obstacles=this.consoleObstacles(ui);
+        // Reserve space for the endpoint tags and path casing as well as their coordinates.
+        const rect=clearGroundRect({left:19,top:56,right:w-19,bottom:h-(w<701?104:52)},obstacles);
+        if(!rect)return false;
+        const space={left:rect.left+19,top:rect.top+18,right:rect.right-19,bottom:rect.bottom-18};
+        this.syncCamera();
+        const result=fitGroundPoints(this.camera,points,space,this.scaleMin,125000);
+        if(!result)return false;
+        this.setSceneView(result);return true;
+    }
+    private consoleObstacles(ui:HTMLElement|null):LabelBounds[]{
+        const canvas=this.canvas.getBoundingClientRect(),out:LabelBounds[]=[];
+        if(ui)for(const selector of ['[aria-label="Map camera"]','.ac-start:not([hidden])',...(ui.dataset.panel==='open'?['#map-inspector']:[])]){
+            const r=ui.querySelector(selector)?.getBoundingClientRect();
+            if(r?.width&&r.height)out.push({left:r.left-canvas.left,top:r.top-canvas.top,right:r.right-canvas.left,bottom:r.bottom-canvas.top});
+        }
+        return out;
     }
     fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
         const {top=0,right=0,left=0,bottom=0}=options.padding??{};
@@ -474,7 +512,12 @@ export class SchematicMap {
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
             if(l.id==='mapped-buildings'){if(!this.cityVolumes.count)this.paintBuildings(ctx,w,h,dpr,l);continue;}
-            for(const f of this.features(l)){
+            let features=this.features(l);
+            if(l.id==='lines-main'||l.id==='lines-depth'){
+                const focus=features.filter(f=>this.state(l,f).selected);
+                if(focus.length)features=features.filter(f=>!this.state(l,f).selected).concat(focus);
+            }
+            for(const f of features){
                 const prop=f.properties??{}, state=this.state(l,f);
                 if(l.id==='blueprint-conflict-fill'){
                     if(f.geometry.type!=='Polygon')continue;
@@ -590,7 +633,7 @@ export class SchematicMap {
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
         const viewport={left:9,top:62,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
         const candidates:MapLabel[]=[];
-        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number)=>{
+        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo)=>{
             if(!text||!Number.isFinite(location[0])||!Number.isFinite(location[1]))return;
             const center=this.project(location);
             if(center.x<viewport.left||center.x>viewport.right||center.y<viewport.top||center.y>viewport.bottom)return;
@@ -602,17 +645,23 @@ export class SchematicMap {
                 ctx.font=font;measured=ctx.measureText(text).width+14;this.labelWidths.set(keyWidth,measured);
             }
             const width=Math.ceil(Math.min(200,w*.49,measured));
-            candidates.push({key,text,kind,priority,center,width,height:kind==='station-label'?20:18});
+            candidates.push({key,text,kind,priority,center,station,width,height:kind==='station-label'||kind==='journey-label'?20:18});
         };
         for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)
             collect('district:'+name,name,c,'district-label',25);
         if(ACTIVE_CITY==='new-york')collect('river','East River',[-73.9702,40.7293],'river-label',28);
         else collect('river','Chao Phraya',[100.484,13.806],'river-label',28);
+        const journey=this.getLayer('journey-points');
+        if(journey&&journey.layout?.visibility!=='none')for(const f of this.features(journey)){
+            if(f.geometry.type!=='Point'||f.properties?.cohort)continue;
+            const kind=f.properties?.type;
+            if(kind==='origin'||kind==='destination')collect('journey:'+kind,kind==='origin'?'A · Start':'B · Finish',f.geometry.coordinates,'journey-label',110);
+        }
         const layer=this.getLayer('stations-points');
         if(layer&&layer.layout?.visibility!=='none')for(const f of this.features(layer)){
             if(f.geometry.type!=='Point')continue;
             const state=this.state(layer,f);
-            collect('station:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',state.selected?90:state.hover?80:50);
+            collect('station:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',state.selected?90:state.hover?80:50,f.geometry.coordinates);
         }
         // The first-run plan uses the already bundled starter geometry and names.
         // Proposed stops are display-only: they are not part of station picking.
@@ -627,15 +676,12 @@ export class SchematicMap {
         if(zoom.width&&zoom.height)obstacles.push(relativeRect(zoom));
         const ui=this.host.ownerDocument.getElementById('ui-container');
         // Protect only the visible rectangles of the console, leaving the canvas interactive below them.
-        if(ui)for(const selector of ['[aria-label="Map camera"]','.ac-start:not([hidden])',...(ui.dataset.panel==='open'?['#map-inspector']:[])]){
-            const el=ui.querySelector(selector),r=el?.getBoundingClientRect();
-            if(r?.width&&r.height)obstacles.push(relativeRect(r));
-        }
+        obstacles.push(...this.consoleObstacles(ui));
         for(const el of this.markers.keys()){
             const r=el.getBoundingClientRect();if(r.width&&r.height)obstacles.push(relativeRect(r));
         }
         const placed=mapLabels(candidates,viewport,obstacles,this.labelOffsets);
-        this.stationLabelTargets=placed.filter(p=>p.key.startsWith('station:')).map(p=>({bounds:p.bounds,anchor:p.center}));
+        this.stationLabelTargets=placed.flatMap(p=>p.station?[{bounds:p.bounds,anchor:p.center,station:p.station}]:[]);
         const present=new Set<string>();
         this.labelLayer.toggleAttribute('data-night',night);
         for(const {key,text,kind,priority,at,width,height,offsetIndex} of placed){

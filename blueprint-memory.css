@@ -1,0 +1,6 @@
+.blueprint-memory{margin:9px 0;border:1px solid var(--ac-line);background:var(--ac-raised);padding:10px;border-radius:6px}
+.blueprint-memory[hidden]{display:none!important}
+.blueprint-memory p{margin:0 0 8px;color:var(--ac-text);font:600 13px/1.4 system-ui}
+.blueprint-memory .blueprint-choice{display:flex;flex-wrap:wrap;gap:6px}
+.blueprint-memory button{min-height:38px}
+@media(max-width:700px){.blueprint-memory button{min-height:44px}}

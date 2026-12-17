@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mapLabels,stationLabelAnchor} from '../schematic-label-layout.ts';
+import {mapLabels,stationLabelTarget} from '../schematic-label-layout.ts';
 import {corridorMetrics,corridorHitRadius,trackPath,paintCorridor,DETAILED_TRACK_SCALE} from '../city-track-render.ts';
 import {CityCamera} from '../city-camera.ts';
 const viewport={left:9,top:62,right:366,bottom:560};
@@ -59,15 +59,14 @@ test('same four-track geometry paints 2 strokes at overview, 5 in detail; expres
  }
 });
 
-test('built stop labels inspect their stop without extending any destructive or construction hit area',()=>{
- const target={bounds:{left:99,top:95,right:251,bottom:115},anchor:{x:175,y:133}};
+test('built stop labels return the exact recorded coordinates for inspecting and planning; editing is unchanged',()=>{
+ const target={bounds:{left:99,top:95,right:251,bottom:115},anchor:{x:175,y:133},station:[100.5198438,13.7361029]};
  const edge={x:245,y:105}; // 75 px from the symbol: far outside normal click proximity
- assert.deepEqual(stationLabelAnchor(edge,[target],'none'),target.anchor);
- assert.equal(stationLabelAnchor({x:251.1,y:105},[target],'none'),undefined);
- for(const tool of ['place-station','draw-track','delete','set-origin','set-destination',undefined])
-   assert.equal(stationLabelAnchor(edge,[target],tool),undefined,tool);
+ for(const tool of ['none','set-origin','set-destination'])assert.strictEqual(stationLabelTarget(edge,[target],tool).station,target.station);
+ assert.equal(stationLabelTarget({x:251.1,y:105},[target],'none'),undefined);
+ for(const tool of ['place-station','draw-track','delete',undefined])
+   assert.equal(stationLabelTarget(edge,[target],tool),undefined,tool);
 });
-
 test('a selected detailed quad corridor projects each vertex once without changing drawn rail or picker coordinates',()=>{
  const camera=new CityCamera(),coords=Array.from({length:120},(_,i)=>[-74.01+.00015*i,40.713+Math.sin(i/12)*.004]);
  camera.update([-74.001,40.715],95000,.78,45,-12,390,820);
@@ -81,5 +80,19 @@ test('a selected detailed quad corridor projects each vertex once without changi
  for(let i=0;i<m.paintTracks;i++){
    const pick=trackPath(camera,coords,m.center+(i-(m.paintTracks-1)*.5)*m.step).map(p=>[p.x,p.y]);
    assert.deepEqual(traces[i+2],pick);
+ }
+});
+
+test('selected route has a visible double edge at overview and close-up in day and night without more rail traces',()=>{
+ const cam=new CityCamera(),path=[[100.52,13.75],[100.54,13.76]];
+ const L=color=>{const [r,g,b]=color.slice(1,7).match(/../g).map(t=>parseInt(t,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b;};
+ for(const night of [false,true])for(const scale of [6300,74000]){
+    cam.update([100.53,13.755],scale,1,39,-17,320,740);
+    const strokes=[],ctx={beginPath(){},lineTo(){},moveTo(){},stroke(){strokes.push({paint:this.strokeStyle,width:this.lineWidth})}};
+    paintCorridor(ctx,cam,path,'#225BB1','quad',false,true,night);
+    assert.equal(strokes.length,scale===6300?3:6);
+    assert.ok(strokes[0].width-strokes[1].width>6);
+    const lr=[L(strokes[0].paint),L(strokes[1].paint)].sort((a,b)=>a-b);
+    assert.ok((lr[1]+.05)/(lr[0]+.05)>5.5);
  }
 });

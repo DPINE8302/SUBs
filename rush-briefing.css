@@ -59,3 +59,30 @@
 }
 .rush-card .rush-two-plans dt { font-weight: 700; min-width: 50px; }
 .rush-card .rush-two-plans dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.rush-card .rush-trial { padding: 6px 0; margin: 5px 0 2px; border-block: 1px solid #91aaa0; }
+.rush-card .rush-trial small { font: 700 .66rem/1.3 system-ui,sans-serif; }
+.rush-card .rush-trial-goals { font-weight: 740; }
+.rush-card .rush-trial p { overflow-wrap: anywhere; }
+.rush-card .rush-coach { width: 100%; min-height: 44px; padding: 5px 8px; margin: 5px 0 0; font-weight: 700; }
+.rush-card .rush-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Before the player's first run: show a rehearsal separately from live counts. */
+.rush-card .rush-preflight {
+    border-block: 1px solid #91aaa0;
+    margin-block: 10px 4px;
+    padding-block: 7px 6px;
+}
+.rush-card .rush-preflight h4 { margin: 0; font: 750 .76rem/1.25 system-ui,sans-serif; }
+.rush-card .rush-test-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 8px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+}
+.rush-card .rush-test-cash { overflow-wrap: anywhere; }
+.rush-card .rush-test-cash b { display: block; }
+.rush-card .rush-metrics[hidden] { display: none; }
+.rush-card :is([data-rush-interval],[data-rush-add]):focus-visible { outline: 2px solid #39a986; outline-offset: 3px; }
+.rush-card .rush-preflight > small { display: block; font: 560 .67rem/1.3 system-ui,sans-serif; margin-top: 3px; }

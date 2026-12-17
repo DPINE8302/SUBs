@@ -24,3 +24,12 @@
 .schematic-labels[data-night] .atlas-map-label.proposed-map-stop{
     border-color:#82a99c;background:#253e3d;color:#d5efe1
 }
+
+/* Written endpoint keys survive grayscale. They never become editable stop targets. */
+.schematic-labels .atlas-map-label.journey-label{
+    border:1px solid #2d4650;background:#fff9e6;color:#1c3037;font-weight:750;
+    line-height:18px;box-shadow:0 1px 2px #12192285
+}
+.schematic-labels[data-night] .atlas-map-label.journey-label{
+    background:#fff9e6;color:#1c3037;border-color:#242d32
+}
