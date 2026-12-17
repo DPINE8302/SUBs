@@ -193,7 +193,8 @@ let fareReceipts=0;
 let servicePayments=0;
 let estimateFare=emptyFareComparison();
 let fareFleetRequest=0;
-let pendingFareFleet:{revision:number;id:number|string;request:number;count:number}|undefined;
+type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'fleet';count:number}|{kind:'interval';interval:number});
+let pendingFareReset:FareResetReceipt|undefined;
 let mappedBuildings:unknown;
 let catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
@@ -983,7 +984,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         return 'skipped';
     }
     estimateFare=emptyFareComparison();
-    pendingFareFleet=undefined;
+    pendingFareReset=undefined;
     const mappedSource=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?catchmentDemand.source:"loading";
     catchmentDemand={stops:0,attempts:0,rail:0,source:mappedSource};
     simulationRevision++;
@@ -1962,12 +1963,14 @@ function clearStationHover(){
     if(map?.getSource('stations'))map.setFeatureState({source:'stations',id},{hover:false});
 }
 
-function nearestBuildStation(point: {x: number; y: number}) {
+function nearestBuildStation(point: {x: number; y: number},nearby?:{count:number}) {
     let nearest: Feature<Point> | undefined;
-    let distance = (matchMedia('(pointer: coarse)').matches ? 25 : SNAP_THRESHOLD) ** 2;
+    const limit = (matchMedia('(pointer: coarse)').matches ? 25 : SNAP_THRESHOLD) ** 2;
+    let distance=limit;
     for (const station of stations.features) {
         const projected = map.project(station.geometry.coordinates);
         const square = (point.x - projected.x) ** 2 + (point.y - projected.y) ** 2;
+        if(nearby&&square<=limit)nearby.count++;
         if (square <= distance) { distance = square; nearest = station; }
     }
     return nearest;
@@ -2098,12 +2101,13 @@ function onMapClick(e: any) {
     }
 
     if(mode==='none'){
-        let stop=stationsToggle?.checked?nearestBuildStation(e.point):undefined;
-        // Simple can draw a platform much larger than the station anchor.
-        // Use its existing painted core, not the broader pointer hit radius.
-        if(!stop&&stationsToggle?.checked&&typeof map.renderedStationCoreAt==='function'){
-            const id=map.renderedStationCoreAt(e.point);
-            if(id!==undefined)stop=stations.features.find(s=>s.id===id);
+        const nearby=stationsToggle?.checked&&typeof map.renderedStationCoreAt==='function'?{count:0}:undefined;
+        let stop=stationsToggle?.checked?nearestBuildStation(e.point,nearby):undefined;
+        // When transfer snaps overlap, prefer the actual platform only if its painted core is unambiguous.
+        // An exterior click or overlapping cores keep the existing closest anchor.
+        if(nearby&&(!stop||nearby.count>1)){
+            const id=map.renderedStationCoreAt(e.point,!!stop);
+            if(id!==undefined)stop=stations.features.find(s=>s.id===id)??stop;
         }
         if(stop?.id!==undefined){
             selectStationForInspection(stop.id);
@@ -2502,7 +2506,7 @@ function changeFleet(line:Feature<LineString>,delta:number){
     if(sandbox&&line.id!==undefined){
         const edit={id:line.id,count,revision:simulationRevision,request:++fareFleetRequest};
         simulationWorker.postMessage({type:'SET_FLEET',payload:edit});
-        pendingFareFleet=edit;
+        pendingFareReset={kind:'fleet',...edit};
         estimateFare=emptyFareComparison();
     }else simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
     invalidateTrip();
@@ -3038,6 +3042,7 @@ function changeInterval(line:Feature<LineString>,value:number){
     line.properties.interval=interval;
     const edit=changed&&line.id!==undefined?serviceScheduleFeedback.begin(simulationRevision,line.id,interval):undefined;
     simulationWorker.postMessage({type:'SET_INTERVAL',payload:edit??{id:line.id,interval}});
+    if(edit&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE)pendingFareReset={kind:'interval',...edit};
     if(changed)invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
@@ -3169,7 +3174,7 @@ function renderRouteDetailsPanel() {
             </div>
             <button type="button" data-map-ridership aria-pressed="${mapRidership}">${mapRidership?'Hide ridership map':'Show ridership map'}</button>
             <div class="list-item total"><span title="Counts each ride leg on this line when its trip completes.">Legs on this line from trips completed today</span><strong data-line-riders></strong></div>
-            <h4>Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
+            <h4 data-queues-heading tabindex="-1">Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
         `;
         const back=container.querySelector<HTMLButtonElement>('[data-station-return]');
         if(back)back.onclick=()=>{
@@ -4255,7 +4260,7 @@ function renderUI() {
         if(click)button.onclick=click;dock.append(button);
     };
     const useTool=(target:Mode)=>{
-        if(!map?.getSource('lines'))return;
+        if(ARL_MODE||!map?.getSource('lines'))return;
         if(mode===target){setMode('none');return;}
         if(leftPanelMode!=='construction')setLeftPanelMode('construction');
         setMode(target);
@@ -4264,6 +4269,10 @@ function renderUI() {
     dockItem(stopBtn,'Stop','<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M10 12h4m-2-2v4"/>',()=>useTool('place-station'));
     const trackBtn=document.createElement('button');trackBtn.dataset.dockTool='draw-track';
     dockItem(trackBtn,'Track','<path d="M7 3 5 21M17 3l2 18M5 6h14M5 12h14M4 18h16"/>',()=>useTool('draw-track'));
+    if(ARL_MODE)for(const editTool of [stopBtn,trackBtn]){
+        editTool.disabled=true;
+        editTool.title='Historical replay uses a fixed route.';
+    }
     const serviceBtn=document.createElement('button');serviceBtn.id='service-dock';
     dockItem(serviceBtn,'Service','<path d="M4 8h16m-5-4 5 4-5 4M20 16H4m5-4-5 4 5 4"/>');
     serviceBtn.onclick=event=>{
@@ -4359,8 +4368,8 @@ function renderUI() {
         if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2) {
             event.preventDefault(); handleFinishLineClick(); return;
         }
-        if (event.key.toLowerCase() === 's') { setLeftPanelMode('construction'); setMode('place-station'); }
-        if (event.key.toLowerCase() === 'b') { setLeftPanelMode('construction'); setMode('draw-track'); }
+        if (!ARL_MODE && event.key.toLowerCase() === 's') { setLeftPanelMode('construction'); setMode('place-station'); }
+        if (!ARL_MODE && event.key.toLowerCase() === 'b') { setLeftPanelMode('construction'); setMode('draw-track'); }
         if (event.key.toLowerCase() === 'r') setPlaying(!isPlaying);
     });
 }
@@ -5008,9 +5017,12 @@ function initSimulationWorker() {
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
-            const fleetAck=e.data.fleetAck,edit=pendingFareFleet;
-            if(edit&&fleetAck&&edit.revision===e.data.revision&&fleetAck.id===edit.id&&
-                fleetAck.request===edit.request&&fleetAck.count===edit.count)pendingFareFleet=undefined;
+            const edit=pendingFareReset;
+            if(edit&&edit.revision===e.data.revision){
+                const ack=edit.kind==='fleet'?e.data.fleetAck:e.data.scheduleAck;
+                if(ack&&ack.id===edit.id&&ack.request===edit.request&&
+                    (edit.kind==='fleet'?ack.count===edit.count:ack.interval===edit.interval))pendingFareReset=undefined;
+            }
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
@@ -5025,7 +5037,7 @@ function initSimulationWorker() {
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
             // Earlier same-revision ticks can still be queued when service is paused.
-            if(payload.fareComparison&&!pendingFareFleet)estimateFare=payload.fareComparison;
+            if(payload.fareComparison&&!pendingFareReset)estimateFare=payload.fareComparison;
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);

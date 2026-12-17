@@ -60,7 +60,7 @@ function game({shared=false}={}){
     const send=(type,payload)=>self.onmessage({data:{type,payload}}),packet=type=>packets.findLast(m=>m.type===type);
     const view={NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,mode:'none',leftPanelMode:'construction',panelOpen:true,
         STATION_BUILD_COST:25e6,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},mapHint:{dataset:{}},
-        lines:{features:initial.lines},stations:{features:initial.stations},nextStationId:initial.stations.length+1,simulationRevision:1,pendingFareFleet:undefined,
+        lines:{features:initial.lines},stations:{features:initial.stations},nextStationId:initial.stations.length+1,simulationRevision:1,pendingFareReset:undefined,
         map:{getLayer:n=>['lines-main','stations-points'].includes(n),queryRenderedFeatures:()=>[{source:'stations',properties:{id:hit}}]},
         draftWriteGuard:guard,draftStatus:{},lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,
         simulationProgress:{...bank},simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},

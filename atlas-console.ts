@@ -73,14 +73,23 @@ export function attachLineWorkspaces(container:HTMLElement,stops:{label:string;u
  const nodes=[{name:'Timetable',node:fleet},{name:'Accounts',node:accounts},{name:'Queues',node:queues}];
  const nav=document.createElement('nav');nav.className='ac-work-jumps';nav.setAttribute('aria-label','Selected route sections');
  const align=(node:HTMLElement)=>{container.scrollTop+=node.getBoundingClientRect().top-container.getBoundingClientRect().top-4;};
+ const visible=(control:HTMLElement)=>control.isConnected&&control.getClientRects().length>0&&
+    !control.closest('[hidden],[inert]')&&getComputedStyle(control).visibility==='visible';
  for(const {name,node} of nodes){
     const go=document.createElement('button');go.type='button';go.textContent=name;
     go.onclick=event=>{
+        if(name==='Queues'){
+            const heading=container.querySelector<HTMLElement>('[data-queues-heading]');
+            if(!heading||!visible(go)||!visible(heading))return;
+            const keyboard=event.isTrusted&&event.detail===0&&event.currentTarget===go&&container.ownerDocument.activeElement===go;
+            align(heading);
+            if(keyboard&&container.ownerDocument.activeElement===go&&visible(heading))
+                heading.focus({preventScroll:true});
+            return;
+        }
         if(name==='Timetable'&&matchMedia('(max-width:700px)').matches){
             const picker=fleet.querySelector<HTMLElement>('.schedule-picker');
             const interval=picker?.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
-            const visible=(control:HTMLElement)=>control.isConnected&&control.getClientRects().length>0&&
-                !control.closest('[hidden],[inert]')&&getComputedStyle(control).visibility==='visible';
             if(!picker||!interval||!visible(go)||!visible(picker)||!visible(interval))return;
             const keyboard=event.isTrusted&&event.detail===0&&event.currentTarget===go&&container.ownerDocument.activeElement===go;
             align(picker);

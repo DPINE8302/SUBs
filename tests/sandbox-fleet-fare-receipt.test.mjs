@@ -8,7 +8,7 @@ const {default:ts}=await import('typescript');
 const {nycCorridorLayout,nycSixLayout}=await import(url('nyc-corridor.ts'));
 const {blueCorridorLayout}=await import(url('blue-corridor.ts'));
 const {FARE_PLANS,emptyFareComparison}=await import(url('fare-policy.ts'));
-const {fleetSize,MAX_FLEET}=await import(url('service-fleet.ts'));
+const {fleetSize,MAX_FLEET,departureInterval}=await import(url('service-fleet.ts'));
 const {connectedStopCount}=await import(url('shared-service.ts'));
 const {createServiceScheduleFeedback}=await import(url('service-schedule-feedback.ts'));
 const appSource=readFileSync(url('index.tsx'),'utf8'),workerSource=readFileSync(url('simulation.worker.ts'),'utf8');
@@ -23,9 +23,9 @@ for(const {fileName:name} of ts.preProcessFile(workerSource).importedFiles){
 }
 const app=appSource;
 const service=app.slice(app.indexOf("        } else if (type === 'SERVICE_STATE') {"),app.indexOf("        } else if (type === 'TICK') {")).split('\n').slice(1).join('\n');
-const fareTick=app.match(/if\(payload\.fareComparison[^\n]+/)?.[0];assert.ok(fareTick?.includes('pendingFareFleet'));
+const fareTick=app.match(/if\(payload\.fareComparison[^\n]+/)?.[0];assert.ok(fareTick?.includes('pendingFareReset'));
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['changeFleet','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
+const names=['changeFleet','changeInterval','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
 const appScript=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).concat([
 `function observeService(data){const e={data},payload=data.payload;${service}}`,
 `function observeFare(payload){if(payload.revision!==simulationRevision)return;${fareTick}}`,
@@ -52,8 +52,8 @@ function makeApp(game,nyc,before){
  const commands=[],saves=[],focus={},nodes=new Map(),no=()=>{};
  const node=s=>{if(!nodes.has(s))nodes.set(s,{textContent:'',querySelector:part=>node(s+part)});return nodes.get(s);};
  const container={querySelector:node},schedule=createServiceScheduleFeedback();
- const c={FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
-  simulationRevision:1,fareFleetRequest:0,pendingFareFleet:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
+ const c={FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,departureInterval,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
+  simulationRevision:1,fareFleetRequest:0,pendingFareReset:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
   simulationWorker:{postMessage(m){commands.push(structuredClone(m));game.send(m.type,m.payload);}},
   simulationProgress:{simTime:before.simTime,budget:before.budget},routeDetailsPanel:container,stationService:null,leftPanelMode:'route-details',panelOpen:true,
   showErrorBanner:no,storeLayout:()=>saves.push(1),invalidateTrip:no,renderRush:no,renderRouteDetailsPanel:()=>c.renderFareComparison(container),fleetChangeMessage:'',
@@ -76,8 +76,8 @@ for(const nyc of [true,false])test((nyc?'NYC':'Bangkok')+' Sandbox exact fleet r
  legacy.send('SET_FLEET',{id:line.id,count:count+1});legacy.send('SET_FLEET',{id:line.id,count});
  a.c.observeService(oldService);a.c.observeFare(heldTick);a.checkEmpty();
  a.c.observeService(ack1);a.c.observeFare(heldTick);a.checkEmpty();
- for(const packet of [{...ack2,revision:0},{...ack2,fleetAck:{...ack2.fleetAck,id:999}},{...ack2,fleetAck:{...ack2.fleetAck,count:count+1}}]){a.c.observeService(packet);a.checkEmpty();assert.equal(a.c.pendingFareFleet.request,2);}
- a.c.observeService(ack2);a.checkEmpty();assert.equal(a.c.pendingFareFleet,undefined);
+ for(const packet of [{...ack2,revision:0},{...ack2,fleetAck:{...ack2.fleetAck,id:999}},{...ack2,fleetAck:{...ack2.fleetAck,count:count+1}}]){a.c.observeService(packet);a.checkEmpty();assert.equal(a.c.pendingFareReset.request,2);}
+ a.c.observeService(ack2);a.checkEmpty();assert.equal(a.c.pendingFareReset,undefined);
  const snapshot=g.audit(),n=g.events.length;
  for(const p of [{id:line.id,count:count+1,request:1,revision:1},{id:line.id,count:count+1,request:3,revision:0},{id:line.id,count,request:3,revision:1},{id:line.id,count:13,request:3,revision:1},{id:line.id,count:count+1,request:3}])g.send('SET_FLEET',p);
  assert.deepEqual(g.audit(),snapshot);assert.equal(g.events.length,n);assert.deepEqual(snapshot,legacy.audit());
@@ -86,7 +86,7 @@ for(const nyc of [true,false])test((nyc?'NYC':'Bangkok')+' Sandbox exact fleet r
  // Optional acknowledgement is the only Worker message difference. The world and finance streams match.
  assert.deepEqual(g.events.map(({fleetAck,...event})=>event),legacy.events);
  a.c.observeFare(next);a.c.observeService(ack2);assert.equal(a.c.estimateFare.samples,next.fareComparison.samples);
- a.c.changeFleet(line,1);assert.equal(a.c.pendingFareFleet.request,3);a.c.updateSimulationNetwork(false);assert.equal(a.c.pendingFareFleet,undefined);a.c.observeFare(heldTick);a.checkEmpty();
+ a.c.changeFleet(line,1);assert.equal(a.c.pendingFareReset.request,3);a.c.updateSimulationNetwork(false);assert.equal(a.c.pendingFareReset,undefined);a.c.observeFare(heldTick);a.checkEmpty();
  assert.ok(next.fareComparison.samples>0);assert.equal(a.saves.length,3);
 });
 
@@ -100,4 +100,31 @@ test('Career and challenges retain the legacy wire but cannot accept Sandbox fle
     c.send('SET_FLEET',{id:1,count:4});
     assert.equal(c.audit().fleets[0][1],4);assert.equal(c.last('SERVICE_STATE').fleetAck,undefined);
  }
+});
+
+
+for(const nyc of [true,false])for(const latest of ['interval','fleet'])test(
+    (nyc?'NYC':'Bangkok')+' fares wait for the newest '+latest+' receipt across mixed ABA edits',async()=>{
+    const g=await runWorker(nyc),line=g.board.lines.at(-1),initial=line.properties.interval;
+    g.send('START');const before=g.advance(109),a=makeApp(g,nyc,before);
+    const held=g.advance(1);g.send('PAUSE');assert.ok(held.fareComparison.samples>1000);
+    const operate=(kind,reverse)=>kind==='fleet'?a.c.changeFleet(line,reverse?-1:1):a.c.changeInterval(line,reverse?initial:360);
+    const first=latest==='fleet'?'interval':'fleet';
+    operate(first,false);operate(latest,false);operate(first,true);operate(latest,true);
+    assert.equal(a.commands.length,4);assert.equal(a.saves.length,4);
+    assert.equal(a.c.pendingFareReset.kind,latest);assert.equal(a.c.pendingFareReset.request,2);
+    const reports=g.events.filter(m=>m.fleetAck||m.scheduleAck);assert.equal(reports.length,4);
+    for(const message of reports.slice(0,-1)){
+        a.c.observeService(message);a.c.observeFare(held);a.checkEmpty();assert.equal(a.c.pendingFareReset.kind,latest);
+    }
+    const pending=a.c.pendingFareReset,winner=reports.at(-1);
+    a.c.changeInterval(line,initial);assert.equal(a.c.pendingFareReset,pending,'an unchanged schedule cannot claim the fare window');
+    const wrongKind=latest==='fleet'?{scheduleAck:{id:line.id,request:2,interval:initial}}:{fleetAck:{id:line.id,request:2,count:line.properties.fleet}};
+    a.c.observeService({type:'SERVICE_STATE',revision:1,payload:winner.payload,...wrongKind});
+    a.c.observeFare(held);a.checkEmpty();assert.equal(a.c.pendingFareReset,pending);
+    a.c.observeService(winner);a.checkEmpty();assert.equal(a.c.pendingFareReset,undefined);
+    assert.equal(g.audit().clock,26520);assert.equal(g.audit().budget,held.budget);assert.equal(g.audit().comparison.samples,0);
+    assert.equal(g.audit().running,false);
+    g.send('START');const next=g.advance(1);a.c.observeFare(next);
+    assert.equal(a.c.estimateFare.samples,next.fareComparison.samples);assert.ok(next.fareComparison.samples>0);
 });

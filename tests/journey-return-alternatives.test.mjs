@@ -96,7 +96,7 @@ function view({city,journey,drive,walk,origin,destination,lines=[],stations=[]})
         ACTIVE_CITY:city,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
         RUSH_MODE:false,CAREER_MODE:false,ARL_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},stations:{features:stations},mode:'none',
-        connectedStopCount,selectedLineId:lines[0]?.id,fareFleetRequest:0,pendingFareFleet:undefined,
+        connectedStopCount,selectedLineId:lines[0]?.id,fareFleetRequest:0,pendingFareReset:undefined,
         panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
         visibleLayerControl:node=>node.isConnected&&!node.hidden&&!node.disabled,
         getComputedStyle:node=>({visibility:node.hidden?'hidden':'visible'}),

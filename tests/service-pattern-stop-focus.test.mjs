@@ -24,11 +24,11 @@ const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setS
 const mapProgram=ts.transpile("globalThis.MapModel=class {"+mapMethods+"}",{target:ts.ScriptTarget.ES2022});
 const program=ts.transpile([
  fn(layerSrc,'visibleLayerControl'),
- ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','focusStationServiceReturn','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopIndex','serviceStopPattern','publishServiceRidership','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
+ ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','focusStationServiceReturn','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopIndex','serviceStopPattern','publishServiceRidership','renderServiceQueues','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
  fn(consoleSrc,'attachLineWorkspaces'),
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId,initialStation}={}){
+function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId,initialStation,counts=null}={}){
  const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
  class Node{
   constructor(tag='div',panel=null){this.tag=tag;this.ownerDocument=document;this.panel=panel;this.children=[];this.nodes=new Map();this.dataset={};this.style={setProperty:noop};this.attrs={};this.className='';this.markup='';this.presentClass=new Set();this.classList={toggle:(n,on)=>on?this.presentClass.add(n):this.presentClass.delete(n)};}
@@ -41,6 +41,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   }
   get innerHTML(){return this.markup;}
   setAttribute(k,v){this.attrs[k]=v;}
+  getAttribute(k){return this.attrs[k];}
   append(...nodes){for(const node of nodes){node.panel=this.panel??this;this.children.push(node);}}
   after(node){this.panel?.append(node);}
   before(node){this.panel?.append(node);}
@@ -50,6 +51,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
     return quickJump.missing?null:this.panel.querySelector(selector);
    if(quickJump&&this.tag==='.schedule-picker'&&selector==='select[aria-label="Departure interval"]')
     return this.panel.querySelector(selector);
+   if(selector==='[data-queues-heading]'&&(quickJump?.missing||!this.markup.includes('data-queues-heading')))return null;
    if(selector==='[data-station-heading]'&&!this.markup.includes('data-station-heading'))return null;
    if(selector==='[data-station-return]'&&!this.markup.includes('data-station-return'))return null;
    if(!this.nodes.has(selector))this.nodes.set(selector,new Node(selector,this));
@@ -64,19 +66,19 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   }
   getBoundingClientRect(){
    const top=({'.fleet-card':400,'.schedule-picker':532,'select[aria-label="Departure interval"]':536,
-      '.line-account':820,'[data-queues]':1150})[this.tag]??0;
+      '.line-account':820,'[data-queues-heading]':1122,'[data-queues]':1150})[this.tag]??0;
    return {top:top&&(top-(service.scrollTop??0))};
   }
   scrollTo(x,y){this.scrollTop=y;}
   get isConnected(){return true;}
   get visible(){
    if(hiddenHeading&&this.tag==='[data-station-heading]'||
-      quickJump?.hidden&&this.tag==='select[aria-label="Departure interval"]')return false;
+      quickJump?.hidden&&['select[aria-label="Departure interval"]','[data-queues-heading]'].includes(this.tag))return false;
    let owner=this.panel;
    while(owner?.panel&&owner!==owner.panel)owner=owner.panel;
    return !owner||owner.presentClass.has('active');
   }
-  closest(){return quickJump?.inert&&this.tag==='.schedule-picker'?this:null;}
+  closest(){return quickJump?.inert&&['.schedule-picker','[data-queues-heading]'].includes(this.tag)?this:null;}
   getClientRects(){return [{}];}
   focus(options){document.activeElement=this;focus.push([this.tag,this.visible,options]);}
   contains(n){return n?.panel===this;}
@@ -108,7 +110,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
    serviceName:l=>'Line '+l.id, mappedRouteBadge:l=>city==='NYC'?'L':null, nycLayoutInterchanges:()=>({transfers:()=>[]}), samePoint:(a,b)=>a[0]===b[0]&&a[1]===b[1],
    confirmedServiceRevision:1,serviceCounts:{},lineRidership:{},isPlaying:false,rushStarted:false,TRAIN_PURCHASE:18e6,TRAIN_CREW_PER_HOUR,MAX_FLEET,
    inspectorTelemetry:null,terminalSummary:()=>'',watchInspector:()=>watch.push([ctx.selectedStationId,ctx.selectedLineId]),updateRidershipVisibility:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,
-   renderFareComparison:noop,renderServiceQueues:noop,renderLiveInspector:noop,updateFundingDisplay:noop,pendingFittedService:null,resumeTripView:noop,setMode:noop,
+   renderFareComparison:noop,currentStationQueues:()=>counts,renderLiveInspector:noop,updateFundingDisplay:noop,pendingFittedService:null,resumeTripView:noop,setMode:noop,
    fleetSize,departureInterval,estimatedHeadway,formatJourneyTime:String,serviceScheduleFeedback:createServiceScheduleFeedback(),sandboxCrewReadout:()=>null,
    updateDataSource:noop, requestAnimationFrame:f=>frames.push(f),matchMedia:q=>({matches:width<=700&&q.includes('max-width')}),
    maplibregl:{LngLatBounds:class {constructor(sw,ne){this.sw=sw;this.ne=ne;}getWest(){return this.sw[0];}getEast(){return this.ne[0];}getSouth(){return this.sw[1];}getNorth(){return this.ne[1];}}}
@@ -141,7 +143,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   go.onclick({isTrusted:trusted,detail,currentTarget:go});
   assert.equal(frames.length,0);assert.equal(ctx.selectedLineId,1);assert.equal(ctx.simulationRevision,1);
   assert.equal(ctx.panelOpen,true);assert.equal(ctx.leftPanelMode,'route-details');
-  return {schedule,go,focus,active:document.activeElement,scroll:savedScroll,external};
+  return {schedule,go,focus,active:document.activeElement,scroll:savedScroll,external,service};
  }
  const target=inspectId===undefined?layout.stations[2]:layout.stations.find(station=>station.id===inspectId),chip=inspect(target);
  assert.equal(ctx.leftPanelMode,'station-details');assert.equal(ctx.selectedStationId,target.id);assert.equal(ctx.selectedLineId,null);
@@ -315,11 +317,48 @@ test('the Timetable jump scrolls for pointer or locked use without taking focus,
  }
 });
 
-test('desktop Timetable and the compact Accounts and Queues jumps retain their existing targets',()=>{
+test('desktop Timetable and compact Accounts retain their existing targets',()=>{
  for(const [width,name,tag,scroll] of [
-  [701,'Timetable','.fleet-card',396],[390,'Accounts','.line-account',816],[390,'Queues','[data-queues]',1146],
+  [701,'Timetable','.fleet-card',396],[390,'Accounts','.line-account',816],
  ]){
   const f=setup(nycCorridorLayout(),'NYC',width,{quickJump:{name}});
   assert.equal(f.active.tag,tag);assert.equal(f.scroll,scroll);assert.equal(f.focus[0][2].preventScroll,true);
+ }
+});
+
+test('Queues reveals the named Station queues heading before the first ordinary row at phone and desktop sizes',()=>{
+ const skin=readFileSync(new URL('../atlas-appearance.css',import.meta.url),'utf8');
+ assert.match(skin,/inset:56px 11px 9px/);
+ for(const [city,layout,width] of [['BKK',blueCorridorLayout(),320],['NYC',nycCorridorLayout(),390],['NYC',nycCorridorLayout(),1120]]){
+  const known=Object.fromEntries(layout.stations.map(s=>[s.id,0]));
+  const first=layout.stations[0];
+  for(const counts of [known,null]){
+   const f=setup(layout,city,width,{quickJump:{name:'Queues'},counts});
+   assert.match(f.service.markup,/<h4 data-queues-heading tabindex="-1">Station queues<\/h4><div class="list-container" data-queues>/);
+   const heading=f.service.querySelector('[data-queues-heading]'),list=f.service.querySelector('[data-queues]');
+   assert.equal(f.active,heading);
+   assert.equal(f.focus.length,1);assert.equal(f.focus[0][2].preventScroll,true);
+   assert.equal(heading.getBoundingClientRect().top,4);
+   assert.equal(list.getBoundingClientRect().top,32);
+   assert.ok(list.getBoundingClientRect().top+44<155,'modeled first ordinary row remains visible');
+   assert.match(list.innerHTML,counts?/<span>0 waiting<\/span>/:/Waiting counts update when the simulation runs/);
+   assert.ok(list.innerHTML.includes(first.properties.name));
+  }
+ }
+});
+
+test('Queues pointer and nonowned actions may scroll, but never move keyboard focus to a missing or unavailable heading',()=>{
+ for(const [options,active,scroll] of [
+  [{detail:1},'go',1118],
+  [{trusted:false},'go',1118],
+  [{quickJump:{externalFocus:true}},'external',1118],
+  [{quickJump:{externalOnScroll:true}},'external',1118],
+  [{quickJump:{missing:true}},'go',0],
+  [{quickJump:{hidden:true}},'go',0],
+  [{quickJump:{inert:true}},'go',0],
+ ]){
+  const f=setup(blueCorridorLayout(),'BKK',390,{...options,quickJump:{name:'Queues',...options.quickJump}});
+  assert.equal(f.active,f[active]);assert.equal(f.scroll,scroll);
+  assert.deepEqual(f.focus,[]);
  }
 });
