@@ -12,6 +12,7 @@ import {CityCamera} from '../city-camera.ts';
 import * as style from '../track-speed-style.ts';
 import * as elev from '../track-elevation.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {BlueprintMemory} from '../blueprint-memory.ts';
 const file=name=>new URL('../'+name,import.meta.url);
 const source=readFileSync(file('index.tsx'),'utf8');
 const part=(a,b,after=0)=>{const i=source.indexOf(a,after),j=source.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return source.slice(i,j);};
@@ -21,6 +22,7 @@ const app=ts.transpile([
    'let selectedLineId=null,mapRidership=false,cohortOverlayActive=false,tracksToggle,stationsToggle,trainsToggle,depthToggle,speedToggle,demandToggle,buildingsToggle;',
    part('function turfDistance(', '// --- LOGIC ---'),
    part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
+   part('function startNycConstructionSurvey()', 'function watchNycBuildingViewport('),
    part('function updateDrawingUIState()', '// --- UI EVENT HANDLERS ---'),
    part('function draftOptionsOpen()', 'function selectStationForInspection('),
    part('function dismissInspector()', 'function renderStationDetails('),
@@ -34,7 +36,7 @@ const app=ts.transpile([
    part('    const handleControls=document.createElement(', '    // Scenario Management section'),
    part("    document.addEventListener('keydown', event => {", '\n}\n\nfunction setupMapLayers', source.indexOf('    renderJourneyPlannerPanel(); // Initial render')),
    'renderMapActions();updateDrawingUIState();',
-   'globalThis.p={seekAlignment,placedQuote,dismissInspector,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
+   'globalThis.p={seekAlignment,placedQuote,dismissInspector,setMode,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function fixture(){
  const noop=()=>{},items=new Map(),writes=[],reads=[],balance=5e9,listeners=new Map();let discarded=0;
@@ -84,7 +86,8 @@ function fixture(){
      document,constructionPanel,constructionOptions,leftPanelContainer:constructionPanel,uiContainer,rightPanel,trackLegend:new Node('legend'),
      stationService:null,routeDetailsPanel:null,constructionBtn:null,mapActions:null,modeHint:new Node('hint'),finishLineBtn:new Node('finish'),undoPointBtn:new Node('undo'),finder:null,blueCorridorCard:null,
      Element:Node,manualSaveKey:()=>false,buildTrackBtn:new Node('track'),buildStationBtn:new Node('stop'),deleteBtn:new Node('delete'),
-     blueprintMemory:{summary:null,discard(){discarded++;}},renderBlueprintMemory:noop,stationPlacementHint:()=>'',formatCurrency:n=>'$'+n,watchInspector:noop,closeMapLayers:noop,
+     blueprintMemory:new class extends BlueprintMemory{discard(){discarded++;super.discard();}},
+     renderBlueprintMemory:noop,stationPlacementHint:()=>'',formatCurrency:n=>'$'+n,watchInspector:noop,closeMapLayers:noop,showPanel:noop,
      handleFinishLineClick(){throw Error('QA must not build');},matchMedia:()=>({matches:false})};
  vm.runInNewContext(app,ctx);const p=ctx.p;
  return {p,ctx,items,sources,layers,writes,reads,document,balance,constructionOptions,
@@ -103,11 +106,14 @@ test('an armed handle keeps its real instruction through method and grade quotes
     assert.strictEqual(f.document.activeElement,f.constructionOptions);
     const quote=()=>p.controls().costDisplay.dataset.quoteTotal;
     const ready=()=>p.controls().quickFinish.disabled===false;
+    const marker=()=>f.sources.get('blueprint-armed-handle').features;
     const isArmed=n=>{
         assert.equal(p.draft().moveDraftHandle,n-1);
         assert.equal(p.controls().handlePicker.value,String(n-1));
         assert.match(f.ctx.modeHint.textContent,new RegExp('Tap the new position for handle '+n+'\\.'));
         assert.equal(p.controls().mapHint.textContent,f.ctx.modeHint.textContent);
+        assert.equal(marker().length,1);
+        assert.deepEqual(JSON.parse(JSON.stringify(marker()[0].geometry)),{type:'Point',coordinates:p.draft().drawingLinePoints[n-1]});
     };
     f.choose(2);isArmed(3);
     assert.equal(quote(),'');assert.equal(ready(),false);
@@ -119,12 +125,12 @@ test('an armed handle keeps its real instruction through method and grade quotes
     assert.strictEqual(p.draft().drawingLinePoints,draft.drawingLinePoints);assert.strictEqual(p.draft().draftUndo,draft.draftUndo);
     f.method('cut-and-cover');isArmed(3);assert.match(p.controls().mapHint.textContent,/Water crossing blocked/);assert.equal(ready(),false);
     f.method('tbm');isArmed(3);assert.equal(quote(),originalQuote);
-    f.choose(-1);assert.match(p.controls().mapHint.textContent,/add another point/);assert.equal(quote(),originalQuote);
+    f.choose(-1);assert.match(p.controls().mapHint.textContent,/add another point/);assert.equal(quote(),originalQuote);assert.equal(marker().length,0);
     f.choose(2);isArmed(3);p.click(moved);const movedQuote=quote();assert.notEqual(movedQuote,originalQuote);
-    assert.equal(p.draft().moveDraftHandle,-1);assert.match(p.controls().mapHint.textContent,/add another point/);
-    f.choose(1);isArmed(2);p.undo();assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),originalQuote);
+    assert.equal(p.draft().moveDraftHandle,-1);assert.match(p.controls().mapHint.textContent,/add another point/);assert.equal(marker().length,0);
+    f.choose(1);isArmed(2);p.undo();assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),originalQuote);assert.equal(marker().length,0);
     f.choose(0);isArmed(1);f.constructionOptions.querySelector('[data-draft-redo]').onclick();
-    assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),movedQuote);
+    assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),movedQuote);assert.equal(marker().length,0);
     assert.match(p.controls().mapHint.textContent,/add another point/);
     assert.equal(f.ctx.simulationProgress.budget,f.balance);assert.equal(f.sources.get('lines').features.length,1);
 });
@@ -138,9 +144,29 @@ test('Escape closes Options before dropping an armed draft; explicit second Esca
     assert.strictEqual(p.draft().drawingLinePoints,prior);assert.equal(p.draft().moveDraftHandle,2);
     assert.equal(p.controls().costDisplay.dataset.quoteTotal,quoted);
     assert.match(p.controls().mapHint.textContent,/Tap the new position for handle 3/);
+    assert.equal(f.sources.get('blueprint-armed-handle').features.length,1);
     assert.equal(f.escape(opts),true);assert.strictEqual(f.document.activeElement,f.canvas);
     assert.equal(p.controls().mode,'none');assert.equal(p.draft().moveDraftHandle,-1);assert.equal(p.draft().drawingLinePoints.length,0);
     assert.equal(p.draft().draftUndo.length,0);assert.equal(p.draft().draftRedo.length,0);assert.equal(f.discarded,1);
     assert.doesNotMatch(p.controls().mapHint.textContent,/handle 3/);
     assert.equal(p.controls().costDisplay.dataset.quoteTotal,undefined);assert.equal(f.ctx.simulationProgress.budget,f.balance);
+    assert.equal(f.sources.get('blueprint-armed-handle').features.length,0);
+});
+
+test('parked draft markers are hidden in other workspaces and restored only on explicit Resume',()=>{
+    const f=fixture(),p=f.p;for(const pt of [first,bend,end])p.click(pt);
+    p.controls().mapActions.querySelector('[data-map-options]').onclick();f.method('tbm');f.choose(1);
+    const marker=()=>f.sources.get('blueprint-armed-handle').features;
+    const verify=raw=>assert.deepEqual(Array.from(marker(),hit=>Array.from(hit.geometry.coordinates)),[raw]);
+    verify(bend);
+    const quote=p.controls().costDisplay.dataset.quoteTotal,actual=JSON.stringify(p.draft());
+    f.setLayer('track-speeds',true);verify(bend);assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    f.setLayer('track-speeds',false);verify(bend);assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    p.setMode('none','workspace');
+    assert.equal(marker().length,0);assert.equal(f.ctx.blueprintMemory.summary.points,3);assert.equal(f.discarded,0);
+    p.setMode('draw-track','resume');verify(bend);
+    assert.equal(JSON.stringify(p.draft()),actual);assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    f.choose(2);verify(end);
+    assert.equal(f.ctx.simulationProgress.budget,f.balance);
+    assert.equal(f.sources.get('lines').features.length,1);
 });

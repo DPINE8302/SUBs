@@ -371,6 +371,10 @@ function paintDraftOverlays(review:ReturnType<typeof placedQuote>){
     updateDataSource('blueprint-speeds',{type:'FeatureCollection',features:mode==='draw-track'?
         alignment.curves.map(c=>({type:'Feature',geometry:{type:'Point',coordinates:c.anchor},
             properties:{speed:Math.round(c.speedKph),label:formatDraftSpeed(c.speedKph),modeledColor:trackSpeedColor(c.speedKph)}})):[]});
+    // The editable control point can sit away from the rounded path that would be built.
+    const armed=mode==='draw-track'?drawingLinePoints[moveDraftHandle]:undefined;
+    updateDataSource('blueprint-armed-handle',{type:'FeatureCollection',features:armed?
+        [{type:'Feature',geometry:{type:'Point',coordinates:[...armed]},properties:{}}]:[]});
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
@@ -1244,7 +1248,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
         drawingLinePoints = [];draftUndo=[];draftRedo=[];moveDraftHandle=-1;
         if(costDisplay)delete costDisplay.dataset.quoteTotal;
         updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
-        for(const source of ['drawing-line','blueprint-conflicts','blueprint-speeds'])
+        for(const source of ['drawing-line','blueprint-conflicts','blueprint-speeds','blueprint-armed-handle'])
             updateDataSource(source,{type:'FeatureCollection',features:[]});
     }
     updateDrawingUIState();
@@ -3763,6 +3767,7 @@ function setupMapLayers() {
     map.addSource('drawing-guide',{type:'geojson',data:emptyFc});
     map.addSource('blueprint-conflicts',{type:'geojson',data:emptyFc});
     map.addSource('blueprint-speeds',{type:'geojson',data:emptyFc});
+    map.addSource('blueprint-armed-handle',{type:'geojson',data:emptyFc});
     map.addLayer({id:'blueprint-conflict-fill',type:'fill',source:'blueprint-conflicts',
         paint:{'fill-color':'#d5d139','fill-opacity':.58,'fill-outline-color':'#e03f38'}});
     map.addLayer({id:'blueprint-speed-dots',type:'circle',source:'blueprint-speeds',
@@ -3880,6 +3885,9 @@ function setupMapLayers() {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#00766b', 'line-width': 4 },
     });
+    map.addLayer({id:'blueprint-armed-handle',type:'circle',source:'blueprint-armed-handle',
+        paint:{'circle-radius':7,'circle-color':'#19332e','circle-stroke-color':'#ffe581','circle-stroke-width':2,
+            'circle-pitch-alignment':'viewport','circle-pitch-scale':'viewport'}});
     if(map instanceof SchematicMap){
         map.addLayer({id:'trains-layer',source:'trains'});
     }else{
