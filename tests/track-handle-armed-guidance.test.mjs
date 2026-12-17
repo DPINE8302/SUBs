@@ -36,7 +36,7 @@ const app=ts.transpile([
    part('    const handleControls=document.createElement(', '    // Scenario Management section'),
    part("    document.addEventListener('keydown', event => {", '\n}\n\nfunction setupMapLayers', source.indexOf('    renderJourneyPlannerPanel(); // Initial render')),
    'renderMapActions();updateDrawingUIState();',
-   'globalThis.p={seekAlignment,placedQuote,dismissInspector,setMode,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
+   'globalThis.p={nativeClick:onMapClick,seekAlignment,placedQuote,dismissInspector,setMode,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function fixture(){
  const noop=()=>{},items=new Map(),writes=[],reads=[],hoverStates=new Map(),balance=5e9,listeners=new Map();let discarded=0;
@@ -90,7 +90,7 @@ function fixture(){
      renderBlueprintMemory:noop,stationPlacementHint:()=>'',formatCurrency:n=>'$'+n,watchInspector:noop,closeMapLayers:noop,showPanel:noop,
      handleFinishLineClick(){throw Error('QA must not build');},matchMedia:()=>({matches:false})};
  vm.runInNewContext(app,ctx);const p=ctx.p;
- return {p,ctx,items,sources,layers,writes,reads,hoverStates,document,balance,constructionOptions,
+ return {p,ctx,camera,items,sources,layers,writes,reads,hoverStates,document,balance,constructionOptions,
      method(id){const radio=items.get('method-'+id);radio.checked=true;radio.onchange();},
      escape(target){const event={key:'Escape',target,preventDefault(){this.defaultPrevented=true;}};listeners.get('keydown')(event);return event.defaultPrevented;},
      get discarded(){return discarded;},canvas,
@@ -219,4 +219,79 @@ test('with Move active the append guide stays absent while real station hover, s
     assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
     assert.equal(f.ctx.simulationProgress.budget,f.balance);
     assert.equal(f.sources.get('lines').features.length,1);
+});
+
+
+// Exercise Simple's actual capture gate with the real editable-options callbacks and quote.
+const rendererSource=readFileSync(file('schematic-map.ts'),'utf8');
+const rendererPart=(a,b)=>{const i=rendererSource.indexOf(a),j=rendererSource.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return rendererSource.slice(i,j);};
+const sourceCapture=ts.transpile([
+    'class Capture{canvas=canvas;gesture=new Map();listeners=new Map();pickingPointer="";stationLabelTargets=[];moved=false;orbit=false;cancel=false;',
+    'host={ownerDocument:{getElementById:()=>({dataset:{tool:tool()}})}};constructor(){this.listeners.set("click",[onClick]);',
+    rendererPart("        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
+    rendererPart('    invalidateCapturedTap(){','    private resetView(){'),
+    'syncCamera(){}draw(){}moving(){}unproject(p){return camera.inverse(p);} }globalThis.capture=new Capture();',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+function draftCapture(f,width,height,pointerType){
+    const events=new Map(),frame={left:0,top:0,width,height};
+    Object.assign(f.canvas,{addEventListener:(k,fn)=>events.set(k,fn),getBoundingClientRect:()=>frame,clientWidth:width,clientHeight:height,setPointerCapture(){}});
+    f.camera.update([100.498,13.745],18000,.97,0,0,width,height);
+    const context={camera:f.camera,canvas:f.canvas,tool:()=>f.p.controls().mode,onClick:f.p.nativeClick,stationLabelTarget:()=>undefined};
+    vm.runInNewContext(sourceCapture,context);
+    let invalidations=0;
+    f.ctx.map.invalidateCapturedTap=()=>{invalidations++;context.capture.invalidateCapturedTap();};
+    const pointer=(type,location)=>{
+        const pt=f.camera.project(location);
+        assert.ok(pt.x>0&&pt.x<width&&pt.y>0&&pt.y<height);
+        events.get(type)({type,button:0,pointerType,pointerId:7,clientX:pt.x,clientY:pt.y});
+    };
+    return {down:point=>pointer('pointerdown',point),up:point=>pointer('pointerup',point),
+        click(point){pointer('pointerdown',point);pointer('pointerup',point);},count:()=>invalidations};
+}
+const pressLocation=[100.4963,13.7468],freshLocation=[100.4982,13.7478],copy=v=>JSON.parse(JSON.stringify(v));
+for(const [width,height,kind] of [[390,740,'touch'],[1120,680,'mouse']])test(`${kind}: successful Undo, Redo and Move never inherit an old captured append`,()=>{
+    for(const action of ['Undo','Redo','Move','Add point']){
+        const f=fixture(),p=f.p,press=draftCapture(f,width,height,kind);
+        for(const point of [first,bend,end])press.click(point);
+        p.controls().mapActions.querySelector('[data-map-options]').onclick();f.method('tbm');
+        const undo=()=>p.controls().mapActions.querySelector('[data-map-undo]').onclick();
+        const redo=()=>f.constructionOptions.querySelector('[data-draft-redo]').onclick();
+        if(action==='Redo')undo();
+        if(action==='Add point')f.choose(1);
+        press.down(pressLocation);
+        const count=press.count();
+        if(action==='Undo')undo();else if(action==='Redo')redo();else f.choose(action==='Move'?1:-1);
+        const middle=p.draft(),quote=p.controls().costDisplay.dataset.quoteTotal,focus=f.document.activeElement;
+        const expected=action==='Undo'?[first,bend]:[first,bend,end];
+        assert.deepEqual(copy(middle.drawingLinePoints),expected);
+        if(action==='Undo'){assert.equal(quote,'47200415');assert.equal(middle.draftRedo.length,1);}
+        else assert.equal(quote,'54724961');
+        assert.equal(middle.moveDraftHandle,action==='Move'?1:-1);
+        press.up(pressLocation);
+        assert.strictEqual(p.draft().drawingLinePoints,middle.drawingLinePoints,action);
+        assert.strictEqual(p.draft().draftUndo,middle.draftUndo,action);
+        assert.strictEqual(p.draft().draftRedo,middle.draftRedo,action);
+        assert.equal(p.draft().moveDraftHandle,middle.moveDraftHandle);
+        assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+        assert.strictEqual(f.document.activeElement,focus);
+        assert.equal(press.count(),count+1,action);
+        if(action==='Move')assert.equal(f.sources.get('blueprint-armed-handle').features.length,1,'the intended one-shot remains ready');
+        const fresh=f.camera.inverse(f.camera.project(freshLocation));
+        press.click(freshLocation);
+        assert.deepEqual(copy(p.draft().drawingLinePoints),action==='Move'?[first,fresh,end]:[...expected,fresh]);
+        assert.equal(p.draft().moveDraftHandle,-1);assert.equal(f.sources.get('blueprint-armed-handle').features.length,0);
+        assert.equal(f.ctx.simulationProgress.budget,f.balance);assert.equal(f.sources.get('lines').features.length,1);
+    }
+});
+
+test('empty history and a reselect of the same armed handle leave a normal captured Build action eligible',()=>{
+    const f=fixture(),p=f.p,press=draftCapture(f,390,740,'touch');
+    press.down(first);p.controls().mapActions.querySelector('[data-map-undo]').onclick();
+    f.constructionOptions.querySelector('[data-draft-redo]').onclick();assert.equal(press.count(),0);
+    press.up(first);assert.deepEqual(copy(p.draft().drawingLinePoints),[first]);
+    for(const point of [bend,end])press.click(point);
+    p.controls().mapActions.querySelector('[data-map-options]').onclick();f.method('tbm');f.choose(1);
+    press.down(pressLocation);const prior=press.count();f.choose(1);assert.equal(press.count(),prior);
+    press.up(pressLocation);assert.deepEqual(copy(p.draft().drawingLinePoints),[first,pressLocation,end]);
+    assert.equal(p.draft().moveDraftHandle,-1);assert.equal(f.ctx.simulationProgress.budget,f.balance);
 });
