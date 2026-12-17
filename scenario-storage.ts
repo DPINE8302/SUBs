@@ -134,11 +134,56 @@ function parseDraft(raw:string|null):Draft|undefined {
         progress: normalizeProgress(record.version === 2 ? record.progress : undefined)
     };
 }
+function encodeDraft(layout:Layout,progress:Progress,savedAt:number){
+    const record:Draft={version:2,savedAt,layout,progress:normalizeProgress(progress)};
+    const raw=JSON.stringify(record);
+    if(raw.length>MAX_IMPORT_BYTES)throw new Error('Saved draft is too large.');
+    return raw;
+}
 export function saveDraft(storage: Storage, layout: Layout, progress: Progress, savedAt = Date.now()) {
-    const record: Draft = { version: 2, savedAt, layout, progress: normalizeProgress(progress) };
-    const raw = JSON.stringify(record);
-    if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
-    storage.setItem(DRAFT_KEY,raw);
+    storage.setItem(DRAFT_KEY,encodeDraft(layout,progress,savedAt));
+}
+
+export type DraftGuardOutcome={kind:'saved';savedAt:number}|{kind:'conflict'}|{kind:'unavailable'};
+
+/**
+ * An opt-in writer for the active city/mode. Call load only when actually
+ * restoring the returned layout/progress; calling it just to acknowledge a
+ * conflict could then replace a network this tab never opened.
+ */
+export function createDraftWriteGuard(storage:Pick<Storage,'getItem'|'setItem'>){
+    let observed:{raw:string|null;savedAt:number}|undefined;
+    return {
+        revisionStatus():'current'|'conflict'|'unavailable'{
+            if(!observed)return 'unavailable';
+            try{return storage.getItem(DRAFT_KEY)===observed.raw?'current':'conflict';}
+            catch{return 'unavailable';}
+        },
+        load():Draft|undefined{
+            observed=undefined;
+            const raw=storage.getItem(DRAFT_KEY);
+            const draft=parseDraft(raw);
+            observed={raw,savedAt:draft?.savedAt??0};
+            return draft;
+        },
+        /** Feed raw layout features to avoid validating and cloning them twice. */
+        save(readLayout:()=>unknown,progress:Progress,now?:number):DraftGuardOutcome{
+            // Capture this call's baseline. No comparisons against a timestamp
+            // alone: two tabs can write different checkpoints in the same ms.
+            const baseline=observed;
+            if(!baseline)return {kind:'unavailable'};
+            if(storage.getItem(DRAFT_KEY)!==baseline.raw)return {kind:'conflict'};
+            const savedAt=Math.max(baseline.savedAt+1,now??Date.now());
+            if(!Number.isFinite(savedAt))throw new Error('Invalid save timestamp.');
+            const next=encodeDraft(restoreLayout(readLayout()),progress,savedAt);
+            // Check after normalization/serialization as well. This shrinks
+            // the stale window but is not an atomic cross-tab CAS.
+            if(observed!==baseline||storage.getItem(DRAFT_KEY)!==baseline.raw)return {kind:'conflict'};
+            storage.setItem(DRAFT_KEY,next);
+            observed={raw:next,savedAt};
+            return {kind:'saved',savedAt};
+        }
+    };
 }
 
 export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
