@@ -12,7 +12,7 @@ import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
 import {servedStops} from '../shared-service.ts';
 
 const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
-const targets=['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','turfDistance','nycLayoutInterchanges'];
+const targets=['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','showNYCExtensionReceipt','turfDistance','nycLayoutInterchanges'];
 const functions=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&targets.includes(node.name?.text));
 assert.equal(functions.length,targets.length);
 const badge=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(source)==='mappedRouteBadge'));
@@ -56,7 +56,7 @@ function fixture(name,{state='current',preview=false,anchors,reverse=[]}={}){
         buildQProposal,nycSixLayout,NYC_SIX_COST,samePoint:pointMatches,
         draftWriteGuard:guard,localStorage:storage,
         payForConstruction:cost=>{flags.simulationProgress.budget-=cost;changes.push(cost);},
-        updateDataSource:()=>{},updateSimulationNetwork:()=>{changes.push('update');guard.save(()=>layout,flags.simulationProgress,2001);},
+        updateDataSource:()=>{},updateSimulationNetwork:()=>{changes.push('update');assert.equal(guard.save(()=>layout,flags.simulationProgress,2001).kind,'saved');return 'saved';},
         maplibregl:{LngLatBounds:class{extend(){}}},matchMedia:()=>({matches:false}),
         setSelectedLine:()=>{},isPlaying:false,setPlaying:()=>changes.push('play'),
     };

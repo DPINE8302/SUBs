@@ -723,6 +723,13 @@ function selectAndFitNYCExtension(scene:NonNullable<typeof map>,source:unknown,r
     const {points,bounds}=geometry;
     scene.fitRoutePath(points,padding,combined?15:13.3,(bounds.north+bounds.south)/2,lineId);
 }
+function showNYCExtensionReceipt(message:string,saved:SaveOutcome,timeout:number){
+    const note=saved==='updated-elsewhere'?'Built in this tab, but not saved: another tab changed this save.':
+        saved==='unavailable'?'The first save attempt failed. Check Save status in Build.':'';
+    // The existing build checkpoint may save later, so a failed write is an attempt, not a final result.
+    showBanner(note?message+(message.endsWith('.')?' ':'. ')+note:message,
+        'info-banner',note?'error-banner':'info-banner',timeout);
+}
 async function addNewYorkQ(){
     if(!NYC_MODE)return;
     const scene=map,source=scene?.getSource('lines');
@@ -752,7 +759,8 @@ async function addNewYorkQ(){
     payForConstruction(cost);
     nextStationId+=layout.stations.length;nextLineId++;
     stations.features.push(...layout.stations);lines.features.push(...layout.lines);
-    updateDataSource('lines',lines);updateDataSource('stations',stations);updateSimulationNetwork(true,true);
+    updateDataSource('lines',lines);updateDataSource('stations',stations);
+    const saved=updateSimulationNetwork(true,true);
     selectAndFitNYCExtension(scene,source,layout.lines[0],false);
     const graph=nycLayoutInterchanges();
     const onQ=(coords:readonly number[])=>[NYC_PLATFORM.R20,NYC_PLATFORM.Q01].some(p=>samePlatformPoint(coords,p));
@@ -761,10 +769,10 @@ async function addNewYorkQ(){
         const other=onQ(a.coords)?b:a;
         return graph.badgesAtStop(other.id).includes(samePlatformPoint(other.coords,NYC_PLATFORM.L03)?'L':'6');
     });
-    showBanner(named?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks.length===3?
+    showNYCExtensionReceipt(named?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks.length===3?
         'Q corridor added. Mapped transfers at Union Square and Canal St.':qLinks.length?
         'Q corridor added. Check the map for available transfers.':'Q corridor added. It has no mapped transfers on this layout.',
-        'info-banner','info-banner',7000);
+        saved,7000);
 }
 function addNewYorkSix(){
     if(!NYC_MODE)return;
@@ -781,10 +789,10 @@ function addNewYorkSix(){
     nextStationId+=extension.stations.length;nextLineId++;
     stations.features.push(...extension.stations);lines.features.push(...extension.lines);
     updateDataSource('lines',lines);updateDataSource('stations',stations);
-    updateSimulationNetwork(true,true);
+    const saved=updateSimulationNetwork(true,true);
     selectAndFitNYCExtension(scene,source,extension.lines[0],true);
-    showBanner(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
-        '6 corridor added. The original Union Square platform link is unavailable on this layout.','info-banner','info-banner',7500);
+    showNYCExtensionReceipt(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
+        '6 corridor added. The original Union Square platform link is unavailable on this layout.',saved,7500);
 }
 function fitCityCorridor(){
     if(!map||!lines.features[0]?.geometry.coordinates.length)return;
