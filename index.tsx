@@ -2898,20 +2898,24 @@ function updateFundingDisplay(){
     if(target.textContent!==text)target.textContent=text;
 }
 function renderFareComparison(container:HTMLElement){
+    const waitingForNyc=NYC_MODE&&nycDemandState!=='ready';
+    const samples=waitingForNyc?0:estimateFare.samples;
     for(const {cents} of FARE_PLANS){
         const count=estimateFare.rail[cents];
-        const share=estimateFare.samples?count/estimateFare.samples:0;
+        const share=samples?count/samples:0;
         const row=container.querySelector(`[data-fare-option="${cents}"]`);
         if(!row)continue;
         const pct=row.querySelector('td')!;
         const sales=row.querySelector('td:last-child')!;
-        const nextShare=estimateFare.samples?(share*100).toFixed(1)+'%':'—';
-        const nextSales=estimateFare.samples?formatLedger(share*cents):'—';
+        const nextShare=samples?(share*100).toFixed(1)+'%':'—';
+        const nextSales=samples?formatLedger(share*cents):'—';
         if(pct.textContent!==nextShare)pct.textContent=nextShare;
         if(sales.textContent!==nextSales)sales.textContent=nextSales;
     }
     const sample=container.querySelector('[data-fare-samples]');
-    const note=estimateFare.samples?formatNumber(estimateFare.samples)+(NYC_MODE
+    const note=waitingForNyc?(nycDemandState==='loading'?'Loading New York commute data for fare comparison…':
+        'New York commute data is unavailable. Trains can still run, but fares can’t be compared without it.')
+        :samples?formatNumber(samples)+(NYC_MODE
         ? ' modeled trip attempts compared at all three fares, including attempts without a rail route. Gross is estimated fare revenue, not actual sales or profit. Capacity limits and running costs are excluded.'
         : ' modeled trips tested at all three prices. Capacity and running costs are not included here.'):'Run trains to compare prices on the same modeled trips.';
     if(sample&&sample.textContent!==note)sample.textContent=note;
@@ -4775,6 +4779,7 @@ function initSimulationWorker() {
             const status=document.querySelector('[data-nyc-jobs]');
             if(status&&nycDemandState==='ready')status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
         } else if(type==='NYC_DATA_STATE'){
+            const fareStateChanged=nycDemandState!==payload.state;
             nycDemandState=payload.state;
             if(uiContainer.dataset.mapReady==='true')demoButton.disabled=nycDemandState!=='ready';
             // The state can become unavailable without changing the disabled flag.
@@ -4782,6 +4787,8 @@ function initSimulationWorker() {
             const status=document.querySelector('[data-nyc-jobs]');
             if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':
                 nycDemandState==='loading'?'Loading the New York commute sample…':'New York commute sample could not be loaded.';
+            if(fareStateChanged&&NYC_MODE&&!CAREER_MODE&&routeDetailsPanel?.querySelector('[data-fare-samples]'))
+                renderFareComparison(routeDetailsPanel);
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
