@@ -47,6 +47,37 @@ export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords
     trace(halfWidth*2,night?'#15191ed9':'#faf8f5cd',mid);
     for(let i=0;i<paintTracks;i++)trace(size,color,mid+(i-(paintTracks-1)*.5)*step);
 }
+type SpeedParent={coords:Pair[];indices:Map<string,number[]>;trackCount:number|string;shared:boolean};
+const pairKey=(p:Pair)=>p[0]+','+p[1];
+export function speedParent(coords:Pair[],trackCount:number|string,shared:boolean):SpeedParent{
+    const indices=new Map<string,number[]>();
+    if(shared)coords.forEach((p,i)=>{const key=pairKey(p),hits=indices.get(key);if(hits)hits.push(i);else indices.set(key,[i]);});
+    return {coords,indices,trackCount,shared};
+}
+export function speedPath(cam:CityCamera,coords:Pair[],parent?:SpeedParent):XY[]{
+    if(!parent?.shared||coords.length<2)return coords.map(p=>cam.project(p));
+    const {center}=corridorMetrics(cam.s,parent.trackCount,true);
+    const start=parent.indices.get(pairKey(coords[0]))?.find(i=>i+coords.length<=parent.coords.length&&
+        coords.every((q,n)=>q[0]===parent.coords[i+n][0]&&q[1]===parent.coords[i+n][1]));
+    if(start===undefined)return trackPath(cam,coords,center);
+    // Neighbour vertices must survive segmentation so adjacent speed bands meet on a bend.
+    const startWith=Math.max(0,start-1),from=start-startWith;
+    return trackPath(cam,parent.coords.slice(startWith,start+coords.length+1),center).slice(from,from+coords.length);
+}
+type PaintedSpeedPath={points:XY[];color:string;shared:boolean;selected:boolean};
+export function paintSpeedPaths(ctx:CanvasRenderingContext2D,ribbons:PaintedSpeedPath[],night:boolean){
+    const trace=(points:XY[],width:number,color:string,dash:number[]=[])=>{
+        if(points.length<2)return;
+        ctx.beginPath();points.forEach(({x,y},i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+        ctx.setLineDash(dash);ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();
+    };
+    const list=ribbons.filter(r=>!r.selected).concat(ribbons.filter(r=>r.selected));
+    // Paint outlines before coloured limits so the cap of one segment cannot erase the next.
+    for(const r of list)if(r.selected)trace(r.points,8.4,night?'#a9eed3':'#145746');
+    for(const r of list)if(r.selected||r.shared)trace(r.points,r.selected?4.8:4.4,night?'#15191e':'#faf8f5');
+    for(const r of list)trace(r.points,3,r.color,r.shared?[5,3.5]:[]);
+    ctx.setLineDash([]);
+}
 export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor:Pair,heading:number,night:boolean,selected:boolean,lengthM=102){
     if(cam.s<18000&&!selected)return false;
     const mx=Math.sin(heading),my=Math.cos(heading),half=lim(lengthM,30,280)*.5;

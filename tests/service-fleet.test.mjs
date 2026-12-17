@@ -80,7 +80,12 @@ test('six dispatched trains charge more than four in the same sim tick',()=>{
     const x=harness(),y=harness();
     y.send('SET_FLEET',{id:1,count:6});
     for(const w of [x,y]){w.send('START');w.tick();}
-    assert.ok(x.last('TICK').budget-y.last('TICK').budget>=2*service.TRAIN_CREW_PER_HOUR*12/3600);
+    const four=x.last('TICK'),six=y.last('TICK'),extra=2*service.TRAIN_CREW_PER_HOUR*12/3600;
+    // The newcomers pay crew while departing the platform, before their first
+    // moving tick. Use the ledger directly rather than subtracting $5bn floats.
+    assert.ok(Math.abs(six.lineAccounts[1].crew-four.lineAccounts[1].crew-extra)<1e-9);
+    assert.ok(Math.abs(six.operatingSpend-four.operatingSpend-extra)<1e-9);
+    assert.ok(Math.abs(four.budget-six.budget-extra)<1e-6);
 });
 
 test('terminal departures leave on slots, not immediately; inadequate fleet misses slots',()=>{
@@ -1076,4 +1081,227 @@ test('paused planner edit burst preserves request order through a real mapped wa
     const end=w.last('TICK');
     assert.equal(end.simTime,26040);
     assert.ok(end.services[1].recent.length>0&&end.services[2].recent.length>0);
+});
+test('switching to Auto releases a staged train with its already-ready terminal rider on the same fixed tick',()=>{
+    const w=harness();
+    const timed=lines.map(l=>({...l,properties:{...l.properties,interval:120,fleet:2}}));
+    w.send('UPDATE_NETWORK',{lines:timed,stations,revision:131});
+    const rider={id:2910,originStationId:1,destinationStationId:2,route:w.journey(1,2),currentLegIndex:0,spawnTime:0,readyAt:0,quotedFareCents:120};
+    const state=w.inspectLines();w.exchange.add(rider);state.queues[1].push(rider);
+    w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});
+    w.send('START');w.tick();w.send('PAUSE');
+    const at=w.last('TICK').simTime;
+    assert.equal(at,12);assert.equal(w.last('TICK').stationQueues[1],1);
+    assert.equal(w.last('INSPECTOR_TELEMETRY').station.waiting,1);
+    assert.equal(w.last('TICK').services[1].recent.length,0);
+    w.send('SET_INTERVAL',{id:1,interval:0});
+    assert.equal(w.last('INSPECTOR_TELEMETRY').at,at);
+    assert.equal(w.last('INSPECTOR_TELEMETRY').station.waiting,1,'switch alone does not advance time or teleport a rider');
+    w.send('START');w.tick();
+    const released=w.last('TICK'),frame=w.last('INSPECTOR_TELEMETRY');
+    assert.equal(released.simTime,24);
+    assert.equal(released.stationQueues[1],0,'ready rider boards its real departing train');
+    assert.equal(frame.station.waiting,0);
+    assert.equal(frame.station.byLine['1'].boarded,1);
+    const departure=released.services[1].recent.find(row=>row.stationId===1),observed=frame.station.recent.find(event=>event.kind==='departure');
+    assert.deepEqual({...departure},{at:24,stationId:1,direction:1,boarded:1});
+    assert.equal(observed.at,24);assert.equal(observed.boarded,1);assert.equal(observed.load,1);
+    for(let i=0;i<100&&w.last('TICK').totalRidership===0;i++)w.tick();
+    const delivered=w.last('TICK');assert.equal(delivered.totalRidership,1);assert.equal(delivered.fareReceipts,1.2);
+});
+
+test('a real L-to-6 walker boards a train still at the transfer terminal when its service switches to Auto', {timeout:5000}, t=>{
+    const w=harness(),L=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const interchange=six.stations.find(s=>s.id===11),path=six.lines[0].geometry.coordinates;
+    const exchangeVertex=path.findIndex(c=>c.every((x,i)=>x===interchange.geometry.coordinates[i]));
+    assert.ok(exchangeVertex>0);
+    const sixShort={...six.lines[0],geometry:{type:'LineString',coordinates:path.slice(0,exchangeVertex+1)},
+        properties:{...six.lines[0].properties,interval:600,fleet:2}};
+    w.send('SET_CITY',{city:'new-york'});
+    w.send('UPDATE_NETWORK',{lines:[...L.lines,sixShort],stations:[...L.stations,...six.stations],revision:132});
+    const route=w.journey(6,7);
+    assert.deepEqual(Array.from(route.legs,leg=>[leg.lineId,leg.fromStationId,leg.toStationId,leg.transferTime]),[[1,6,3,0],[2,11,7,180]]);
+    const initial=w.inspectLines(),rider={id:2911,originStationId:6,destinationStationId:7,route,currentLegIndex:0,spawnTime:25200,readyAt:25200,quotedFareCents:290};
+    w.exchange.add(rider);initial.queues[6].push(rider);
+    w.send('WATCH_INSPECTOR',{stationId:11,lineId:2});w.send('START');
+    let walk,ready,staged;
+    for(let i=0;i<420;i++){
+        w.tick();
+        const status=w.last('TICK'),runtime=w.inspectLines(),at=status.simTime,info=w.last('INSPECTOR_TELEMETRY').station;
+        if(!runtime.queues[11].includes(rider))continue;
+        walk??=at;
+        if(at<rider.readyAt){assert.equal(info.waitingTransfers,0);assert.equal(status.stationQueues[11],0);}
+        else{
+            ready??=at;assert.equal(info.waitingTransfers,1);assert.equal(status.stationQueues[11],1);
+            staged=runtime.trains.find(train=>train.lineId===2&&train.state==='dwelling'&&train.currentStationIndex===runtime.lines[2].stationDistances.length-1&&train.dwellTimeRemaining<=12);
+            if(staged)break;
+        }
+    }
+    assert.ok(staged,'find a real transfer awaiting a ready staged train');
+    assert.equal(ready-walk,180);
+    w.send('PAUSE');const paused=w.last('TICK').simTime;
+    w.send('SET_INTERVAL',{id:2,interval:0});
+    assert.equal(w.last('INSPECTOR_TELEMETRY').station.waitingTransfers,1);
+    w.send('START');w.tick();
+    const departed=w.last('TICK'),platform=w.last('INSPECTOR_TELEMETRY').station;
+    assert.equal(departed.simTime,paused+12);
+    assert.equal(departed.stationQueues[11],0,'the connection did not close with a walk-ready transfer left on the platform');
+    assert.equal(platform.waitingTransfers,0);assert.ok(staged.passengers.includes(rider));
+    assert.deepEqual({...platform.byLine['2']},{boarded:1,alighted:0,denied:0,transfersBoarded:1,transferWaitSeconds:departed.simTime-rider.readyAt});
+    const stationLog=platform.recent.find(d=>d.kind==='departure'&&d.trainId===staged.id),serviceLog=departed.services[2].recent.find(d=>d.stationId===11);
+    assert.deepEqual([stationLog.at,stationLog.boarded,stationLog.load],[departed.simTime,1,1]);
+    assert.deepEqual({...serviceLog},{at:departed.simTime,stationId:11,direction:-1,boarded:1});
+    assert.equal(departed.transfersDelivered,0);assert.equal(departed.fareReceipts,0);
+    for(let i=0;i<120&&w.last('TICK').totalRidership===0;i++)w.tick();
+    const arrived=w.last('TICK');
+    assert.equal(arrived.totalRidership,1);assert.equal(arrived.transfersDelivered,1);assert.equal(arrived.fareReceipts,2.9);
+    assert.deepEqual([walk,ready,paused,departed.simTime,arrived.simTime,platform.byLine['2'].transferWaitSeconds],
+        [25812,25992,26064,26076,26328,84]);
+    t.diagnostic(JSON.stringify({walk,ready,paused,departure:departed.simTime,arrived:arrived.simTime,transferWaitSeconds:platform.byLine['2'].transferWaitSeconds}));
+});
+
+test('an ordinary Auto terminal visit is not re-boarded when paused interval edits end back at Auto',()=>{
+    const w=harness();
+    const state=w.inspectLines(),train=state.trains[0],line=state.lines[1],route=w.journey(1,2);
+    const rider=id=>({id,originStationId:1,destinationStationId:2,route,currentLegIndex:0,spawnTime:0,readyAt:0});
+    const first=rider(2912),second=rider(2913);
+    w.exchange.add(first);state.queues[1].push(first);
+    w.exchange.arrive(train,line,1);
+    assert.ok(train.passengers.includes(first));
+    w.exchange.add(second);state.queues[1].push(second);
+    w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});
+    w.send('SET_INTERVAL',{id:1,interval:120});w.send('SET_INTERVAL',{id:1,interval:0});
+    w.send('START');
+    for(let i=0;i<4&&train.state==='dwelling';i++)w.tick();
+    const last=w.last('INSPECTOR_TELEMETRY').station,depart=last.recent.find(e=>e.kind==='departure'&&e.trainId===train.id);
+    assert.ok(depart);assert.equal(depart.boarded,1);
+    const serviceLog=w.last('TICK').services[1].recent.find(e=>e.stationId===1&&e.at===depart.at);
+    assert.equal(serviceLog?.boarded,depart.boarded,'terminal service log and station inspector describe the same visit');
+    assert.equal(last.waiting,1);assert.ok(!train.passengers.includes(second));
+});
+
+test('terminal boarding totals include both arrival and release after an Auto-to-timed edit, without counting a left-behind rider',()=>{
+    const w=harness(),state=w.inspectLines(),train=state.trains[0],line=state.lines[1],route=w.journey(1,2);
+    const rider=id=>({id,originStationId:1,destinationStationId:2,route,currentLegIndex:0,spawnTime:0,readyAt:0});
+    const first=rider(2921),second=rider(2922),third=rider(2923);
+    train.capacity=2;
+    w.exchange.add(first);state.queues[1].push(first);w.exchange.arrive(train,line,1);
+    assert.ok(train.passengers.includes(first));
+    for(const p of [second,third]){w.exchange.add(p);state.queues[1].push(p);}
+    w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});
+    w.send('SET_INTERVAL',{id:1,interval:120});w.send('START');
+    for(let i=0;i<9;i++)w.tick();
+    const pending=w.last('TICK'),before=w.last('INSPECTOR_TELEMETRY').station;
+    assert.equal(pending.simTime,108);assert.equal(pending.services[1].recent.length,0);
+    assert.equal(before.byLine['1'].boarded,1);assert.equal(before.waiting,2);
+    w.tick();
+    const at=w.last('TICK'),packet=w.last('INSPECTOR_TELEMETRY'),station=packet.station;
+    assert.equal(at.simTime,120);assert.equal(station.waiting,1);assert.equal(at.stationQueues[1],1);
+    assert.equal(station.byLine['1'].boarded,2);assert.equal(station.byLine['1'].denied,1);
+    const departure=station.recent.find(e=>e.kind==='departure'&&e.trainId===train.id),summary=at.services[1].recent.find(e=>e.stationId===1);
+    assert.deepEqual([departure.at,departure.boarded,departure.denied,departure.load],[120,2,1,2]);
+    assert.deepEqual({...summary},{at:120,stationId:1,direction:1,boarded:2,scheduledAt:120,scheduleDelaySeconds:0});
+    assert.ok(train.passengers.includes(second)&&!train.passengers.includes(third));
+    assert.equal(packet.line.byStation['1'].boarded,2);
+});
+
+test('measured headway follows completed same-terminal dispatches, not held or canceled timetable slots',t=>{
+    const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+    const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Audit '+(i+1)}}));
+    const tracks=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+        properties:{id,interval:120,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+    w.send('UPDATE_NETWORK',{lines:tracks,stations:stops,revision:143});
+    w.send('START');
+    const completions=[],lastByTerminal=new Map(),gaps=[];
+    for(let i=1;i<=110;i++){
+        w.tick();
+        const p=w.last('TICK'),now=p.simTime,stats=p.services[2];
+        for(const d of stats.recent){
+            if(d.at!==now)continue;
+            completions.push([d.stationId,d.scheduledAt,d.at]);
+            const last=lastByTerminal.get(d.stationId);
+            if(last!==undefined)gaps.push(d.at-last);
+            lastByTerminal.set(d.stationId,d.at);
+        }
+        assert.equal(stats.headway,gaps.length?gaps.reduce((a,b)=>a+b,0)/gaps.length:null);
+        if(now===120){assert.equal(stats.dispatchReliability.pending,2);assert.equal(stats.headway,null);w.send('SET_FLEET',{id:2,count:1});}
+        if(now===132){assert.equal(stats.dispatchReliability.canceled,1);assert.equal(stats.headway,null);}
+        if(now===156){assert.deepEqual(completions,[[1,120,156]]);assert.equal(stats.headway,null);}
+    }
+    const outcome=w.last('TICK').services[2];
+    t.diagnostic(JSON.stringify({completions,gaps,headway:outcome.headway,slots:outcome.dispatchReliability}));
+    assert.deepEqual(completions,[[1,120,156],[3,360,360],[1,480,480],[3,600,600],[1,720,720],
+        [3,840,840],[1,960,960],[3,1080,1080],[1,1200,1200],[3,1320,1320]]);
+    assert.deepEqual(gaps,[324,240,240,240,240,240,240,240]);
+    assert.equal(outcome.headway,250.5);
+    assert.deepEqual({...outcome.dispatchReliability},{onTime:9,late:1,canceled:12,lateSeconds:36,pending:0});
+    assert.equal(outcome.dispatchReliability.onTime+outcome.dispatchReliability.late,completions.length);
+});
+
+function pausedAutoFleetAtOrigin(replay){
+    const w=harness(),local=lines.map(l=>({...l,properties:{...l.properties,fleet:1,interval:0}}));
+    if(replay)w.send(replay,{enabled:true});
+    w.send('UPDATE_NETWORK',{lines:local,stations,revision:151});
+    w.send('START');w.tick();w.tick();w.send('PAUSE');
+    const state=w.inspectLines(),clock=w.last('TICK').simTime,existing=state.trains[0];
+    assert.equal(clock,24);assert.equal(existing.state,'moving');assert.ok(existing.distanceAlongLine>0);
+    const rider={id:2931,originStationId:1,destinationStationId:2,route:w.journey(1,2),
+        currentLegIndex:0,spawnTime:clock,readyAt:clock,quotedFareCents:120};
+    w.exchange.add(rider);state.queues[1].push(rider);
+    w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});w.send('SET_FLEET',{id:1,count:2});
+    const newcomer=state.trains.find(train=>train.id!==existing.id);
+    assert.equal(newcomer.distanceAlongLine,0);assert.equal(newcomer.passengers.length,0);
+    assert.equal(w.last('SERVICE_STATE')[1].active,2);
+    assert.equal(w.last('INSPECTOR_TELEMETRY').at,clock);assert.equal(w.last('INSPECTOR_TELEMETRY').station.waiting,1);
+    return {w,rider,newcomer};
+}
+
+test('an added Auto train takes ready riders from its actual origin, not an empty silent departure',t=>{
+    const {w,rider,newcomer}=pausedAutoFleetAtOrigin();
+    w.send('START');w.tick();
+    const first=w.last('TICK'),observed=w.last('INSPECTOR_TELEMETRY').station;
+    assert.equal(first.simTime,36);assert.equal(first.stationQueues[1],0,'the newcomer was at the rider’s terminal and had free seats');
+    assert.ok(newcomer.passengers.includes(rider));assert.equal(observed.waiting,0);
+    const dep=observed.recent.find(r=>r.kind==='departure'&&r.trainId===newcomer.id);
+    assert.deepEqual([dep.at,dep.boarded,dep.load],[36,1,1]);
+    assert.deepEqual({...first.services[1].recent[0]},{at:36,stationId:1,direction:1,boarded:1});
+    assert.equal(first.services[1].platformWait,12);assert.equal(first.services[1].headway,null);
+    for(let i=0;i<80&&w.last('TICK').totalRidership===0;i++)w.tick();
+    const arrived=w.last('TICK');assert.equal(arrived.totalRidership,1);assert.equal(arrived.fareReceipts,1.2);
+    t.diagnostic(JSON.stringify({departure:first.simTime,arrival:arrived.simTime,platformWait:first.services[1].platformWait}));
+});
+
+test('an added train does not jump the next timetable slot if Auto is edited before resuming',()=>{
+    const {w,rider,newcomer}=pausedAutoFleetAtOrigin();
+    w.send('SET_INTERVAL',{id:1,interval:120});w.send('START');
+    for(let i=0;i<7;i++){
+        w.tick();const prior=w.last('TICK');
+        assert.equal(prior.stationQueues[1],1);assert.equal(prior.services[1].recent.length,0);
+    }
+    assert.equal(w.last('TICK').simTime,108);
+    w.tick();const first=w.last('TICK');
+    assert.equal(first.simTime,120);assert.equal(first.stationQueues[1],0,'the newly staged train boards the first available departure');
+    assert.ok(newcomer.passengers.includes(rider));assert.equal(first.services[1].platformWait,96);
+    assert.deepEqual({...first.services[1].recent.find(d=>d.stationId===1)},{at:120,stationId:1,direction:1,boarded:1,scheduledAt:120,scheduleDelaySeconds:0});
+    assert.deepEqual({...first.services[1].recent.find(d=>d.stationId===2)},{at:120,stationId:2,direction:-1,boarded:0,scheduledAt:120,scheduleDelaySeconds:0});
+    assert.deepEqual({...first.services[1].dispatchReliability},{onTime:2,late:0,canceled:0,pending:0,lateSeconds:0});
+});
+
+test('undoing a paused Auto fleet add withdraws its unlaunched train before it boards or records a departure',()=>{
+    const {w,newcomer}=pausedAutoFleetAtOrigin();
+    w.send('SET_FLEET',{id:1,count:1});w.send('START');w.tick();
+    const first=w.last('TICK');
+    assert.equal(first.simTime,36);assert.equal(first.stationQueues[1],1);
+    assert.equal(first.trains.features.some(train=>train.properties.id===newcomer.id),false);
+    assert.equal(first.services[1].active,1);assert.equal(first.services[1].recent.length,0);
+});
+
+test('Auto fleet addition leaves the original Rush and historical replay dispatch policy in place',()=>{
+    for(const mode of ['SET_RUSH','SET_ARL']){
+        const {w,newcomer}=pausedAutoFleetAtOrigin(mode);
+        assert.equal(newcomer.state,'moving');
+        w.send('START');w.tick();const frame=w.last('TICK');
+        assert.ok(newcomer.distanceAlongLine>0);
+        assert.equal(frame.services[1].recent.length,0);assert.equal(frame.stationQueues[1],1);
+    }
 });

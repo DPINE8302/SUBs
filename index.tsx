@@ -42,7 +42,8 @@ import {manualSaveKey,manualSaveMessage} from './save-shortcut';
 import type {SaveOutcome} from './save-shortcut';
 import {trackGuidance} from './track-guidance';
 import {serviceBounds,serviceFitInsets} from './service-fit';
-import {planReply,timingExplanation} from './journey-freshness';
+import {elapsedEstimate,planReply,timingExplanation} from './journey-freshness';
+import './journey-refresh.css';
 import type {TimingSource} from './journey-freshness';
 import {BlueprintMemory} from './blueprint-memory';
 import './blueprint-memory.css';
@@ -143,7 +144,7 @@ let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string;
     plannedAt?:number;timingSource?:TimingSource} | null = null;
-let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,dispatchRevision=0;
+let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,tripRefreshFocus=false,dispatchRevision=0;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
 const NYC_MODE=ACTIVE_CITY==='new-york';
@@ -978,7 +979,7 @@ function setLeftPanelMode(newMode: LeftPanelMode) {
     }
     const changedWorkspace=leftPanelMode!==newMode;
     if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
-    if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner')hideTripMap();
+    if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner'){tripRefreshFocus=false;hideTripMap();}
     leftPanelMode = newMode;
     
     constructionPanel.classList.toggle('active', leftPanelMode === 'construction');
@@ -1315,7 +1316,7 @@ function clearJourney() {
     journeyOrigin = null;
     journeyDestination = null;
     journeyResult = null;
-    tripNeedsRefresh=false;tripChecking=false;tripAutoRetry=true;
+    tripNeedsRefresh=false;tripChecking=false;tripAutoRetry=true;tripRefreshFocus=false;
     journeyRequest++;
     hideTripMap();
     if(leftPanelMode==='journey-planner')renderJourneyPlannerPanel();
@@ -1344,6 +1345,13 @@ function invalidateTrip(){
     clearDrive();hideTripMap();
     if(leftPanelMode==='journey-planner'&&panelOpen)resumeTripView();
     else renderJourneyPlannerPanel();
+}
+function updateJourneyAge(){
+    if(leftPanelMode!=='journey-planner'||!journeyResult?.route||!panelOpen)return;
+    const content=journeyPlannerPanel.querySelector<HTMLElement>('[data-journey-age]');
+    const firstLeg=journeyResult.route.legs[0];
+    const text=elapsedEstimate(simulationProgress.simTime,journeyResult.plannedAt,firstLeg?.forecastBoarding??firstLeg?.scheduledBoarding);
+    if(content&&content.textContent!==text)content.textContent=text;
 }
 function resumeTripView(){
     if(tripNeedsRefresh&&!tripChecking)planJourney(false,true);
@@ -2527,8 +2535,8 @@ function renderJourneyPlannerPanel() {
     const originText=at(journeyOrigin)?.properties.name ?? (journeyOrigin?'Selected on map':'Pick origin on map');
     const destText=at(journeyDestination)?.properties.name ?? (journeyDestination?'Selected on map':'Pick destination on map');
     const hasBoth=!!(journeyOrigin&&journeyDestination);
-    let resultHtml=`<div class="placeholder">${hasBoth?'Finding a route…':'Pick where the trip starts and ends.'}</div>`;
-    if(hasBoth&&tripNeedsRefresh)resultHtml=`<div class="placeholder" role="status" data-trip-refresh>
+    let resultHtml=`<div class="placeholder" ${tripChecking?'data-trip-checking tabindex="-1" role="status"':''}>${hasBoth?'Finding a route…':'Pick where the trip starts and ends.'}</div>`;
+    if(hasBoth&&tripNeedsRefresh)resultHtml=`<div class="placeholder" role="status" data-trip-refresh ${tripChecking?'data-trip-checking tabindex="-1"':''}>
       ${tripChecking?'Service changed. Checking this trip again…':'Service changed. Recheck this trip for current timings.'}
       ${tripChecking?'':'<button type="button" data-trip-replan>Recheck trip</button>'}</div>`;
     if(journeyResult?.reason) resultHtml=`<div class="placeholder" role="status">${escapeHtml(journeyResult.reason)}</div>`;
@@ -2547,6 +2555,7 @@ function renderJourneyPlannerPanel() {
             <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+(route.homeWait??0)+walking)}</strong>
                 <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
             <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Platform ${formatJourneyTime(route.waitTime)}</span>${route.homeWait?`<span>Leave later ${formatJourneyTime(route.homeWait)}</span>`:''}<span>Walk ${formatJourneyTime(walking)}</span></div>
+            <p class="mode-hint" data-journey-age role="status"></p>
             ${timing?`<p class="mode-hint" data-journey-timing="${escapeHtml(journeyResult.timingSource)}">${timing}${typeof planned==='number'&&Number.isFinite(planned)?` Checked at ${formatBoardingClock(planned)} game time.`:''}</p>`:''}
             ${mapped||estimated?`<p class="mode-hint" data-walk-status>${mapped?'Dotted lines: mapped walks on <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. ':''}${estimated?'Some walking distances are straight-line estimates outside mapped coverage.':''}</p>`:''}
             <ol class="itinerary-steps">${route.legs.map((leg,i)=>{
@@ -2608,8 +2617,17 @@ function renderJourneyPlannerPanel() {
         const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitJourney;
         if(canFitSchematicJourney(map))fit.dataset.compactFit='true';
         const fitState=document.createElement('p');fitState.className='mode-hint';fitState.dataset.journeyFitState='';fitState.setAttribute('role','status');
+        const refresh=document.createElement('button');
+        refresh.type='button';refresh.className='trip-refresh-button';refresh.textContent='Refresh times';
+        refresh.onclick=()=>{
+            tripRefreshFocus=document.activeElement===refresh;
+            planJourney();renderJourneyPlannerPanel();
+        };
+        const actions=document.createElement('div');actions.className='journey-map-controls';actions.append(fit,refresh);
         const trip=container.querySelector('.journey-result')!;
-        trip.querySelector('.journey-summary')?.after(fit,fitState);
+        trip.querySelector('.journey-summary')?.after(actions,fitState);
+        if(tripRefreshFocus&&panelOpen){refresh.focus({preventScroll:true});tripRefreshFocus=false;}
+        updateJourneyAge();
     }
     const demo=document.getElementById('example-trip-btn');
     if(demo)demo.onclick=()=>{
@@ -2620,7 +2638,14 @@ function renderJourneyPlannerPanel() {
     const features=[];
     if(journeyOrigin)features.push({type:'Feature',geometry:journeyOrigin,properties:{type:'origin'}});
     if(journeyDestination)features.push({type:'Feature',geometry:journeyDestination,properties:{type:'destination'}});
-    if(leftPanelMode==='journey-planner')updateDataSource('journey-points',{type:'FeatureCollection',features});
+    if(leftPanelMode==='journey-planner'){
+        updateDataSource('journey-points',{type:'FeatureCollection',features});
+        if(tripChecking&&tripRefreshFocus&&panelOpen)container.querySelector<HTMLElement>('[data-trip-checking]')?.focus({preventScroll:true});
+        if(!tripChecking&&!journeyResult?.route&&tripRefreshFocus){
+            if(panelOpen)recheck?.focus({preventScroll:true});
+            tripRefreshFocus=false;
+        }
+    }
 }
 
 function renderUI() {
@@ -3508,6 +3533,7 @@ function initSimulationWorker() {
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
             simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock });
             updateProgressDisplay();
+            updateJourneyAge();
             if(ARL_MODE&&payload.arl){
                 arlState=payload.arl;renderArl();
                 if(arlState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}

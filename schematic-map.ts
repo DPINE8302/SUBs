@@ -4,7 +4,7 @@ import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
-import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius} from './city-track-render';
+import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 // Lightweight fallback. The same game features, hit targets and coordinates
@@ -76,6 +76,7 @@ export class SchematicMap {
     private volumeKey='';
     private cityVolumeVisibility=true;
     private headingIndex=new Map<string,number>();
+    private speedParents=new Map<string,ReturnType<typeof speedParent>>();
     private readonly scaleMin=1700;
     private readonly scaleMax=370000;
     private removed=false;
@@ -265,9 +266,10 @@ export class SchematicMap {
     }
     setCityBuildingsVisible(visible:boolean){this.cityVolumeVisibility=visible;if(!visible){this.host.dataset.visibleFootprints='0';this.host.dataset.extrudedBuildings='0';}this.volumeKey='';this.draw();}
     private rebuildHeadings(){
-        this.headingIndex.clear();const data=this.getSource('lines')?.data;
+        this.headingIndex.clear();this.speedParents.clear();const data=this.getSource('lines')?.data;
         for(const feature of !data?[]:'features' in data?data.features:[data]){
             if(feature.geometry.type!=='LineString')continue;const path=feature.geometry.coordinates as number[][];
+            if(feature.id!==undefined)this.speedParents.set(String(feature.id),speedParent(path,feature.properties?.trackCount??2,!!feature.properties?.sharedWith));
             for(let i=0;i<path.length;i++){
                 const a=path[Math.max(0,i-1)],b=path[Math.min(path.length-1,i+1)];
                 this.headingIndex.set(path[i].map(n=>n.toFixed(5)).join(','), Math.atan2((b[0]-a[0])*CITY.longitudeScale,b[1]-a[1]));
@@ -386,9 +388,9 @@ export class SchematicMap {
                 }else if(f.geometry.type==='LineString'){
                     // Picking follows the same corridor centre and half-width as its visible rails.
                     const thin=id==='lines-speed';
-                    const corridor=corridorMetrics(this.scale,thin?1:f.properties?.trackCount??2,!thin&&!!f.properties?.sharedWith);
-                    const path=trackPath(this.camera,coords,corridor.center);
-                    tolerance=Math.max(tolerance,corridorHitRadius(corridor,this.pickingPointer==='touch'));
+                    const corridor=corridorMetrics(this.scale,f.properties?.trackCount??2,!!f.properties?.sharedWith);
+                    const path=thin?speedPath(this.camera,coords,this.speedParents.get(String(f.properties?.lineId))):trackPath(this.camera,coords,corridor.center);
+                    if(!thin)tolerance=Math.max(tolerance,corridorHitRadius(corridor,this.pickingPointer==='touch'));
                     for(let j=1;j<path.length;j++)distance=Math.min(distance,segment(point,path[j-1],path[j]));
                 }
                 if(distance<=tolerance)hits.push({...f,source:l.source,distance});
@@ -512,6 +514,15 @@ export class SchematicMap {
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
             if(l.id==='mapped-buildings'){if(!this.cityVolumes.count)this.paintBuildings(ctx,w,h,dpr,l);continue;}
+            if(l.id==='lines-speed'){
+                const ribbons=this.features(l).flatMap(f=>{
+                    if(f.geometry.type!=='LineString')return [];
+                    const props=f.properties??{},id=String(props.lineId),parent=this.speedParents.get(id);
+                    const color=/^#[a-f0-9]{6}$/i.test(props.color)?props.color:'#8d9299';
+                    return [{points:speedPath(this.camera,f.geometry.coordinates,parent),color,shared:!!parent?.shared,selected:!!this.states.get('lines:'+id)?.selected}];
+                });
+                paintSpeedPaths(ctx,ribbons,night);continue;
+            }
             let features=this.features(l);
             if(l.id==='lines-main'||l.id==='lines-depth'){
                 const focus=features.filter(f=>this.state(l,f).selected);
@@ -557,7 +568,6 @@ export class SchematicMap {
                     const color=night?lightRoute(sourceColor):sourceColor;
                     if(l.id==='lines-glow'){if(state.selected){ctx.globalAlpha=.16;line(f.geometry.coordinates,color,12);ctx.globalAlpha=1;}}
                     else if(l.id==='lines-main')paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
-                    else if(l.id==='lines-speed')line(f.geometry.coordinates,sourceColor,3);
                     else if(l.id==='lines-depth'){
                         const d=prop.elevation===null||prop.elevation===undefined?NaN:Number(prop.elevation);const color=!Number.isFinite(d)?'#9295a0':d>0?'#f49c60':d>=-5?'#83ba6f':d>=-15?'#72b9c7':d>=-30?'#799bdd':'#a185ce';
                         paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);

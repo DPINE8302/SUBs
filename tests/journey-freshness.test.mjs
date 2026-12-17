@@ -17,3 +17,14 @@ test('mixed service never promises a full timetable',()=>{
  assert.match(timingExplanation('nominal-estimate'),/not a scheduled boarding time/);
  assert.equal(timingExplanation(undefined),null);
 });
+
+test('age updates without claiming a virtual or real train departed',async()=>{
+ const {elapsedEstimate}=await import('../journey-freshness.ts');
+ assert.equal(elapsedEstimate(384,12,384),'');
+ assert.match(elapsedEstimate(396,12,384),/estimated boarding time has passed/);
+ assert.doesNotMatch(elapsedEstimate(396,12,384),/train has left|guaranteed/);
+ assert.equal(elapsedEstimate(611,12,undefined),'');
+ assert.match(elapsedEstimate(612,12,undefined),/ten game minutes/);
+ assert.equal(elapsedEstimate(70,120,300),'');
+ assert.equal(elapsedEstimate(600,undefined,undefined),'');
+});
