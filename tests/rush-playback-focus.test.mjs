@@ -70,7 +70,7 @@ function playthrough({width=320,connected=true,blurBody=true,targetBlocked='',so
         getComputedStyle:x=>({visibility:[targetBlocked,sourceBlocked].includes(x.id)?'hidden':'visible'}),
         matchMedia:q=>({matches:q==='(max-width:700px)'?width<=700:q==='(min-width:1100px)'?width>=1100:false}),
         setLeftPanelMode(){context.leftPanelMode='construction';context.showPanel(true);},
-        currentLayout:()=>board,updateProgressDisplay:noop,recordRushResult:noop,storeLayout:noop,
+        currentLayout:()=>board,updateProgressDisplay:noop,recordRushResult:noop,rushResetErased:false,storeLayout:noop,
         updateSimulationNetwork(){context.simulationWorker.postMessage({type:'UPDATE_NETWORK',payload:{...board,revision:++context.simulationRevision,persist:false}});},
         simulationWorker:{postMessage(m){commands.push(m.type);send(m.type,m.payload);}},
     };

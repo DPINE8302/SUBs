@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {normalizeLayout} from '../scenario-storage.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {departureInterval,estimatedHeadway,MAX_FLEET,INTERVAL_OPTIONS,fleetSize,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
@@ -26,7 +28,7 @@ const program=ts.transpile([
  fn(consoleSrc,'attachLineWorkspaces'),
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null}={}){
+function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId}={}){
  const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
  class Node{
   constructor(tag='div',panel=null){this.tag=tag;this.ownerDocument=document;this.panel=panel;this.children=[];this.nodes=new Map();this.dataset={};this.style={setProperty:noop};this.attrs={};this.className='';this.markup='';this.presentClass=new Set();this.classList={toggle:(n,on)=>on?this.presentClass.add(n):this.presentClass.delete(n)};}
@@ -89,7 +91,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   calls.push({before,to:[...map.center],scale:map.scale,sw:bounds.sw,ne:bounds.ne});return out;
  };
  const watch=[], toggles=[];
- const ctx={document,activeStationService,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
+ const ctx={document,indexTrackStops,activeStationService,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
    routePanelSignature:'',stationSignature:'',renderedServiceId:null,simulationRevision:1,mapQueueSignature:'',fleetChangeMessage:'',
    map,nycConnectedChoices:false,mapRidership:false,stationsToggle:{checked:stopsOn},handleLayerToggle:()=>toggles.push('changed'), leftPanelMode:'route-details',panelOpen:true,mode:'none', uiContainer:root,
    routeDetailsPanel:service, stationDetailsPanel:station, journeyPlannerPanel:journey, constructionPanel:build,demandDetailsPanel:demand,leftPanelContainer:left,
@@ -130,7 +132,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   assert.equal(ctx.panelOpen,true);assert.equal(ctx.leftPanelMode,'route-details');
   return {schedule,go,focus,active:document.activeElement,scroll:savedScroll,external};
  }
- const target=layout.stations[2],chip=inspect(target);
+ const target=inspectId===undefined?layout.stations[2]:layout.stations.find(station=>station.id===inspectId),chip=inspect(target);
  assert.equal(ctx.leftPanelMode,'station-details');assert.equal(ctx.selectedStationId,target.id);assert.equal(ctx.selectedLineId,null);
  assert.ok(station.markup.includes('<h3 tabindex="-1" data-station-heading>'+target.properties.name+'</h3>'));
  assert.equal(chip.visible,false);
@@ -158,6 +160,20 @@ test('owning the keyboard stop chip focuses the actual Sam Yot and Union Square 
   }
  }
 });
+test('the owned stop chip opens and fits the actual calling platform regardless of serialized duplicate order',()=>{
+ const stock=blueCorridorLayout(),anchor=stock.stations.find(station=>station.id===2);
+ const duplicate={...structuredClone(anchor),id:97,properties:{...anchor.properties,id:97,name:'Noncalling legacy platform'}};
+ for(const stations of [[...stock.stations,duplicate],[duplicate,...stock.stations]]){
+  const layout=normalizeLayout(JSON.parse(JSON.stringify({...stock,stations})));
+  const f=setup(layout,'BKK',390,{inspectId:anchor.id,focusChange:'body'});
+  assert.equal(f.document.activeElement,f.heading);
+  assert.equal(f.focus.length,1);assert.equal(f.focus[0][2].preventScroll,true);
+  f.frames.shift()();
+  assert.equal(f.calls.length,1);
+  assert.ok(Math.abs(f.calls[0].sw[0]-(anchor.geometry.coordinates[0]-.01))<1e-9);
+ }
+});
+
 test('pointer, synthetic, a different active control, external focus after repaint and hidden heading do not steal focus',()=>{
  for(const [options,expected] of [
   [{detail:1},'chip'],[{trusted:false},'chip'],[{startsFocused:false},'external'],

@@ -93,7 +93,7 @@ function app(width){
         invalidateTrip:noop,renderFirstService:noop,lines:{features:[]},stations:{features:[]},mode:'none',leftPanelMode:'construction',panelOpen:false,
         stationService:null,tripRefreshFocus:false,hoveredStationId:null,selectedLineId:null,selectedStationId:null,
         nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,buildMethod:'tbm',elevation:-21,trackCount:'single',
-        simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,costDisplay:null};
+        simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,pendingFareFleet:undefined,costDisplay:null};
     const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','updateDrawingUIState','draftOptionsOpen',
         'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork'].map(get);

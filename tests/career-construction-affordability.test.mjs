@@ -113,7 +113,7 @@ async function screen({progress,network=EMPTY,packaged=true}={}){
         emptyFareComparison:()=>({}),invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop,
         updateCostDisplay:noop,clearStationHover:noop,startNycConstructionSurvey:noop,fitCityCorridor:noop,
         replaceStationQueueObservation:noop,clearStationService:()=>false,renderArl:noop,renderRush:noop,
-        renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,catchmentDemand:null,inspectorWatch:'',
+        renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,pendingFareFleet:undefined,catchmentDemand:null,inspectorWatch:'',
     };
     vm.createContext(ctx);vm.runInContext(uiCode,ctx);
     return {ctx,live,packets,nodes,canvas,

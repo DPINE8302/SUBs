@@ -263,6 +263,7 @@ let simulationInterval: number | null = null;
 let pace:PlaybackSpeed=1;
 let simTime = 0; // seconds
 let revision = 0;
+let lastFleetRequest=0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
 const inspector=new InspectorTelemetry();
@@ -437,11 +438,18 @@ self.onmessage = (e) => {
         case 'SET_FLEET': {
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
-            line.targetFleet = fleetSize(payload.count);
+            const count=fleetSize(payload.count),requested=payload.request!==undefined||payload.revision!==undefined;
+            if(requested){
+                if(careerClock||rushEnabled||arlEnabled||payload.revision!==revision||
+                    !Number.isSafeInteger(payload.request)||payload.request<=lastFleetRequest||
+                    count!==payload.count||count===line.targetFleet)break;
+                lastFleetRequest=payload.request;
+            }
+            line.targetFleet=count;
             fareComparison=emptyFareComparison();
             clearJourneyCache();
             arrangeFleet(line,!rushEnabled&&!arlEnabled);
-            publishServiceState();
+            publishServiceState(undefined,requested?{id:line.id,request:payload.request,count}:undefined);
             break;
         }
         case 'SET_ARL':
@@ -660,8 +668,8 @@ function serviceSnapshot() {
     }
     return counts;
 }
-function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number}) {
-    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{})});
+function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},fleetAck?:{id:number|string;request:number;count:number}) {
+    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{})});
     publishInspector();
 }
 

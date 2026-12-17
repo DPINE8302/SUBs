@@ -17,7 +17,7 @@ const redraw=part(app,'    paintStationQueueHalos({},currentStationQueues()??{})
 assert.ok(tickGate&&applyTick&&redraw);
 
 const code=ts.transpile([
- 'let simulationRevision=10,selectedLineId=1,stationQueueObservation=null,inspectorWatch="",estimateFare,catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};',
+ 'let simulationRevision=10,selectedLineId=1,stationQueueObservation=null,inspectorWatch="",estimateFare,pendingFareFleet,catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};',
  'let panelOpen=true,leftPanelMode="route-details",sameStationInspector={at:25296,id:1,waiting:1};',
  'class MapState {states=new Map();getSource(){return true;}draw(){}',methods,'}',
  'let map=new MapState();map.setFeatureState({source:"stations",id:1},{selected:true,hover:true});',

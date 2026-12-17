@@ -66,7 +66,7 @@ const vars={
     ACTIVE_CITY,RUSH_START,
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer,get activeElement(){return focusedNode;}},
     formatCurrency:v=>'$'+v,
-    finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
+    finishedRun,rushResetErased:false,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
     draftStatus,suppressSave:false,draftWriteGuard:undefined,pendingSandboxFare:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
