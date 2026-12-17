@@ -1826,7 +1826,15 @@ function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefi
         const line=lines.features.find(l=>l.properties.id===id);
         if(!line)continue;
         const hit={source:'lines' as const,id:line.properties.id};
-        if(!line.properties.sharedWith)return hit;
+        if(!line.properties.sharedWith){
+            // Only Simple exposes the painted platform core. Prefer that
+            // visible target to overlapping rail, never the station touch halo.
+            if(stationsToggle?.checked&&typeof map.renderedStationCoreAt==='function'){
+                const id=map.renderedStationCoreAt(point);
+                if(id!==undefined&&stations.features.some(s=>s.properties.id===id))return {source:'stations',id};
+            }
+            return hit;
+        }
         sharedHit??=hit;
     }
     return sharedHit;

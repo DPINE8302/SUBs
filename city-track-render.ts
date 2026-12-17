@@ -78,8 +78,8 @@ export function paintSpeedPaths(ctx:CanvasRenderingContext2D,ribbons:PaintedSpee
     for(const r of list)trace(r.points,3,r.color,r.shared?[5,3.5]:[]);
     ctx.setLineDash([]);
 }
-export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor:Pair,heading:number,night:boolean,selected:boolean,lengthM=102){
-    if(cam.s<18000&&!selected)return false;
+export function platformFootprint(cam:CityCamera,anchor:Pair,heading:number,selected:boolean,lengthM=102){
+    if(cam.s<18000&&!selected)return null;
     const mx=Math.sin(heading),my=Math.cos(heading),half=lim(lengthM,30,280)*.5;
     // Platform length is a visual/design assumption unless the station provides platformLengthM.
     const width=lim(7.5,3.8/(cam.s/DEG_M),16),corners=([[-half,-width],[-half,width],[half,width],[half,-width]] as const).map(([l,w])=>[
@@ -87,11 +87,18 @@ export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor
         anchor[1]+(my*l-mx*w)/DEG_M
     ]);
     const top=corners.map(c=>cam.project(c,cam.sp?4:0)),base=corners.map(c=>cam.project(c));
+    const a=cam.project([anchor[0]-mx*half*.93/DEG_M/cam.lonRatio,anchor[1]-my*half*.93/DEG_M],cam.sp?4:0);
+    const b=cam.project([anchor[0]+mx*half*.93/DEG_M/cam.lonRatio,anchor[1]+my*half*.93/DEG_M],cam.sp?4:0);
+    return {top,base,a,b};
+}
+export const STATION_DOT_CORE_RADIUS=4.6;
+export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor:Pair,heading:number,night:boolean,selected:boolean,lengthM=102){
+    const footprint=platformFootprint(cam,anchor,heading,selected,lengthM);
+    if(!footprint)return false;
+    const {top,base,a,b}=footprint;
     const poly=(pts:XY[],paint:string,stroke?:string)=>{ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fillStyle=paint;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=selected?1.6:1;ctx.stroke();}};
     if(cam.sp)for(let i=0;i<4;i++)poly([top[i],top[(i+1)%4],base[(i+1)%4],base[i]],night?'#4976a7bb':'#4976a3b8');
     poly(top,selected?'#8fc9fdcb':night?'#7fa8edab':'#90b8e7bd',night?'#c1d9ff':'#597ba4');
-    ctx.beginPath();const a=cam.project([anchor[0]-mx*half*.93/DEG_M/cam.lonRatio,anchor[1]-my*half*.93/DEG_M],cam.sp?4:0);
-    const b=cam.project([anchor[0]+mx*half*.93/DEG_M/cam.lonRatio,anchor[1]+my*half*.93/DEG_M],cam.sp?4:0);
-    ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=1;ctx.strokeStyle=night?'#e4eaff':'#eef6ff';ctx.stroke();
+    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=1;ctx.strokeStyle=night?'#e4eaff':'#eef6ff';ctx.stroke();
     return true;
 }
