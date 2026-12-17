@@ -8,6 +8,7 @@ import {CAREER_RULES} from '../career-finance.ts';
 import {nycCorridorLayout,NYC_CORRIDOR_COST} from '../nyc-corridor.ts';
 import {loadDraft,normalizeLayout,normalizeProgress,saveDraft} from '../scenario-storage.ts';
 import {fleetSize,MAX_FLEET} from '../service-fleet.ts';
+import {serviceObjective,firstDispatchStep} from '../first-service.ts';
 
 const wp=new URL('../simulation.worker.ts',import.meta.url),src=readFileSync(wp,'utf8'),imports=new Map();
 for(const {fileName} of ts.preProcessFile(src).importedFiles){
@@ -79,19 +80,19 @@ const NYC='?city=new-york',CAREER='&rules=career';
 
 
 const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','changeFleet',
-    'updateDrawingUIState','setPlaying','currentLayout','storeLayout','formatCurrency','formatLedger','turfDistance'];
+    'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','formatCurrency','formatLedger','turfDistance'];
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
 const stationCost=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
 const nyc=NYC+CAREER;
-async function screen({progress,network=EMPTY}={}){
-    const live=await runtime(nyc,{network,progress,packaged:true});
+async function screen({progress,network=EMPTY,packaged=true}={}){
+    const live=await runtime(nyc,{network,progress,packaged});
     const packets=[],nodes=[],noop=()=>{};
     const copy=x=>structuredClone(x);
     const button=()=>({style:{},classList:{toggle(){}},setAttribute(){},focus(){nodes.push('unexpected focus');}});
-    const options=button(),canvas=button(),modeHint={},mapHint={};
+    const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}};
     const ctx={
-        NYC_MODE:true,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:'ready',
+        NYC_MODE:true,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
         normalizeProgress,normalizeLayout,nycCorridorLayout,NYC_CORRIDOR_COST,STATION_BUILD_COST:stationCost,
         fleetSize,MAX_FLEET,loadDraft:()=>null,localStorage:{getItem:()=>null},lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,
         lines:{features:copy(network.lines)},stations:{features:copy(network.stations)},simulationProgress:live.checkpoint(),
@@ -211,4 +212,153 @@ test('one cent below station price writes a visible map status; exact funds debi
         assert.deepEqual(f.nodes,[]);
     }
  }
+});
+
+
+// Use the real formatting, budget paint and panel budget markup rather than reconstructing the display.
+const budgetFunctions=['formatBudget','formatCurrency','formatLedger','updateProgressDisplay','clearResolvedStationBudgetHint'];
+const budgetSource=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&budgetFunctions.includes(s.name?.text)).map(s=>s.getText());
+const budgetService=app.match(/^\s*(<div class="ledger-inline">Available budget <strong data-ledger-budget>\$\{[^}]+\}<\/strong><\/div>)$/m)?.[1];
+const budgetBuild=app.match(/^\s*(if\(!RUSH_MODE\)constructionPanel\.insertAdjacentHTML\('beforeend','<div class="ledger-inline">Available budget .*\);)$/m)?.[1];
+assert.ok(budgetService&&budgetBuild);
+const budgetRenderer=ts.transpile([...budgetSource,budgetBuild,'const serviceMarkup=`'+budgetService+'`;',
+    'updateProgressDisplay(); ({hud:budgetDisplay.textContent,updated:[construction.textContent,service.textContent],initial:[initialBuild,serviceMarkup]});',
+].join('\n'),
+    {target:ts.ScriptTarget.ES2022});
+function readBudget(budget,career=true){
+    const ledgerBuild={},ledgerService={};
+    const context={
+        CAREER_MODE:career,RUSH_MODE:false,simulationProgress:{simTime:25500,budget},mode:'none',
+        timeDisplay:{},budgetDisplay:{},playbackPace:1,gameMinutesPerRealSecond:()=>2,
+        updateFundingDisplay(){},fareCents:()=>300,
+        constructionPanel:{insertAdjacentHTML(_where,markup){context.initialBuild=markup;}},
+        construction:ledgerBuild,service:ledgerService,initialBuild:'',
+        document:{querySelector:()=>null,querySelectorAll:()=>[ledgerBuild,ledgerService]},
+    };
+    const out=vm.runInNewContext(budgetRenderer,context);
+    return {budget:out.hud,updated:[...out.updated],initial:[...out.initial].map(html=>html.match(/data-ledger-budget>([^<]+)/)?.[1])};
+}
+test('Career budget keeps real nonzero sub-dollar cash and debt visible everywhere',()=>{
+    for(const [value,expected] of [[-.05,'−$0.05'],[-.01,'−$0.01'],[.01,'$0.01'],[.05,'$0.05'],[0,'$0'],[-0,'$0'],[-.001,'$0'],[1,'$1'],[-1,'$-1'],[1.234e6,'$1.2M']]){
+        assert.deepEqual(readBudget(value),{budget:expected,updated:[expected,expected],initial:[expected,expected]});
+    }
+    assert.deepEqual(readBudget(-.05,false),{budget:'$0',updated:['$0','$0'],initial:['$0','$0']},'non-Career display style is unchanged');
+});
+
+test('native NYC early build save restores accrued upkeep, while clockless legacy starts accruing at load',async()=>{
+    const built=await screen({progress:{simTime:25200,budget:NYC_CORRIDOR_COST+40.95}});
+    assert.equal(built.build().built,true);
+    const t=built.tick(24);
+    assert.equal(t.simTime,25488);
+    assert.equal(t.budget,40.95);
+    assert.equal(t.operatingSpend,0);
+    built.ctx.setPlaying(false);
+    const records=new Map(),store={getItem:key=>records.get(key)??null,setItem:(key,value)=>records.set(key,value)};
+    saveDraft(store,built.ctx.currentLayout(),built.live.checkpoint(),1000);
+    const saved=loadDraft(store);
+    assert.ok(saved.progress.careerClock.stations>0);
+    const resumed=await screen({network:saved.layout,progress:saved.progress});
+    assert.equal(resumed.live.checkpoint().budget,40.95);
+    assert.equal(resumed.live.checkpoint().simTime,25488);
+    assert.deepEqual(resumed.live.checkpoint().careerClock,saved.progress.careerClock);
+    resumed.ctx.setPlaying(true);
+    const posted=resumed.tick(1);
+    assert.equal(posted.simTime,25500);
+    assert.equal(posted.operatingSpend,41);
+    assert.equal(posted.lineAccounts[1].movement,16);
+    assert.equal(posted.stationOverhead,25);
+    assert.equal(posted.fareReceipts,0);
+    assert.equal(posted.budget,-.05);
+    assert.equal(readBudget(posted.budget).budget,'−$0.05');
+    assert.equal(resumed.packets.some(m=>m.type==='BUILD_INFRASTRUCTURE'),false);
+    assert.equal(resumed.tick(1).budget,posted.budget,'the next tick does not duplicate maintenance');
+    const legacy=await screen({network:saved.layout,progress:{simTime:25488,budget:40.95}});
+    assert.equal(legacy.live.checkpoint().budget,40.95);
+    legacy.ctx.setPlaying(true);
+    const current=legacy.tick(1);
+    assert.equal(current.operatingSpend,1.64);
+    assert.equal(current.budget,39.31);
+    assert.equal(readBudget(current.budget).budget,'$39','the old whole-dollar style remains above $1');
+});
+
+// Keep the exact production progress/milestone writes in the foreground replay.
+const foregroundFns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&
+    ['formatBudget','updateProgressDisplay','renderFirstService'].includes(s.name?.text)).map(s=>s.getText());
+const applyTick=app.match(/simulationProgress = normalizeProgress\(\{ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock \}\);\s*updateProgressDisplay\(\);/)?.[0];
+assert.ok(applyTick,'replay the actual accepted TICK budget and HUD assignment');
+const foreground=ts.transpile(foregroundFns.join('\n'),{target:ts.ScriptTarget.ES2022});
+const tickDisplay=new vm.Script(ts.transpile(applyTick+'\nrenderFirstService();',{target:ts.ScriptTarget.ES2022}));
+function foregroundReplay(f){
+    const c=f.ctx,widgets=new Map(),hintWrites=[];
+    let text=c.mapHint.textContent;
+    Object.defineProperty(c.mapHint,'textContent',{get:()=>text,set:next=>{text=next;hintWrites.push(next);}});
+    c.document.querySelectorAll=()=>[];
+    Object.assign(c,{timeDisplay:{},budgetDisplay:{},playbackPace:1,gameMinutesPerRealSecond:()=>2,
+        updateFundingDisplay:()=>{},fareCents:x=>x,missionMarkup:{dataset:{},querySelector:q=>{
+            if(!widgets.has(q))widgets.set(q,{});
+            return widgets.get(q);
+        }},demoButton:null,expressDemoButton:null,completedSessionTrips:0,missionSignature:'',dispatchGuide:null,
+        practiceButton:{},practiceMarkers:[],serviceObjective,firstDispatchStep});
+    vm.runInContext(foreground,c);
+    return {writes:hintWrites, tick(){
+        const payload=f.live.run(1);
+        Object.assign(c,{payload,simTime:payload.simTime,budget:payload.budget,completedSessionTrips:payload.totalRidership});
+        tickDisplay.runInContext(c);return payload;
+    }};
+}
+
+test('an active station refusal survives real low-fund ticks, then clears only once when actual fares make it affordable',async()=>{
+    const f=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost-.01}});
+    f.ctx.setPlaying(true);f.enterStation();f.station();
+    const replay=foregroundReplay(f),normal='Tap a location on the map to place a station.';
+    assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
+    let first,latest;
+    for(let i=0;i<300;i++){
+        latest=replay.tick();
+        if(latest.budget<stationCost&&!first){
+            assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
+            assert.deepEqual(replay.writes,[]);
+        }else if(!first){first=latest;assert.deepEqual(replay.writes,[normal]);}
+    }
+    assert.equal(first?.simTime,25668);
+    assert.equal(first?.budget,25001053.99);
+    assert.equal(latest.budget,25232742.99);
+    assert.equal(f.ctx.budgetDisplay.textContent,'$25.2M');
+    assert.equal(f.ctx.mapHint.textContent,normal);
+    assert.equal(f.ctx.modeHint.textContent,normal);
+    assert.equal(f.ctx.mapHint.dataset.stationBudgetRefusal,undefined);
+    assert.equal(f.ctx.document.activeElement,f.canvas);
+    assert.deepEqual(f.nodes,[]);
+    assert.deepEqual(f.packets.map(m=>m.type),['START'],'only actual Worker fares changed affordability');
+    assert.deepEqual(replay.writes,[normal],'stable affordable ticks must not reannounce');
+});
+
+test('offline low funds remain refused, and a funded tick does not overwrite the different active tool’s hint',async()=>{
+    const f=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost-.01},packaged:false});
+    f.ctx.setPlaying(true);f.enterStation();f.station();
+    const replay=foregroundReplay(f);
+    for(let i=0;i<90;i++){
+        const t=replay.tick();
+        assert.equal(t.totalRidership,0);
+        assert.ok(t.budget<stationCost);
+    }
+    assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
+    assert.deepEqual(replay.writes,[]);
+
+    const online=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost-.01}});
+    online.ctx.setPlaying(true);online.enterStation();online.station();
+    const o=foregroundReplay(online);
+    online.ctx.setMode('delete');
+    assert.equal(online.ctx.mapHint.dataset.stationBudgetRefusal,undefined);
+    assert.deepEqual(o.writes,['Tap an existing track or station to remove it.']);
+    let firstAffordable;
+    for(let i=0;i<300;i++){
+        const t=o.tick();
+        if(!firstAffordable&&t.budget>=stationCost)firstAffordable=t;
+    }
+    assert.equal(firstAffordable?.simTime,25668,'use a real crossing worker packet with another active tool');
+    assert.equal(online.ctx.mapHint.textContent,'Tap an existing track or station to remove it.');
+    assert.deepEqual(o.writes,['Tap an existing track or station to remove it.']);
+    assert.equal(online.ctx.document.activeElement,online.canvas);
+    assert.deepEqual(online.nodes,[]);
 });

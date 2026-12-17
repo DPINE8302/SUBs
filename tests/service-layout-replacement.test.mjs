@@ -72,7 +72,7 @@ function fixture(){
   emptyLineAccount:()=>({revenue:0,support:0,movement:0,crew:0,paidTrips:0}),emptyFareComparison:()=>({}),
   sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{source:'loading'},FARE_PLANS:[],fareCents:()=>120,
   SANDBOX_SERVICE_PAYMENT:1.5,TRAIN_CREW_PER_HOUR:2000,MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize,
-  escapeHtml:String,serviceName:line=>'Line '+line.id,formatCurrency:String,formatLedger:String,formatNumber:String,formatJourneyTime:String,
+  escapeHtml:String,serviceName:line=>'Line '+line.id,formatCurrency:String,formatBudget:String,formatLedger:String,formatNumber:String,formatJourneyTime:String,
   turfDistance:()=>1,terminalSummary,departureTiming,manualSaveMessage:()=>'',
  };
  vm.runInNewContext(output,ctx);

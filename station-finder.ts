@@ -6,8 +6,9 @@ type Options={
   host:HTMLElement; stations:()=>Row[];
   canOpen:(purpose:FindPurpose)=>boolean;
   select:(id:Row['id'],purpose:FindPurpose)=>void;
+  cancel?:(purpose:FindPurpose,dialog:HTMLDialogElement)=>void;
 };
-export function createStationFinder({host,stations,canOpen,select}:Options) {
+export function createStationFinder({host,stations,canOpen,select,cancel}:Options) {
     const trigger=document.createElement('button');
     trigger.type='button';trigger.className='station-find-trigger';
     trigger.dataset.compactReady='true';
@@ -30,6 +31,12 @@ export function createStationFinder({host,stations,canOpen,select}:Options) {
     function choose(i:number){
         if(!matches[i])return;
         const id=matches[i].id;dialog.close();select(id,purpose);
+    }
+    function dismiss(){
+        if(!dialog.open)return;
+        const canceled=purpose;
+        dialog.close();
+        cancel?.(canceled,dialog);
     }
     function mark(){
         input.removeAttribute('aria-activedescendant');
@@ -59,13 +66,14 @@ export function createStationFinder({host,stations,canOpen,select}:Options) {
     input.oninput=render;
     input.onkeydown=e=>{
         if(e.isComposing)return;
-        if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dialog.close();return;}
+        if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dismiss();return;}
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){
             e.preventDefault();active=Math.min(matches.length-1,Math.max(0,active+(e.key==='ArrowDown'?1:-1)));mark();
         }else if(e.key==='Enter'){e.preventDefault();choose(active);}
     };
-    dialog.querySelector<HTMLButtonElement>('.sf-close')!.onclick=()=>dialog.close();
-    dialog.onclick=e=>{if(e.target!==dialog)return;const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()};
+    dialog.querySelector<HTMLButtonElement>('.sf-close')!.onclick=dismiss;
+    dialog.oncancel=e=>{if(purpose!=='inspect'){e.preventDefault();dismiss();}};
+    dialog.onclick=e=>{if(e.target!==dialog)return;const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismiss()};
     trigger.onclick=()=>open('inspect');
     document.addEventListener('keydown',e=>{
         if(!e.repeat&&!e.altKey&&!e.shiftKey&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){

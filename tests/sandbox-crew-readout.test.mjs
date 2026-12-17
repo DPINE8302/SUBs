@@ -90,7 +90,7 @@ test('Sandbox distinguishes planned crew reductions from actual billed withdrawa
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const functions=['renderRouteDetailsPanel','formatCurrency','formatLedger','formatNumber','formatJourneyTime','escapeHtml','serviceName','turfDistance'];
+const functions=['renderRouteDetailsPanel','formatBudget','formatCurrency','formatLedger','formatNumber','formatJourneyTime','escapeHtml','serviceName','turfDistance'];
 const appRenderer=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&functions.includes(s.name?.text))
     .map(s=>s.getText()).join('\n')+'\nrenderRouteDetailsPanel();',{target:ts.ScriptTarget.ES2022});
 function renderCosts(board,tick,id,{career=true,rush=false,arl=false,services=tick.services}={}){
