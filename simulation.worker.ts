@@ -437,8 +437,11 @@ self.onmessage = (e) => {
                 publishServiceState(undefined,undefined,{stationId:payload.removedStation,comparison:fareComparison});
             }else{
                 const previousRevision=revision;
+                const previousImportEnvelopes=payload.fileLayoutReplacement===true&&!nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&
+                    payload.persist===true&&payload.additive===false&&Number.isSafeInteger(payload.revision)&&payload.revision===revision+1
+                    ?dailyLineEnvelopes():undefined;
                 removalStamp=null;fareComparison=emptyFareComparison();revision=payload.revision;
-                updateNetwork(payload.lines,payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
+                updateNetwork(payload.lines,payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled,previousImportEnvelopes);
                 if(Number.isSafeInteger(revision)&&revision>previousRevision)
                     removalStamp=captureRemovalStamp(payload.lines,payload.stations,revision);
             }
@@ -652,7 +655,48 @@ function preserveAfterUnusedStationRemoval(payload:any):boolean{
     return true;
 }
 
-function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false) {
+type ImportRailEnvelope={west:number;east:number;south:number;north:number};
+function operatingRailEnvelope(line:SimLine|undefined):ImportRailEnvelope|undefined{
+    if(!line||!Number.isFinite(line.length)||line.length<=0)return;
+    const calls=line.stationDistances,first=calls[0],last=calls.at(-1);
+    if(!first||!last||!(last.distance>first.distance))return;
+    const anchors=new Set<string>();
+    for(const {id} of calls){
+        const point=simStations[id]?.coords;
+        if(!point||!Number.isFinite(point[0])||!Number.isFinite(point[1]))return;
+        anchors.add(point[0]+','+point[1]);
+    }
+    if(anchors.size<2)return;
+    let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
+    for(const [lng,lat] of line.coords){
+        if(!Number.isFinite(lng)||Math.abs(lng)>180||!Number.isFinite(lat)||Math.abs(lat)>90)return;
+        west=Math.min(west,lng);east=Math.max(east,lng);south=Math.min(south,lat);north=Math.max(north,lat);
+    }
+    if(!Number.isFinite(west)||east-west>180)return; // Uncertain envelope across the antimeridian.
+    return {west,east,south,north};
+}
+function separatedImportRails(a:ImportRailEnvelope,b:ImportRailEnvelope){
+    const rad=Math.PI/180,earth=6_371_000;
+    const gapLat=Math.max(0,a.south-b.north,b.south-a.north);
+    const gapLon=Math.min(Math.max(0,a.west-b.east,b.west-a.east),a.west+360-b.east,b.west+360-a.east);
+    const farthestLatitude=Math.max(Math.abs(a.south),Math.abs(a.north),Math.abs(b.south),Math.abs(b.north));
+    // Lower bounds for every pair in the route envelopes, with a full modeled
+    // walk-access radius of separation. Overlapping/nearby routes are ambiguous,
+    // including round-trips and different stops on the same physical alignment.
+    const lowerLat=earth*gapLat*rad;
+    const lowerLon=2*earth*Math.asin(Math.cos(farthestLatitude*rad)*Math.sin(gapLon*rad/2));
+    return Math.max(lowerLat,lowerLon)>MAX_ACCESS_METERS;
+}
+function dailyLineEnvelopes(){
+    const prior=new Map<string,ImportRailEnvelope>();
+    for(const [id,legs] of Object.entries(dailyLineRidership)){
+        if(legs<=0)continue;
+        const line=operatingRailEnvelope(simLines[id]);if(line)prior.set(id,line);
+    }
+    return prior;
+}
+function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false,
+    previousImportEnvelopes?:Map<string,ImportRailEnvelope>) {
     clearJourneyCache();
     nycAccessCache.clear();
     const oldLines=additive?{...simLines}:null;
@@ -717,7 +761,15 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));
     catchmentAttempts=0;catchmentRail=0;
     refreshBuildingAccess();
-    publishServiceState();
+    if(previousImportEnvelopes){
+        // A reused ID on a demonstrably different railway must not inherit its daily legs.
+        for(const [id,before] of previousImportEnvelopes){
+            const now=operatingRailEnvelope(simLines[id]);
+            if(now&&separatedImportRails(before,now))delete dailyLineRidership[id];
+        }
+        const importedLineRidership=Object.fromEntries(Object.keys(simLines).map(id=>[id,dailyLineRidership[id]??0]));
+        publishServiceState(undefined,undefined,undefined,importedLineRidership);
+    }else publishServiceState();
 }
 
 function arrangeFleet(line: SimLine,stageAutoAdditions=false) {
@@ -762,9 +814,10 @@ function serviceSnapshot() {
 }
 function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},
     fleetAck?:{id:number|string;request:number;count:number},
-    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>}) {
+    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>},
+    importedLineRidership?:Record<string,number>) {
     self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
-        ...(retainedFareComparison?{retainedFareComparison}:{})});
+        ...(retainedFareComparison?{retainedFareComparison}:{}),...(importedLineRidership?{importedLineRidership}:{})});
     publishInspector();
 }
 

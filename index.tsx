@@ -130,7 +130,8 @@ let lines: FeatureCollection<LineString> = { type: 'FeatureCollection', features
 let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 let stationRidership: { [key: string]: number } = {};
-let lineRidership: { [key: string]: number } = {};
+let lineRidership:Record<string,number>|null={};
+let pendingImportedLineRidership:number|undefined;
 type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;signalHeld?:number;signalSeconds?:number;runningLimited?:number;
     dispatchReliability?:DispatchReliability;
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number}>};
@@ -295,6 +296,23 @@ function turfDistance(from: number[], to: number[]): number {
 function updateDataSource(sourceId: string, data: any) {
     if (!map || !map.getSource(sourceId)) return;
     map.getSource(sourceId).setData(data);
+}
+
+function clearTrainsFromCurrentServiceSnapshot(payload:unknown){
+    if(!trains.features.length||isPlaying||Object.prototype.toString.call(payload)!=='[object Object]')return;
+    const snapshot=payload as Record<string,unknown>;
+    if(Object.keys(snapshot).length!==lines.features.length)return;
+    // The worker reports every line and counts withdrawing, staged, and held trains in active.
+    for(const line of lines.features){
+        const id=String(line.properties.id);
+        if(!Object.hasOwn(snapshot,id))return;
+        const value=snapshot[id];
+        if(Object.prototype.toString.call(value)!=='[object Object]')return;
+        const row=value as Partial<ServiceStats>;
+        if(!Object.hasOwn(row,'active')||!Object.hasOwn(row,'retiring')||row.active!==0||row.retiring!==0)return;
+    }
+    trains.features=[];
+    updateDataSource('trains',trains);
 }
 
 
@@ -1020,7 +1038,7 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false, removedStation?:number):SaveOutcome {
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
@@ -1031,7 +1049,13 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
     pendingFareReset=undefined;
     const mappedSource=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?catchmentDemand.source:"loading";
     catchmentDemand={stops:0,attempts:0,rail:0,source:mappedSource};
+    const observeImportedLines=fileImport&&persist&&!additive&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     simulationRevision++;
+    if(observeImportedLines){
+        // Do not display a prior route's history while this replacement is unconfirmed.
+        pendingImportedLineRidership=simulationRevision;
+        lineRidership=null;
+    }
     pendingRetainedFare=removedStation===undefined?undefined:{revision:simulationRevision,stationId:removedStation};
     replaceStationQueueObservation(null);
     simulationWorker.postMessage({
@@ -1042,6 +1066,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
             revision: simulationRevision,
             persist, additive,
             ...(removedStation===undefined?{}:{removedStation}),
+            ...(observeImportedLines?{fileLayoutReplacement:true}:{}),
         }
     });
     invalidateTrip();
@@ -2035,8 +2060,14 @@ function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefi
         ...(stationsToggle?.checked?['stations-points']:[]),
     ].filter(id=>map.getLayer(id));
     if(!hitLayers.length)return;
+    const features=map.queryRenderedFeatures(point,{layers:hitLayers});
+    const safeRail=(hit:{source:'lines';id:number})=>{
+        if(typeof map.expressRibbonRemovalIntent!=='function')return hit;
+        const intent=map.expressRibbonRemovalIntent(features,lines.features);
+        return intent===false?undefined:intent===undefined?hit:{source:'lines' as const,id:intent};
+    };
     let sharedHit:{source:'lines';id:number}|undefined;
-    for(const feature of map.queryRenderedFeatures(point,{layers:hitLayers})){
+    for(const feature of features){
         if(feature.source==='stations'){
             const stop=stations.features.find(s=>s.properties.id===feature.properties?.id);
             if(stop)return {source:'stations',id:stop.properties.id};
@@ -2055,11 +2086,11 @@ function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefi
                 const id=map.renderedStationCoreAt(point);
                 if(id!==undefined&&stations.features.some(s=>s.properties.id===id))return {source:'stations',id};
             }
-            return hit;
+            return safeRail(hit);
         }
         sharedHit??=hit;
     }
-    return sharedHit;
+    return sharedHit?safeRail(sharedHit):undefined;
 }
 
 type InspectMapHit={source:'stations'}|{source:'lines';id:number|string};
@@ -2548,7 +2579,7 @@ function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'
     updateDataSource('lines', lines);
     updateDataSource('stations', stations);
     const importedRevision=fileImport?simulationRevision+1:null;
-    const saved=updateSimulationNetwork(!restoring);
+    const saved=fileImport?updateSimulationNetwork(true,false,undefined,true):updateSimulationNetwork(!restoring);
 
     if(hadStationService&&leftPanelMode==='route-details')renderRouteDetailsPanel();
     if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
@@ -3465,7 +3496,7 @@ function renderRouteDetailsPanel() {
 
     const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
     setText('[data-fleet-cost]', !activeLine?'—':sandboxCrew?.rate??('$'+formatNumber(count*plannedCrewRate)));
-    setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
+    setText('[data-line-riders]',lineRidership===null?'—':formatNumber(lineRidership[String(line.id)] ?? 0));
     publishServiceRidership(line,stationsOnLine);
     container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || rushSetupLocked || count <= 1;
     container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
@@ -5119,6 +5150,7 @@ function initSimulationWorker() {
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
+            clearTrainsFromCurrentServiceSnapshot(payload);
             const edit=pendingFareReset;
             // Only a worker-confirmed, still-owned unused-stop removal can retain these estimates.
             const retained=e.data.retainedFareComparison;
@@ -5131,6 +5163,10 @@ function initSimulationWorker() {
                 const ack=edit.kind==='fleet'?e.data.fleetAck:e.data.scheduleAck;
                 if(ack&&ack.id===edit.id&&ack.request===edit.request&&
                     (edit.kind==='fleet'?ack.count===edit.count:ack.interval===edit.interval))pendingFareReset=undefined;
+            }
+            if(e.data.importedLineRidership&&pendingImportedLineRidership===e.data.revision){
+                lineRidership=e.data.importedLineRidership;
+                pendingImportedLineRidership=undefined;
             }
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
@@ -5214,6 +5250,7 @@ function initSimulationWorker() {
             waitTimeDisplay.textContent = formatTime(avgWaitTime);
 
             stationRidership = dailyStationRidership;
+            pendingImportedLineRidership=undefined;
             lineRidership = dailyLineRidership;
             serviceScheduleFeedback.observe(payload.revision,simulationRevision);
             serviceCounts = payload.services ?? {};
