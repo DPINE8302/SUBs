@@ -25,9 +25,9 @@ const runCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&
  .map(s=>s.getText()).join('\n')+'\n'+app.match(/    (?:play|pause)Btn\.onclick = event => setPlayingFromHud[^\n]+/g).join('\n')+'\ncreateArlPanel();renderArl();',{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,initial='paused',detail=0,focused=true,connected=true,
-    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause}={}){
+    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause,fromHud=false,hudResume}={}){
  const board=arlCorridorLayout(6,300),received=[],commands=[],focusCalls=[];
- let timer,seed=429,last;
+ let timer,seed=429,last,restarting=false;
  const math=Object.create(Math);
  math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const worker={postMessage(m){received.push(m.type);if(m.type==='TICK')last=structuredClone(m.payload);},
@@ -90,9 +90,9 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
     ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,simulationProgress:{},
     matchMedia:q=>({matches:q==='(min-width:701px)'?width>=701:q==='(max-width:700px)'?width<=700:q==='(min-width:1100px)'?width>=1100:false}),
-    getComputedStyle:target=>({visibility:target===pause&&!targetVisible||target===hudRun&&hudPause?.targetHidden?'hidden':'visible'}),visibleLayerControl,
+    getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden?'hidden':'visible'}),visibleLayerControl,
     setLeftPanelMode:noop,watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
-    renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START'))document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
+    renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
     setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,
     loadScenario(layout){send('UPDATE_NETWORK',{...layout,revision:2,persist:false});},
     simulationWorker:{postMessage(m){commands.push(m.type);send(m.type,m.payload);}},
@@ -101,8 +101,9 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  const original=globalThis.HTMLButtonElement;globalThis.HTMLButtonElement=Button;
  try{
     vm.runInContext(runCode,cx);
-    document.activeElement=focused?run:external;
-    run.onclick({detail,isTrusted:trusted,currentTarget:correctSource?run:pause});
+    const start=fromHud?hudRun:run;
+    document.activeElement=focused?start:external;
+    start.onclick({detail,isTrusted:trusted,currentTarget:correctSource?start:pause});
     if(hudPause){
         assert.equal(cx.isPlaying,true);
         tick(1);
@@ -111,6 +112,15 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         if(hudPause.terminal)cx.arlState={...last.arl,done:true};
         pause.onclick({detail:hudPause.detail??0,isTrusted:hudPause.trusted??true,currentTarget:hudPause.wrongSource?hudRun:pause});
         assert.equal(timer,undefined,'the real worker is paused');
+        if(hudResume){
+            restarting=true;
+            if(hudResume.external)document.activeElement=external;
+            if(hudResume.targetDisabled)pause.disabled=true;
+            if(hudResume.refused)cx.lines.features=[];
+            if(hudResume.terminal)cx.arlState={...last.arl,done:true};
+            if(hudResume.direct)cx.setPlaying(true);
+            else hudRun.onclick({detail:hudResume.detail??0,isTrusted:hudResume.trusted??true,currentTarget:hudResume.wrongSource?pause:hudRun});
+        }
     }
  }finally{if(original===undefined)delete globalThis.HTMLButtonElement;else globalThis.HTMLButtonElement=original;}
  const result=cx.isPlaying?tick(1):last;
@@ -203,4 +213,56 @@ test('historical HUD Pause does not steal focus after unowned, pointer, wide or 
  assert.equal(wide.sheet,false);
  assert.deepEqual(wide.commands,['START','PAUSE']);
  assert.deepEqual(wide.focusCalls,[]);
+});
+
+test('owned compact HUD Run keeps focus on Pause for a fresh replay and a same-attempt resume',()=>{
+ const fresh=exercise({initial:'fresh',fromHud:true,width:320});
+ assert.equal(fresh.time,25212);
+ assert.equal(fresh.arrived,0);
+ assert.equal(fresh.sheet,true);
+ assert.equal(fresh.focus,'Pause');
+ assert.deepEqual(fresh.focusCalls,[['Pause',true]]);
+ assert.deepEqual(fresh.commands,['START']);
+ for(const [width,blur] of [[320,'body'],[700,'keep'],[390,'null']]){
+    const resumed=exercise({width,blur,hudPause:{},hudResume:{}});
+    assert.equal(resumed.time,27024);
+    assert.equal(resumed.arrived,566);
+    assert.equal(resumed.sheet,true);
+    assert.equal(resumed.pause,'block');
+    assert.equal(resumed.hudRun,'none');
+    assert.equal(resumed.focus,'Pause');
+    assert.deepEqual(resumed.focusCalls,[['Pause',true],['Run',true],['Pause',true]]);
+    assert.deepEqual(resumed.commands,['START','PAUSE','START']);
+ }
+});
+test('historical HUD Run keeps external focus and does not hand off if playback refuses or remains wide',()=>{
+ const noFocus=[
+    [{external:true},'external'],[{transferOutside:true},'external'],[{trusted:false},'body'],
+    [{detail:1},'body'],[{wrongSource:true},'body'],[{direct:true},'body'],
+    [{targetDisabled:true},'body'],[{targetHidden:true},'body'],
+ ];
+ for(const [hudResume,focus] of noFocus){
+    const r=exercise({hudPause:{},hudResume});
+    assert.equal(r.focus,focus);
+    assert.equal(r.time,27024);
+    assert.deepEqual(r.focusCalls,[['Pause',true],['Run',true]]);
+    assert.deepEqual(r.commands,['START','PAUSE','START']);
+ }
+ for(const hudResume of [{refused:true},{terminal:true}]){
+    const r=exercise({hudPause:{},hudResume});
+    assert.equal(r.focus,'Run');
+    assert.equal(r.time,27012);
+    assert.equal(r.hudRun,'block');
+    assert.equal(r.pause,'none');
+    assert.deepEqual(r.focusCalls,[['Pause',true],['Run',true]]);
+    assert.deepEqual(r.commands,['START','PAUSE']);
+ }
+ for(const width of [701,768]){
+    const wide=exercise({initial:'fresh',fromHud:true,width});
+    assert.equal(wide.focus,'body');
+    assert.equal(wide.sheet,false);
+    assert.equal(wide.button,'Pause replay');
+    assert.deepEqual(wide.focusCalls,[]);
+    assert.deepEqual(wide.commands,['START']);
+ }
 });
