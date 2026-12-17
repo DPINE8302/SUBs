@@ -25,6 +25,8 @@ export function createServiceScheduleFeedback(){
             }
             return true;
         },
+        // A timetable command may still be pending after a current fleet snapshot arrived.
+        hasLayoutObservation(revision:number){return layout===revision&&observed;},
         state(revision:number,id:LineId|undefined){
             sync(revision);
             if(id!==undefined&&pending.has(id))return 'schedule-pending' as const;

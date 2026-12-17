@@ -1311,13 +1311,16 @@ function renderTrackLegend(){
     if(!trackLegend)return;
     const speed=speedToggle?.checked&&tracksToggle?.checked,depth=depthToggle?.checked&&tracksToggle?.checked;
     trackLegend.hidden=!(speed||depth);
+    if(speed||!depth)trackLegend.removeAttribute('aria-describedby');
     if(speed){
         trackLegend.innerHTML='<strong>Modeled track limits</strong>'+
           [['#ed5152','Below 25 km/h'],['#f2a34c','25–44 km/h'],['#dfd436','45–64 km/h'],['#65ca64','65+ km/h']].map(([color,label])=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('');
     }else if(depth){
         trackLegend.innerHTML='<strong>Built rail elevation</strong>'+
           TRACK_ELEVATION_BANDS.map(({label,color})=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('')+
-          '<small>Relative to local ground in the game. Bundled at-ground values can be defaults, not measurements.</small>';
+          '<small>Modeled heights. Zero may be a default.</small>'+
+          '<span id="track-elevation-description" hidden>Relative to local ground in the game. Bundled at-ground values can be defaults, not measurements.</span>';
+        trackLegend.setAttribute('aria-describedby','track-elevation-description');
     }
 }
 function handleLayerToggle() {
@@ -2797,8 +2800,9 @@ function renderRouteDetailsPanel() {
         : 'Shared rails · no intermediate stops remain')
         : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere. Adding express pauses and restarts trains.');
     setText('[data-fleet-target]', activeLine ? String(count) : '—');
-    setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
-        `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
+    const present=serviceScheduleFeedback.hasLayoutObservation(simulationRevision)?observedService:undefined;
+    setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' : !present?'—':
+        `${present.active} train${present.active===1?'':'s'} present${present.retiring ? ` · ${present.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
     const rushSetupLocked=RUSH_MODE&&rushStarted;
     const rushTrainShortfall=RUSH_MODE?TRAIN_PURCHASE-simulationProgress.budget:0;
     const rushSetupNotice=!activeLine?'':rushSetupLocked?'Train and departure settings unlock in the next Rush Hour setup.':
@@ -2990,6 +2994,10 @@ function formatBoardingClock(seconds:number) {
     const hour=Math.floor(seconds/3600)%24,minute=Math.floor(seconds/60)%60,second=Math.floor(seconds)%60;
     return [hour,minute,second].map(n=>String(n).padStart(2,'0')).join(':');
 }
+function hasDrawableJourneyPath(coords:readonly (readonly number[])[]){
+    const first=coords[0];
+    return !!first&&coords.some(([lng,lat])=>lng!==first[0]||lat!==first[1]);
+}
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
     const retryFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyRetry():undefined;
@@ -3036,7 +3044,8 @@ function renderJourneyPlannerPanel() {
         if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
             <p>Modeled drive time between the nearest mapped road points. No live traffic or parking.</p>
-            <button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`;
+            ${hasDrawableJourneyPath(driveResult.coords)?`<button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`
+                :'<p class="mode-hint">There is no mapped road segment between these points.</p>'}`;
         else if(driveResult===null)carInfo=`<p role="status">${drivePending?'Retrying the local road graph…':'The local road graph could not be loaded.'}</p>
             <button type="button" data-compare-driving data-graph-retry="drive" aria-disabled="${drivePending}">Retry mapped driving</button>`;
         else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the local road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':''}</p>`;
@@ -3045,10 +3054,14 @@ function renderJourneyPlannerPanel() {
     }
     if(hasBoth&&journeyResult&&NYC_MODE){
         let walkInfo='';
-        if(fullWalk?.state==='routed')walkInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(fullWalk.meters/WALK_SPEED_MPS)}</strong>
-            <span>${(fullWalk.meters/1000).toFixed(2)} km on mapped paths</span></div>
-            <p>Estimated walking time. Only mapped connected paths are drawn.</p>
-            <button type="button" data-toggle-fullwalk aria-pressed="${fullWalkVisible}">${fullWalkVisible?'Hide walking route':'Show walking route'}</button>`;
+        if(fullWalk?.state==='routed'){
+            const drawable=hasDrawableJourneyPath(fullWalk.coords);
+            walkInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(fullWalk.meters/WALK_SPEED_MPS)}</strong>
+                <span>${(fullWalk.meters/1000).toFixed(2)} km ${drawable?'on mapped paths':'estimated access'}</span></div>
+                ${drawable?`<p>Estimated walking time. Only mapped connected paths are drawn.</p>
+                <button type="button" data-toggle-fullwalk aria-pressed="${fullWalkVisible}">${fullWalkVisible?'Hide walking route':'Show walking route'}</button>`
+                    :'<p class="mode-hint">There is no mapped walking segment between these points.</p>'}`;
+        }
         else if(fullWalk===null)walkInfo=`<p role="status">${fullWalkPending?'Retrying the local walking graph…':'The walking graph could not be loaded.'}</p>
             <button type="button" data-compare-walk data-graph-retry="walk" aria-disabled="${fullWalkPending}">Retry mapped walking</button>`;
         else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':''}</p>`;

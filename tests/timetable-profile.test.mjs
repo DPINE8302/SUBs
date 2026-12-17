@@ -89,3 +89,20 @@ test('bounded algorithm agrees with exhaustive boarding-by-boarding search on ge
   if(best===Infinity)assert.equal(r,null);else assert.ok(r&&Math.abs(best-(.4*r.homeWait+1.37*r.waitTime+1.39*r.transferTime+r.rideTime))<1e-5);
  }
 });
+
+test('a moving train past the last platform can reverse at either real track end and rejoin its timed service',()=>{
+ const line={id:1,length:400,interval:120,stationDistances:[{id:'A',distance:120,index:1},{id:'B',distance:280,index:2}],service:{slot:[-1,-1]}};
+ const starts=[{id:1,lineId:1,state:'moving',dwellTimeRemaining:0,currentStationIndex:-1,speed:0,distanceAlongLine:320,direction:1},
+    {id:2,lineId:1,state:'moving',dwellTimeRemaining:0,currentStationIndex:-1,speed:0,distanceAlongLine:80,direction:-1}];
+ const now=4,table=indexTimetable(forecastRuns([line],starts,now,12,240));
+ const outbound=chooseTimetableJourney('A','B',now,table),returning=chooseTimetableJourney('B','A',now,table);
+ assert.deepEqual([outbound?.legs[0].forecastBoarding,returning?.legs[0].forecastBoarding],[124,124]);
+ assert.deepEqual([outbound?.legs[0].rideTime,returning?.legs[0].rideTime],[36,36]);
+ assert.equal(outbound.legs[0].scheduledBoarding,undefined,'train is still moving on unserved track at planning time');
+ assert.equal(table.get('A')[0].run.train,2);assert.equal(table.get('B')[0].run.train,1);
+ assert.deepEqual([...table.keys()].sort(),['A','B'],'physical track ends are not invented stops');
+ assert.equal(starts[0].direction,1);assert.equal(starts[1].distanceAlongLine,80);assert.deepEqual(line.service.slot,[-1,-1]);
+ const {length,...unknownTail}=line;
+ assert.equal(forecastRuns([unknownTail],starts,now,12,240).length,0,'without track length do not invent a finite turnback');
+ assert.equal(forecastRuns([{...line,length:Infinity}],starts,now,12,240).length,0);
+});

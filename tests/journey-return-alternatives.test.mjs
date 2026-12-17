@@ -40,6 +40,7 @@ const lifecycle=ts.transpile([
     part('function planJourney(', 'function invalidateTrip('),
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
+    part('function hasDrawableJourneyPath(', 'function renderJourneyPlannerPanel('),
     'function renderJourneyPlannerPanel(){let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
     part('    const retryFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    if(hasBoth&&journeyResult&&!RUSH_MODE){', '    const example=demoCoordinates'),
@@ -361,4 +362,35 @@ test('comparison retry preserves a healthy rail + sibling, retains only owned fo
         assert.equal(canceled.ctx.driveResult,undefined);assert.equal(canceled.ctx.fullWalk,undefined);
         assert.deepEqual(canceled.counts(),{rail:0,road:0,walk:0});
     }
+});
+
+test('same-node mapped comparisons keep real estimates without claiming a drawable line',{timeout:10000},async()=>{
+    const origin=[-74.002578,40.739777],roadEnd=[-74.002678,40.739977],walkEnd=[-74.002778,40.739877];
+    const ask=engine('new-york');
+    const cases=[
+        ['drive',roadEnd,'PLAN_DRIVE','DRIVE_PLAN_RESULT','road'],
+        ['walk',walkEnd,'PLAN_FULL_WALK','FULL_WALK_RESULT','walk'],
+    ];
+    for(const [i,[mode,destination,askType,replyType,key]] of cases.entries()){
+        const journey=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{origin,destination,request:11+i});
+        const graph=(await ask(askType,replyType,{origin,destination,request:11+i}))[key];
+        assert.equal(graph.state,'routed');assert.equal(graph.coords.length,1);
+        if(mode==='drive'){
+            assert.equal(graph.meters,0);assert.equal(graph.seconds,0);
+            assert.ok(graph.snapMeters.every(m=>m>0));
+        }else assert.ok(graph.meters>20&&graph.meters<21);
+        for(const reported of [graph,{...graph,coords:[graph.coords[0],[...graph.coords[0]]]}]){
+            const f=view({city:'new-york',journey,origin,destination,[mode]:reported});
+            // The comparison result is still trusted; only the map affordance is suppressed.
+            f.resumeTripView();
+            assert.match(f.witness.html,mode==='drive'?/0\.00 km on mapped roads/:/0\.02 km estimated access/);
+            assert.match(f.witness.html,mode==='drive'?/no mapped road segment/:/no mapped walking segment/);
+            assert.doesNotMatch(f.witness.html,mode==='drive'?/data-toggle-driving/:/data-toggle-fullwalk/);
+        }
+    }
+    const farther=await options('new-york',origin,[-73.99099,40.73448]);
+    assert.ok(farther.drive.coords.length>1&&farther.walk.coords.length>1);
+    const shown=view(farther);shown.resumeTripView();
+    assert.match(shown.witness.html,/Hide car route/);assert.match(shown.witness.html,/Hide walking route/);
+    assert.deepEqual(shown.counts(),{road:1,walk:1,rail:0});
 });

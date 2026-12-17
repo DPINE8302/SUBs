@@ -7,7 +7,7 @@ import {CONSIST_METERS} from './terminal-signals.ts';
 import {SERVICE_DWELL,SERVICE_SPEED} from './service-fleet.ts';
 import {MAX_TRANSFERS,boardingStops,noTransfers,type TransfersFrom,type StopId,type Ride,type Itinerary} from './transit-routing.ts';
 type Stop={id:StopId;distance:number;index?:number};
-export type ForecastLine={id:StopId;interval:number;stationDistances:Stop[];speedSpans?:readonly SpeedSpan[];service:{slot:readonly number[]}};
+export type ForecastLine={id:StopId;interval:number;stationDistances:Stop[];length?:number;speedSpans?:readonly SpeedSpan[];service:{slot:readonly number[]}};
 export type ForecastTrain={id:number;lineId:StopId;direction:1|-1;distanceAlongLine:number;speed:number;
     state:'moving'|'dwelling';dwellTimeRemaining:number;currentStationIndex:number;retiring?:boolean;retired?:boolean};
 type Call={stop:StopId;vertex:number;at:number;staged?:boolean};
@@ -22,6 +22,9 @@ export function forecastRuns(lines:readonly ForecastLine[],trains:readonly Forec
     for(const line of lines){
         const stops=line.stationDistances,last=stops.length-1;
         if(line.interval<=0||last<1)continue;
+        // The physical rails may extend past the first or last served stop.
+        // Do not infer where a train turns back without the actual extent.
+        const end=line.length!==undefined&&Number.isFinite(line.length)&&line.length>0&&line.length>=stops[last].distance?line.length:null;
         const slots=[...line.service.slot];
         const fleet=trains.filter(t=>t.lineId===line.id&&!t.retired&&!t.retiring).map(t=>{
             const run:ForecastRun={line:line.id,train:t.id,calls:[]};
@@ -48,12 +51,26 @@ export function forecastRuns(lines:readonly ForecastLine[],trains:readonly Forec
                     t.state='moving';t.next=k+t.direction;t.currentStationIndex=-1;
                     continue;
                 }
-                const k=t.next,s=stops[k];if(!s)continue;
-                const remain=Math.abs(s.distance-t.distanceAlongLine),brake=t.speed*t.speed/(2*.8);
+                const k=t.next,s=stops[k];
+                if(!s&&end===null)continue;
+                const remain=s?Math.abs(s.distance-t.distanceAlongLine):Infinity,brake=t.speed*t.speed/(2*.8);
                 t.speed=remain<brake?Math.max(0,t.speed-.8*step):Math.min(SERVICE_SPEED,t.speed+.8*step);
                 if(line.speedSpans?.length)t.speed=curveSpeed(t.speed,t.distanceAlongLine,t.direction,line.speedSpans,step,.8,CONSIST_METERS);
                 const advance=t.speed*step;
-                if(remain>advance){t.distanceAlongLine+=advance*t.direction;continue;}
+                if(!s||remain>advance){
+                    t.distanceAlongLine+=advance*t.direction;
+                    if(!s&&end!==null){
+                        // Match updateTrains: move to the physical limit,
+                        // reverse without boarding or adding dwell, then look
+                        // for the next reachable platform on the next tick.
+                        const atEnd=t.distanceAlongLine>=end;
+                        if(atEnd||t.distanceAlongLine<=0){
+                            t.distanceAlongLine=atEnd?end:0;t.direction=atEnd?-1:1;
+                            t.next=nextTrackStopIndex(stops,t.distanceAlongLine,t.direction);
+                        }
+                    }
+                    continue;
+                }
                 t.distanceAlongLine=s.distance;t.speed=0;t.state='dwelling';t.dwellTimeRemaining=SERVICE_DWELL;t.currentStationIndex=k;
                 if(!t.run.calls.length)output.push(t.run);
                 t.run.calls.push({stop:s.id,vertex:s.index??k,at});
