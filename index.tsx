@@ -36,7 +36,7 @@ import {captureMapView,currentFittedTerminals,rememberFittedService,sameHandoffC
 import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BANGKOK_MODE_LINK } from './launch-selection';
-import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { captureGameReset, createDraftWriteGuard, resetGameProgress, ResetConfirmationChanged, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
@@ -488,7 +488,9 @@ function showStarterSaveReceipt(outcome:SaveOutcome,mount=true){
     if(outcome!=='unavailable'&&outcome!=='updated-elsewhere')return;
     const recovery=outcome==='updated-elsewhere'
         ?'Another tab changed this save. Keep this tab open and export tracks and stations before reloading.'
-        :'Keep this tab open. Use Save now in Build or export tracks and stations before closing.';
+        :draftWriteGuard
+            ?'Keep this tab open. Use Save now in Build or export tracks and stations before closing.'
+            :'This tab can’t save. Export tracks and stations before reloading.';
     const message='The starter was built, but it was not saved. '+recovery;
     const notice=draftStatus?.ownerDocument?.getElementById('metro-starter-save');
     if(notice){
@@ -912,7 +914,7 @@ function startBlueCorridor():StarterResult {
     try {
         const saved=loadDraft(localStorage);
         if (saved&&(saved.savedAt>lastSavedTimestamp || saved.layout.lines.length || saved.layout.stations.length)) {
-            return fail('Another Sandbox layout is saved. Refresh to restore it; it has not been replaced.');
+            return fail('A layout is already saved for this mode. Reload to restore it. It has not been replaced.');
         }
     } catch {
         return fail('The existing browser save could not be checked. It has not been replaced.');
@@ -5323,25 +5325,53 @@ function addProgressReset(){
     const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
     const errorBox=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
     let erased=false;
+    let confirmed:ReturnType<typeof captureGameReset>|undefined;
+    function requireNewConfirmation(message:string){
+        confirmed=undefined;
+        const ownedFocus=document.activeElement===confirm;
+        confirm.disabled=true;
+        errorBox.textContent=message;
+        errorBox.hidden=false;
+        if(ownedFocus)cancel.focus();
+    }
     function ask(){
-        if(!erased)errorBox.hidden=true;
+        if(!erased){
+            try{
+                // The active writer already checks its own bytes and can keep autosaving while the dialog is open.
+                confirmed=captureGameReset(localStorage,!!draftWriteGuard);
+                confirm.disabled=false;
+                errorBox.hidden=true;
+            }catch{
+                requireNewConfirmation('Could not check all saves. Close and reopen Reset to try again.');
+            }
+        }
         dialog.showModal();cancel.focus();
     }
     open.onclick=ask;
-    cancel.onclick=()=>dialog.close();
+    cancel.onclick=()=>{confirmed=undefined;dialog.close();};
+    dialog.onclose=()=>{if(!dialog.open)confirmed=undefined;};
     confirm.onclick=()=>{
-        if(erased)return;
-        if(draftWriteGuard?.revisionStatus()==='conflict'){
+        if(erased||!confirmed||!dialog.open)return;
+        const activeStatus=draftWriteGuard?.revisionStatus();
+        if(activeStatus==='conflict'){
             errorBox.textContent='Another tab changed this save. Reload before resetting.';
             errorBox.hidden=false;
+            return;
+        }
+        if(activeStatus==='unavailable'){
+            requireNewConfirmation('Could not check this save. Close and reopen Reset to try again.');
             return;
         }
         // Do not let the old tab's pause/pagehide callbacks save wiped progress again.
         suppressSave=true;
         try{
-            resetGameProgress(localStorage);
+            resetGameProgress(localStorage,undefined,confirmed);
         }catch(error){
             suppressSave=false;
+            if(error instanceof ResetConfirmationChanged){
+                requireNewConfirmation('Another tab changed a save. Close and reopen Reset to confirm again.');
+                return;
+            }
             errorBox.textContent=error instanceof AggregateError
                 ?'Reset stopped before all original saves could be restored. Check your saves before trying again.'
                 :'Game progress could not be fully erased in this browser.';
@@ -5350,6 +5380,7 @@ function addProgressReset(){
         }
         const ownedFocus=document.activeElement===confirm;
         erased=true;
+        confirmed=undefined;
         confirm.disabled=true;
         cancel.textContent='Close';
         errorBox.textContent='Game progress was erased. Reload the page to start fresh.';

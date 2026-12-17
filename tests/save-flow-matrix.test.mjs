@@ -261,6 +261,42 @@ test('confirmed test-only reset clears expected keys and late pagehide cannot re
     }
 });
 
+test('a pending Reset All never erases changed, newly created, or removed inactive saves',()=>{
+    for(const [values,key,raw] of [
+        [defaults(),NYC_C,record(NYC_C,27,1000)],
+        [{...defaults(),[ARL]:undefined},ARL,record(ARL,4,2000)],
+        [defaults(),RUSH_BASELINE_KEY,null],
+    ]){
+        const out=play('?city=bangkok','reset',{choice:'confirm',running:true,values,siblingPeer:{key,raw}});
+        const expected={...out.prior};if(raw===null)delete expected[key];else expected[key]=raw;
+        assert.deepEqual(out.after,expected);
+        assert.match(out.reset.error,/Another tab changed a save. Close and reopen Reset/);
+        assert.equal(out.reset.disabled,true);
+        assert.deepEqual(effects(out),[]);assert.deepEqual(out.reloads,[]);
+        assert.ok(!out.phases.includes('paused'));assert.equal(out.suppress,false);
+    }
+});
+
+test('reopening explicitly adopts the new inactive snapshot; an own running autosave does not invalidate it',()=>{
+    const peer=record(NYC_C,27,1111);
+    const out=play('?city=bangkok','reset',{choice:'confirm',running:true,reopen:true,siblingPeer:{key:NYC_C,raw:peer}});
+    assert.equal(out.reloads.length,1);
+    assert.deepEqual(JSON.parse(out.after[NYC_C]).layout,{lines:[],stations:[]});
+    assert.equal(effects(out).filter(([op,key])=>op==='set'&&key===NYC_C).length,1);
+    const running=play('?city=bangkok','reset',{choice:'confirm',running:true,liveProgress:{simTime:27200,budget:3000}});
+    assert.equal(running.reloads.length,1);
+    assert.equal(effects(running).filter(([op,key])=>op==='set'&&key===BKK).length,2);
+});
+
+test('Reset All cannot confirm without a readable pending inactive snapshot',()=>{
+    for(const options of [{openFault:{op:'get',key:NYC}}, {confirmFault:{op:'get',key:NYC}}]){
+        const out=play('?city=bangkok','reset',{choice:'confirm',running:true,...options});
+        assert.deepEqual(out.after,out.prior);assert.deepEqual(effects(out),[]);assert.deepEqual(out.reloads,[]);
+        assert.match(out.reset.error,/could not (check|be fully erased)/i);
+        assert.ok(!out.phases.includes('paused'));
+    }
+});
+
 test('after a real erase the dialog keeps the terminal receipt and cannot repeat a blocked reload',()=>{
     const out=play('?city=bangkok&rules=career','reset',{choice:'confirm',running:true,denyReload:true,repeatConfirm:true,pagehide:true});
     assert.equal(out.reset.open,true);assert.equal(out.reset.disabled,true);assert.equal(out.reset.hidden,false);
