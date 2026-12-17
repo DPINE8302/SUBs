@@ -53,7 +53,7 @@ const code=ts.transpile([
     'const tracksToggle={checked:true},stationsToggle={checked:true},depthToggle={checked:false},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:false};',
     part('function updateDataSource(','// --- LOGIC ---'),
     part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
-    part('function updateDrawingUIState()','// --- UI EVENT HANDLERS ---'),
+    part('function updateDrawingUIState(','// --- UI EVENT HANDLERS ---'),
     part('function setSelectedLine(', 'let driveResult:'),
     part('function fitServiceOnMap(', 'function setStarterPreview('),
     part('function selectStationForInspection(', 'function stationServiceStop('),

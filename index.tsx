@@ -987,7 +987,7 @@ function syncBangkokDemandSource(source:'ready'|'unavailable'){
     if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
 
-function renderFirstService() {
+function renderFirstService(topologyChanged=false) {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
     if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
@@ -997,6 +997,7 @@ function renderFirstService() {
     }
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
+    if(topologyChanged&&mode==='delete')updateDrawingUIState(true);
     const bangkokUnavailable=goal.stage==='service'&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&catchmentDemand.source==='unavailable';
     const passengerDataUnavailable=bangkokUnavailable?'bangkok':NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
     const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerDataUnavailable]);
@@ -1079,7 +1080,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
     const lostStationService=Boolean(stationService&&!stationServiceStop());
     if(lostStationService)clearStationService();
     if(leftPanelMode==='route-details'&&(panelOpen||lostStationService))renderRouteDetailsPanel();
-    renderFirstService();
+    renderFirstService(true);
     return saved;
 }
 
@@ -1127,7 +1128,25 @@ function clearResolvedStationBudgetHint(budget:number){
     for(const node of [mapHint,modeHint])if(node&&node.textContent!==hint&&(node.textContent===ordinary||node.textContent===warning))node.textContent=hint;
 }
 
-function updateDrawingUIState() {
+function updateDrawingUIState(removeHintOnly=false) {
+    const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+    const ordinaryRemove=sandbox
+        ? (NYC_MODE?'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.':
+            'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.')
+        : 'Tap an existing track or station to remove it.';
+    const sharedNotice=ordinaryRemove+' Removing a track also removes any Express service that uses it.';
+    const sharedTrack=mode==='delete'&&sandbox&&lines.features.some(line=>{
+        const owner=line.properties?.sharedWith;
+        return Number.isSafeInteger(owner)&&lines.features.some(parent=>parent.id===owner&&parent.properties?.id===owner&&!parent.properties.sharedWith);
+    });
+    const removeHint=sharedTrack?sharedNotice:ordinaryRemove;
+    if(removeHintOnly){
+        if(mode==='delete'&&sandbox)for(const node of [modeHint,mapHint]){
+            // Refresh only our ordinary guidance, not a specific action or error already displayed.
+            if(node&&node.textContent!==removeHint&&(node.textContent===ordinaryRemove||node.textContent===sharedNotice))node.textContent=removeHint;
+        }
+        return;
+    }
     renderBlueprintMemory();
     if(finder)finder.trigger.disabled=!map?.getSource('stations')||mode!=='none';
     if (undoPointBtn) undoPointBtn.disabled = drawingLinePoints.length < 1;
@@ -1150,10 +1169,7 @@ function updateDrawingUIState() {
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
         'place-station': stationPlacementHint(),
-        delete: !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
-            ? (NYC_MODE?'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.':
-                'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.')
-            : 'Tap an existing track or station to remove it.',
+        delete: removeHint,
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
     };
@@ -3462,12 +3478,14 @@ function renderRouteDetailsPanel() {
     const len = line.geometry.coordinates.reduce((sum,p,i,pts) => i === 0 ? 0 : sum + turfDistance(pts[i-1],p),0);
     const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
     expressAction.hidden=ARL_MODE;
-    expressAction.disabled=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
+    const addUnavailable=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
+    const expressAtLayoutLimit=ordinarySandbox&&!line.properties.sharedWith&&!addUnavailable&&lines.features.length+stations.features.length>=1000;
+    expressAction.disabled=addUnavailable||expressAtLayoutLimit;
     const warnExpressAdd=ordinarySandbox&&!line.properties.sharedWith&&!expressAction.disabled&&
-        lines.features.length+stations.features.length<1000&&
         (isPlaying||(confirmedServiceRevision>=0&&serviceScheduleFeedback.hasLayoutObservation(simulationRevision)&&
             Object.values(serviceCounts).some(service=>service.active>0)));
-    const addContext=warnExpressAdd?' Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.':
+    const addContext=expressAtLayoutLimit?' The layout has reached its 1,000-item limit. Make room to add express.':
+        warnExpressAdd?' Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.':
         ordinarySandbox?'':' Adding express pauses and restarts trains.';
     setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`

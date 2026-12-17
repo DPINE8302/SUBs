@@ -26,7 +26,7 @@ const branch=segment(simple,"else if(l.id==='lines-depth'){","else if(l.id==='ny
 const simpleDraw=ts.transpile('function tint(l,f,prop,state,night){if(false){}'+branch+'}',{target:ts.ScriptTarget.ES2022});
 function canvas(f,night=false){
     let ribbon;
-    const context={...packageColors,ctx:{},paintCorridor(_target,_camera,coordinates,color,tracks,shared,selected,n){ribbon={coordinates,color,tracks,shared,selected,night:n};}};
+    const context={...packageColors,ctx:{},frameSamples:undefined,paintCorridor(_target,_camera,coordinates,color,tracks,shared,selected,n){ribbon={coordinates,color,tracks,shared,selected,night:n};}};
     vm.runInNewContext(simpleDraw,context);
     context.tint({id:'lines-depth'},f,f.properties,{selected:true},night);
     return ribbon;

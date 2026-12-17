@@ -74,7 +74,7 @@ function observeDraft(f,dot){
     vm.runInNewContext(draftPaint,ctx);ctx.paintDraft.call(c,dot,false);const native=f.paints.get('blueprint-speed-dots:circle-color');return {simple:swatch,native:native===undefined?nativeDraftInitial(dot):styleExpression(native,latest.paint_circle['circle-color'])(dot),label,stroke};
 }
 function observeDepth(f,line){
-    let swatch;const ctx={...palette,ctx:{},paintCorridor(_ctx,_cam,_coords,col){swatch=col;}};
+    let swatch;const ctx={...palette,ctx:{},frameSamples:undefined,paintCorridor(_ctx,_cam,_coords,col){swatch=col;}};
     vm.runInNewContext(depthPaint,ctx);ctx.paintDepth.call({camera:f.camera},{id:'lines-depth'},line,line.properties,{},false);
     return {simple:swatch,native:nativeDepth(line)};
 }

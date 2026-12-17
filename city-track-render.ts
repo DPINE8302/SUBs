@@ -2,6 +2,7 @@ import {CityCamera,DEG_M} from './city-camera.ts';
 type XY={x:number;y:number}; type Pair=readonly number[];
 const lim=(x:number,a:number,b:number)=>Math.min(b,Math.max(a,x));
 type PathSample=XY&{normalX:number;normalY:number};
+export type SharedCorridorSamples=Map<Pair[],PathSample[]|null>;
 function sampleTrack(cam:CityCamera,coords:Pair[]):PathSample[]{
     const points=coords.map(c=>cam.project(c)),out:PathSample[]=[];let normalX=0,normalY=1;
     for(let i=0;i<points.length;i++){
@@ -32,11 +33,14 @@ export function corridorMetrics(scale:number,count:number|string,shared:boolean)
 export function corridorHitRadius(corridor:ReturnType<typeof corridorMetrics>,touch:boolean){
     return corridor.halfWidth+(touch?11:6);
 }
-export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords:Pair[],color:string,count:number|string,shared:boolean,selected:boolean,night:boolean){
+export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords:Pair[],color:string,count:number|string,shared:boolean,selected:boolean,night:boolean,
+                              frameSamples?:SharedCorridorSamples){
     if(!coords||coords.length<2)return;
     const {paintTracks,step,size,center:mid,halfWidth}=corridorMetrics(cam.s,count,shared);
     // A route can need a selection halo, casing and four rails. They share one projection.
-    const samples=sampleTrack(cam,coords);
+    const seeded=frameSamples?.get(coords);
+    const samples=seeded??sampleTrack(cam,coords);
+    if(seeded===null)frameSamples?.set(coords,samples);
     const trace=(width:number,col:string,offset:number)=>{
         ctx.beginPath();
         for(let i=0;i<samples.length;i++){const p=samples[i],x=p.x+p.normalX*offset,y=p.y+p.normalY*offset;i?ctx.lineTo(x,y):ctx.moveTo(x,y);}

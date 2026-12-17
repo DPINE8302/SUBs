@@ -4,7 +4,7 @@ import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView,type FittedTerminal} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
-import {paintCorridor,paintPlatform,platformFootprint,STATION_DOT_CORE_RADIUS,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
+import {paintCorridor,paintPlatform,platformFootprint,STATION_DOT_CORE_RADIUS,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths,type SharedCorridorSamples} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 import {trackElevationColor} from './track-elevation';
@@ -823,8 +823,17 @@ export class SchematicMap {
             }
             let features=this.features(l);
             if(l.id==='lines-main')normalRailFeatures=features;
+            let frameSamples:SharedCorridorSamples|undefined;
             if(l.id==='lines-main'||l.id==='lines-depth'){
-                const focus=features.filter(f=>this.state(l,f).selected);
+                const focus=features.filter(f=>{
+                    if(f.geometry.type==='LineString'&&f.properties?.sharedWith){
+                        const parent=this.speedParents.get(String(f.properties.sharedWith));
+                        // Only a canonical shared alignment can reuse its literal projected geometry in this paint.
+                        if(parent&&!parent.shared&&parent.coords===f.geometry.coordinates)
+                            (frameSamples??=new Map()).set(parent.coords,null);
+                    }
+                    return this.state(l,f).selected;
+                });
                 if(focus.length)features=features.filter(f=>!this.state(l,f).selected).concat(focus);
             }
             for(const f of features){
@@ -883,10 +892,10 @@ export class SchematicMap {
                     if(l.id==='lines-glow'){if(state.selected){ctx.globalAlpha=.16;line(f.geometry.coordinates,color,12);ctx.globalAlpha=1;}}
                     else if(l.id==='lines-main'){
                         if(prop.sharedWith&&f.geometry.coordinates.length>=2)paintedExpress=true;
-                        paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                        paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night,frameSamples);
                     }
                     else if(l.id==='lines-depth'){
-                        paintCorridor(ctx,this.camera,f.geometry.coordinates,trackElevationColor(prop.elevation),prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                        paintCorridor(ctx,this.camera,f.geometry.coordinates,trackElevationColor(prop.elevation),prop.trackCount??2,!!prop.sharedWith,!!state.selected,night,frameSamples);
                     }
                     else if(l.id==='nyc-interchange')line(f.geometry.coordinates,night?'#f5e4aa':'#594a37',3,[3,3]);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}

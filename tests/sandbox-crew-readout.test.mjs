@@ -6,6 +6,8 @@ import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
 import {normalizeLayout} from '../scenario-storage.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {connectedStopCount} from '../shared-service.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
 import {RUSH_BUDGET,TRAIN_PURCHASE} from '../rush-hour.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
@@ -423,11 +425,42 @@ test('the ordinary Add Express context warns while running or warm-paused, witho
         assert.doesNotMatch(protectedMode.pattern,/clears any waiting or onboard riders/);
         assert.doesNotMatch(protectedMode.expressButton,/express-add-context/);
     }
-    const maxed=structuredClone(live.board);
-    while(maxed.stations.length+maxed.lines.length<1000){
-        const id=10000+maxed.stations.length;
-        maxed.stations.push({id,properties:{id,name:'Unrelated'},geometry:{coordinates:[100.67,13.87]}});
+});
+
+test('ordinary Add Express describes the existing feature cap at 1,000; 999 still adds exactly one service',()=>{
+    const body=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createExpress').getText();
+    const create=ts.transpile(body+'\ncreateExpress(lines.features[0]);',{target:ts.ScriptTarget.ES2022});
+    const tick=serviceFixture({localOnly:true}).step();
+    for(const count of [999,1000]){
+        const board=structuredClone(blueCorridorLayout());
+        while(board.stations.length+board.lines.length<count){
+            const id=board.stations.length+1,i=id-7;
+            board.stations.push({type:'Feature',id,properties:{id,name:'Scenario Stop '+id,cost:25e6},
+                geometry:{type:'Point',coordinates:[100.58+(i%40)*.002,13.64+Math.floor(i/40)*.002]}});
+        }
+        const normalized=normalizeLayout(JSON.parse(JSON.stringify(board)));
+        assert.equal(normalized.stations.length+normalized.lines.length,count);
+        for(const nyc of [false,true]){
+            const report=renderCosts(normalized,tick,1,{career:false,nyc,isPlaying:false,confirmedRevision:-1});
+            assert.equal(report.expressDisabled,count===1000);
+            assert.match(report.expressButton,/aria-describedby="express-add-context">Add express service$/);
+            assert.equal(report.pattern,count===1000?
+                'Local · stops everywhere. The layout has reached its 1,000-item limit. Make room to add express.':
+                'Local · stops everywhere.');
+        }
+        for(const protection of [{career:true},{career:false,rush:true},{career:false,arl:true}]){
+            const unchanged=renderCosts(normalized,tick,1,protection);
+            assert.doesNotMatch(unchanged.pattern,/1,000-item limit/);
+            assert.equal(unchanged.expressDisabled,false);
+        }
+        const actions=[];
+        const context={lines:{features:normalized.lines},stations:{features:normalized.stations},connectedStopCount,
+            RUSH_MODE:false,isPlaying:false,nextLineId:2,simulationProgress:{budget:tick.budget},
+            updateDataSource(){actions.push('map');},updateSimulationNetwork(){actions.push('update');},
+            setSelectedLine(){actions.push('select');},showErrorBanner(){actions.push('notice');},payForConstruction(){actions.push('debit');}};
+        vm.runInNewContext(create,context);
+        assert.deepEqual(actions,count===999?['map','update','select']:[]);
+        assert.equal(context.lines.features.length,count===999?2:1);
+        assert.equal(context.simulationProgress.budget,tick.budget);
     }
-    const atLimit=renderCosts(maxed,before,1,{career:false,isPlaying:true});
-    assert.equal(atLimit.pattern,'Local · stops everywhere.');
 });
