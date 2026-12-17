@@ -85,6 +85,7 @@ let missionSignature = '';
 import {createStationFinder} from './station-finder';
 import {attachNetworkPrint} from './network-art-ui';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from './track-elevation';
+import {TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,formatDraftSpeed} from './track-speed-style';
 import './station-finder.css';
 
 const SNAP_THRESHOLD = 15; // pixels
@@ -369,7 +370,7 @@ function paintDraftOverlays(review:ReturnType<typeof placedQuote>){
             properties:{cost:c.fee,blocked:c.blocked,anchor:c.anchor,sourceId:c.id}})):[]});
     updateDataSource('blueprint-speeds',{type:'FeatureCollection',features:mode==='draw-track'?
         alignment.curves.map(c=>({type:'Feature',geometry:{type:'Point',coordinates:c.anchor},
-            properties:{speed:Math.round(c.speedKph),label:Math.round(c.speedKph)+' km/h'}})):[]});
+            properties:{speed:Math.round(c.speedKph),label:formatDraftSpeed(c.speedKph),modeledColor:trackSpeedColor(c.speedKph)}})):[]});
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
@@ -393,7 +394,7 @@ function updateCostDisplay() {
     const angles=document.querySelector<HTMLElement>('[data-alignment-review]');
     if(angles)angles.textContent=hasLine?[
         ...seekAlignment().notes,...review.reasons,
-        ...seekAlignment().curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${Math.round(c.speedKph)} km/h modeled, radius ${Math.round(c.radiusMeters)} m.`),
+        ...seekAlignment().curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${formatDraftSpeed(c.speedKph)} modeled, radius ${Math.round(c.radiusMeters)} m.`),
         ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
     ].slice(0,7).join(' '):'';
     const blockedFinish=guidance.reason!=='ready';
@@ -512,9 +513,13 @@ function togglePracticeSites() {
     });
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
 }
+const BANGKOK_STARTER_SAVE_CONFLICT='This Bangkok save changed in another tab. Nothing was built or charged. Reload to open it.';
 function startDemo(express=false) {
     if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
+    if(!RUSH_MODE&&!ARL_MODE&&draftWriteGuard?.revisionStatus()==='conflict'){
+        showErrorBanner(BANGKOK_STARTER_SAVE_CONFLICT);return;
+    }
     const sites = [
         {name:'Wang Burapha',center:demoCoordinates[0]},
         {name:'Sam Yan',center:demoCoordinates[1]},
@@ -735,6 +740,7 @@ function startBlueCorridor():StarterResult {
     const fail=(message:string):StarterResult=>{blueCorridorError.textContent=message;return {built:false,message};};
     if (!map?.getSource('lines')) return fail('The map is not ready yet.');
     if (!canStartBlueCorridor()) return fail('This starter needs an empty Bangkok layout. Your existing layout was kept.');
+    if(draftWriteGuard?.revisionStatus()==='conflict')return fail(BANGKOK_STARTER_SAVE_CONFLICT);
     blueCorridorError.textContent='';
     try {
         const saved=loadDraft(localStorage);
@@ -1302,7 +1308,7 @@ function refreshTrackSpeeds(){
         for(let i=1;i<splits.length;i++){
             const start=splits[i-1],stop=splits[i];
             const kph=Math.min(3.6*SERVICE_SPEED,...zones.filter(z=>start>=z.fromIndex&&stop<=z.toIndex).map(z=>z.speedKph));
-            const color=kph<25?'#ed5152':kph<45?'#f2a34c':kph<65?'#dfd436':'#65ca64';
+            const color=trackSpeedColor(kph);
             features.push({type:'Feature',id:`${l.id}:${i}`,geometry:{type:'LineString',coordinates:coords.slice(start,stop+1)},properties:{color,speedKph:kph,lineId:l.id}});
         }
     }
@@ -1315,7 +1321,7 @@ function renderTrackLegend(){
     if(speed||!depth)trackLegend.removeAttribute('aria-describedby');
     if(speed){
         trackLegend.innerHTML='<strong>Modeled track limits</strong>'+
-          [['#ed5152','Below 25 km/h'],['#f2a34c','25–44 km/h'],['#dfd436','45–64 km/h'],['#65ca64','65+ km/h']].map(([color,label])=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('');
+          TRACK_SPEED_BANDS.map(({color,label})=>`<div><i style="--ai-category:${color}"></i>${escapeHtml(label)}</div>`).join('');
     }else if(depth){
         trackLegend.innerHTML='<strong>Built rail elevation</strong>'+
           TRACK_ELEVATION_BANDS.map(({label,color})=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('')+
@@ -1337,7 +1343,10 @@ function handleLayerToggle() {
     if(map.getLayer('station-names'))map.setLayoutProperty('station-names','visibility',stationsToggle.checked?'visible':'none');
     map.setLayoutProperty('stations-halo', 'visibility', stationsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('station-queues', 'visibility', stationsToggle.checked ? 'visible' : 'none');
-    if(map.getLayer('lines-speed'))map.setLayoutProperty('lines-speed','visibility',tracksToggle.checked&&showSpeed?'visible':'none');
+    const showSpeedOverlay=tracksToggle.checked&&showSpeed;
+    if(map.getLayer('lines-speed'))map.setLayoutProperty('lines-speed','visibility',showSpeedOverlay?'visible':'none');
+    if(map.getLayer('blueprint-speed-dots'))map.setPaintProperty?.('blueprint-speed-dots','circle-color',
+        showSpeedOverlay?['coalesce',['get','modeledColor'],DRAFT_EDIT_SPEED_DOT]:DRAFT_EDIT_SPEED_DOT);
     refreshTrackSpeeds();renderTrackLegend();
     updateRidershipVisibility();
 
@@ -2324,10 +2333,11 @@ function renderArl(){
         const el=arlCard.querySelector(`[data-arl-${key}]`)!;
         const value=formatNumber(n);if(el.textContent!==value)el.textContent=value;
     }
+    const started=arlState.released>0;
     const button=arlCard.querySelector<HTMLButtonElement>('[data-arl-run]')!;
-    button.textContent=arlState.done?'Replay same morning':isPlaying?'Pause replay':'Run observed morning';
+    button.textContent=arlState.done?'Replay same morning':isPlaying?'Pause replay':started?'Resume observed morning':'Run observed morning';
     const indicator=arlCard.querySelector('[data-arl-stage]')!;
-    indicator.textContent=arlState.done?'REPLAY COMPLETE':isPlaying?'RUNNING':'READY';
+    indicator.textContent=arlState.done?'REPLAY COMPLETE':isPlaying?'RUNNING':started?'Paused':'READY';
 }
 function prepareArl(){
     if(isPlaying)setPlaying(false);
@@ -3684,7 +3694,7 @@ function setupMapLayers() {
     map.addLayer({id:'blueprint-conflict-fill',type:'fill',source:'blueprint-conflicts',
         paint:{'fill-color':'#d5d139','fill-opacity':.58,'fill-outline-color':'#e03f38'}});
     map.addLayer({id:'blueprint-speed-dots',type:'circle',source:'blueprint-speeds',
-        paint:{'circle-color':'#a7c93c','circle-radius':5,'circle-stroke-color':'#183120','circle-stroke-width':1}});
+        paint:{'circle-color':DRAFT_EDIT_SPEED_DOT,'circle-radius':5,'circle-stroke-color':DRAFT_SPEED_DOT_OUTLINE,'circle-stroke-width':1}});
     if(!(map instanceof SchematicMap)&&map.getStyle().glyphs)map.addLayer({
         id:'blueprint-speed-label',type:'symbol',source:'blueprint-speeds',
         layout:{'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':11,'text-offset':[0,-1.45]},

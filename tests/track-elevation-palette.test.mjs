@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {Color,createExpression,latest} from '@maplibre/maplibre-gl-style-spec';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,trackElevationColor} from '../track-elevation.ts';
+import {TRACK_SPEED_BANDS} from '../track-speed-style.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 
@@ -14,7 +15,7 @@ const segment=(source,start,end)=>{
     const a=source.indexOf(start),b=source.indexOf(end,a+start.length);
     assert.ok(a>=0&&b>a,start);return source.slice(a,b);
 };
-const packageColors={TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,trackElevationColor};
+const packageColors={TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,trackElevationColor,TRACK_SPEED_BANDS};
 const layer=segment(app,"id: 'lines-depth'","    map.addLayer({id:'lines-speed'");
 const raw=segment(layer,"'line-color':",'\n        },').trim().replace(/^'line-color':/,'').replace(/,$/,'');
 const vmStyle=vm.runInNewContext(raw,packageColors);
@@ -53,7 +54,8 @@ test('existing legend swatches and exact thresholds match the actual Simple ribb
     for(const elevation of [undefined,null,'-18',Infinity,-Infinity,NaN])both(synthetic(elevation),UNKNOWN_TRACK_ELEVATION_COLOR);
 
     const trackLegend={attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];}};
-    const context={...packageColors,trackLegend,speedToggle:{checked:false},depthToggle:{checked:true},tracksToggle:{checked:true}};
+    const escapeHtml=vm.runInNewContext(ts.transpile(segment(app,'function escapeHtml(', 'function changeFleet('))+';escapeHtml');
+    const context={...packageColors,escapeHtml,trackLegend,speedToggle:{checked:false},depthToggle:{checked:true},tracksToggle:{checked:true}};
     vm.runInNewContext(segment(app,'function renderTrackLegend(){','function handleLayerToggle()')+';renderTrackLegend();',context);
     assert.equal(trackLegend.hidden,false);
     assert.deepEqual([...trackLegend.innerHTML.matchAll(/--ai-category:(#[0-9a-f]{6})/g)].map(m=>m[1]),expected);

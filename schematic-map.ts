@@ -8,6 +8,7 @@ import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius,
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 import {trackElevationColor} from './track-elevation';
+import {DRAFT_SPEED_DOT_OUTLINE} from './track-speed-style';
 // Lightweight fallback. The same game features, hit targets and coordinates
 // drive either renderer. This map needs no WebGL or remote tiles.
 type XY = {x:number;y:number};
@@ -580,8 +581,10 @@ export class SchematicMap {
                     if(l.id.endsWith('label')||f.geometry.type!=='Point')continue;
                     const p=this.project(f.geometry.coordinates),speed=Number(prop.speed);
                     if(!Number.isFinite(speed))continue;
-                    const color=speed>=80?'#2ab859':speed>=50?'#a4c848':speed>=30?'#eab736':'#dc5847';
-                    ctx.beginPath();ctx.arc(p.x,p.y,4.1,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;ctx.strokeStyle=night?'#17191c':'#fff';ctx.stroke();
+                    const modeled=this.getLayer('lines-speed')?.layout?.visibility==='visible'&&/^#[a-f0-9]{6}$/i.test(prop.modeledColor);
+                    const color=modeled?prop.modeledColor:speed>=80?'#2ab859':speed>=50?'#a4c848':speed>=30?'#eab736':'#dc5847';
+                    ctx.beginPath();ctx.arc(p.x,p.y,4.1,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;
+                    ctx.strokeStyle=modeled?DRAFT_SPEED_DOT_OUTLINE:night?'#17191c':'#fff';ctx.stroke();
                     chip(p.x,p.y-13,String(prop.label??(speed+' km/h')),night?'#13221beb':'#fffef1ee',night?'#e6f3db':'#1d382a');continue;
                 }
                 if(l.id==='starter-preview-rail'){
