@@ -10,6 +10,7 @@ import {blueCorridorLayout} from '../blue-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {planReply} from '../journey-freshness.ts';
 import {fleetSize,MAX_FLEET,departureInterval} from '../service-fleet.ts';
+import {connectedStopCount} from '../shared-service.ts';
 import {captureMapView,schematicScaleForZoom} from '../map-handoff.ts';
 import {CityCamera} from '../city-camera.ts';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from '../track-elevation.ts';
@@ -64,7 +65,7 @@ const lifecycle=ts.transpile([
     part("        } else if (type === 'JOURNEY_PLAN_RESULT') {","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
     'globalThis.harness={hideTripMap,resumeTripView,planJourney,clearJourney,receive,requestDrive,requestFullWalk,changeFleet,changeInterval};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function view({city,journey,drive,walk,origin,destination,lines=[]}){
+function view({city,journey,drive,walk,origin,destination,lines=[],stations=[]}){
     const layers={},requests=[],ny=city==='new-york';
     const body={name:'body',isConnected:true},focus=[],controls=new Map();
     const document={body,activeElement:body};
@@ -94,7 +95,8 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
         journeyRequest:5,dispatchRevision:0,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
         ACTIVE_CITY:city,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
-        RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},mode:'none',
+        RUSH_MODE:false,CAREER_MODE:false,ARL_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},stations:{features:stations},mode:'none',
+        connectedStopCount,selectedLineId:lines[0]?.id,fareFleetRequest:0,pendingFareFleet:undefined,
         panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
         visibleLayerControl:node=>node.isConnected&&!node.hidden&&!node.disabled,
         getComputedStyle:node=>({visibility:node.hidden?'hidden':'visible'}),
@@ -714,7 +716,7 @@ test('paused Service edits and Refresh times keep exact mapped comparisons and i
     const engineRequest=engine('new-york',network);
     let next=40;
     const graph=async(type,event)=>await engineRequest(type,event,{request:next++,origin,destination});
-    const p={city:'new-york',origin,destination,lines:structuredClone(network.lines),
+    const p={city:'new-york',origin,destination,lines:structuredClone(network.lines),stations:network.stations,
         journey:await engineRequest('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{request:5,dispatchRevision:0,origin,destination}),
         drive:(await graph('PLAN_DRIVE','DRIVE_PLAN_RESULT')).road,walk:(await graph('PLAN_FULL_WALK','FULL_WALK_RESULT')).walk};
     assert.ok(p.journey.route);assert.equal(p.drive.state,'routed');assert.equal(p.walk.state,'routed');

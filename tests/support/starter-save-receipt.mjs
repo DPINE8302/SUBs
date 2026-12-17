@@ -96,7 +96,7 @@ async function run(mode){
         simulationWorker:null,nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
         draftWriteGuard:undefined,modeHint,blueCorridorError,stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,
         stationQueueObservation:null,inspectorWatch:'',rushStarted:false,completedSessionTrips:0,missionSignature:null,isPlaying:false,
-        nextLineId:1,nextStationId:1,estimateFare:null,catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,
+        nextLineId:1,nextStationId:1,estimateFare:null,pendingFareFleet:undefined,catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,
         demoButton:primary,blueCorridorCard:null,expressDemoButton:null,missionMarkup,practiceButton:new El('practice'),dispatchGuide:null,
         playBtn:new El('Run'),pauseBtn:new El('Pause'),
         updateProgressDisplay:noop,updateDataSource:noop,

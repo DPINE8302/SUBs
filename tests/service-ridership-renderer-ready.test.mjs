@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
+import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE} from '../track-speed-style.ts';
@@ -84,7 +85,7 @@ function sceneFixture(city,layout,observed){
         },getElementById:()=>null,createElement:()=>({getContext:()=>null}),
     };
     const noop=()=>{};
-    const ctx={SchematicMap,document,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,NYC_MODE:city==='new-york',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
+    const ctx={SchematicMap,document,indexTrackStops,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,NYC_MODE:city==='new-york',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
         ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,nycDemandState:'ready',
         mode:'none',leftPanelMode:'route-details',panelOpen:true,mapRidership:true,mapQueueSignature:'',
         selectedLineId:layout.lines[0].id,selectedStationId:null,stations:{features:layout.stations},lines:{features:layout.lines},

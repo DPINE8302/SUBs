@@ -40,7 +40,7 @@ function exercise(action,{paused=false,reserve=opening,at=160}={}){
    playBtn:button(),pauseBtn:button(),buildTrackBtn:button(),buildStationBtn:button(),deleteBtn:button(),
    document:{querySelector:()=>null,getElementById:()=>options,activeElement:canvas},map:{getLayer:()=>true,getCanvas:()=>canvas},
    uiContainer:{dataset:{},querySelectorAll:()=>[]},matchMedia:()=>({matches:false}),costDisplay:null,
-   hoverStationId:null,selectedStationId:null,selectedLineId:null,stationService:null,inspectorWatch:'',catchmentDemand:{},estimateFare:{},nextStationId:4,
+   hoverStationId:null,selectedStationId:null,selectedLineId:null,stationService:null,inspectorWatch:'',catchmentDemand:{},estimateFare:{},pendingFareFleet:undefined,nextStationId:4,
    simulationWorker:{postMessage:m=>{packets.push(structuredClone(m));send(m.type,m.payload);}},
    previewRushSetup,rushStarterLayout,connectedTrackCount,normalizeProgress,normalizeLayout,
    showPanel(v){ctx.panelOpen=v;},storeLayout(){saves.push({layout:layout(),progress:structuredClone(ctx.simulationProgress)});return 'saved';},

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
+import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
@@ -123,7 +124,7 @@ function renderCosts(board,tick,id,{
     vm.runInNewContext(appRenderer,{
         CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:1,
-        routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
+        indexTrackStops,routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
         operatingSpend:tick.operatingSpend,stationOverhead:tick.stationOverhead,lineAccounts:tick.lineAccounts,
         transfersDelivered:tick.transfersDelivered,serviceCounts:services,lineRidership:tick.dailyLineRidership,

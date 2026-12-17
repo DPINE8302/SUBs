@@ -176,6 +176,7 @@ let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
 let rushBaselineObserved:string|null|undefined;
 let rushBaselineInThisTabOnly=false;
+let rushResetErased=false;
 let rushCompared=false;
 let rushCapitalBudget=RUSH_BUDGET;
 let rushStarted=false;
@@ -191,6 +192,8 @@ let transfersDelivered=0;
 let fareReceipts=0;
 let servicePayments=0;
 let estimateFare=emptyFareComparison();
+let fareFleetRequest=0;
+let pendingFareFleet:{revision:number;id:number|string;request:number;count:number}|undefined;
 let mappedBuildings:unknown;
 let catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
@@ -980,6 +983,7 @@ function updateSimulationNetwork(persist = true, additive = false):SaveOutcome {
         return 'skipped';
     }
     estimateFare=emptyFareComparison();
+    pendingFareFleet=undefined;
     const mappedSource=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?catchmentDemand.source:"loading";
     catchmentDemand={stops:0,attempts:0,rail:0,source:mappedSource};
     simulationRevision++;
@@ -2476,8 +2480,10 @@ function escapeHtml(text: unknown): string {
 
 function changeFleet(line:Feature<LineString>,delta:number){
     if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
-    const count=fleetSize(line.properties.fleet)+delta;
-    if(count<1||count>MAX_FLEET||rushState.done)return;
+    const current=fleetSize(line.properties.fleet),count=current+delta;
+    if(!Number.isSafeInteger(count)||count===current||count<1||count>MAX_FLEET||rushState.done)return;
+    const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+    if(sandbox&&(line.id===undefined||line.id!==selectedLineId||!lines.features.includes(line)||connectedStopCount(stations.features,line)<2))return;
     if(RUSH_MODE&&delta>0){
         if(simulationProgress.budget<TRAIN_PURCHASE){
             showErrorBanner('Not enough money for another train in this challenge.');
@@ -2488,7 +2494,12 @@ function changeFleet(line:Feature<LineString>,delta:number){
     line.properties.fleet=count;
     fleetChangeMessage=count<(serviceCounts[String(line.id)]?.active??count)
         ? 'Trains leave service at a terminal after everyone gets off.' : '';
-    simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
+    if(sandbox&&line.id!==undefined){
+        const edit={id:line.id,count,revision:simulationRevision,request:++fareFleetRequest};
+        simulationWorker.postMessage({type:'SET_FLEET',payload:edit});
+        pendingFareFleet=edit;
+        estimateFare=emptyFareComparison();
+    }else simulationWorker.postMessage({type:'SET_FLEET',payload:{id:line.id,count}});
     invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
@@ -2501,7 +2512,7 @@ function recordRushResult(score:RushScore){
         rushBaseline=run;
         rushBaselineInThisTabOnly=true;
         try{
-            if(draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null){
+            if(!rushResetErased&&draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null){
                 const raw=JSON.stringify(run);
                 localStorage.setItem(RUSH_BASELINE_KEY,raw);
                 rushBaselineObserved=raw;
@@ -2783,9 +2794,10 @@ function initializeRushBaseline(){
     }catch{/* Keep the local run available, without assuming unreadable storage is empty. */}
 }
 
-function resetRushChallenge(report=showErrorBanner){
+function resetRushChallenge(report=showErrorBanner,complete=()=>{}){
     const blocked='Could not check the local challenge. Nothing was reset.';
     const changed='Rush setup or comparison changed in another tab. Nothing was reset. Export any layout you want to keep, then reload before resetting.';
+    const partial='The setup slot was cleared, but the comparison could not be cleared.';
     if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||suppressSave){report(blocked);return;}
     const setup=draftWriteGuard?.revisionStatus();
     if(setup==='conflict'){report(changed);return;}
@@ -2793,17 +2805,29 @@ function resetRushChallenge(report=showErrorBanner){
     try{
         if(localStorage.getItem(RUSH_BASELINE_KEY)!==rushBaselineObserved){report(changed);return;}
     }catch{report(blocked);return;}
-    // Like normal Web Storage saves, this check protects observable conflicts, not an atomic transaction.
+
+    const currentSetup=draftWriteGuard?.revisionStatus();
+    if(currentSetup!=='current'){report(currentSetup==='conflict'?changed:blocked);return;}
+    try{localStorage.removeItem(DRAFT_KEY);}
+    catch{report('Could not clear the Rush Hour setup. Nothing was reset.');return;}
+
+    // Recheck after the first removal. Never roll anything back over a peer's newer data.
     try{
-        suppressSave=true;
-        localStorage.removeItem(DRAFT_KEY);
+        if(localStorage.getItem(DRAFT_KEY)!==null||localStorage.getItem(RUSH_BASELINE_KEY)!==rushBaselineObserved){
+            report(partial+' Rush Hour data changed in another tab. Reload to check.');return;
+        }
         localStorage.removeItem(RUSH_BASELINE_KEY);
-        window.location.reload();
-    }catch{suppressSave=false;report('Could not reset the local challenge.');}
+    }catch{report(partial+' Reload to check.');return;}
+
+    // A denied or delayed reload must not bring either erased record back from this tab.
+    rushResetErased=true;
+    suppressSave=true;
+    complete();
+    try{window.location.reload();}catch{/* Keep the erased receipt and outgoing writes suppressed. */}
 }
 
 function openRushReset(){
-    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||suppressSave||document.getElementById('rush-reset-confirmation'))return;
+    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||(suppressSave&&!rushResetErased)||document.getElementById('rush-reset-confirmation'))return;
     const openedGuard=draftWriteGuard,openedComparison=rushBaselineObserved;
     const dialog=document.createElement('dialog');
     dialog.id='rush-reset-confirmation';
@@ -2820,6 +2844,14 @@ function openRushReset(){
     const confirm=dialog.querySelector<HTMLButtonElement>('[data-reset-confirm]')!;
     const error=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
     const report=(message:string)=>{error.textContent=message;error.hidden=false;};
+    const showErased=()=>{
+        const owned=document.activeElement===confirm;
+        confirm.disabled=true;
+        cancel.textContent='Close';
+        report('Rush Hour setup and first-run comparison were erased. Reload the page to start fresh.');
+        if(owned)cancel.focus();
+    };
+    if(rushResetErased)showErased();
     cancel.onclick=()=>dialog.close();
     dialog.onclose=()=>dialog.remove();
     confirm.onclick=event=>{
@@ -2828,7 +2860,7 @@ function openRushReset(){
             report('Rush setup or comparison changed while this dialog was open. Nothing was reset. Close it and check the current setup.');
             return;
         }
-        resetRushChallenge(report);
+        resetRushChallenge(report,showErased);
     };
     dialog.showModal();cancel.focus();
 }
@@ -3042,6 +3074,7 @@ function renderFareComparison(container:HTMLElement){
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
+    const stopPattern=line?serviceStopPattern(line):null;
     const returnStop=stationServiceStop();
     // Imports can replace every feature without changing IDs or vertex counts.
     const lineSignature = JSON.stringify([simulationRevision, selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length]),returnStop?.id,returnStop?.properties.name]);
@@ -3154,11 +3187,8 @@ function renderRouteDetailsPanel() {
             displayedId!==undefined&&displayedId===selectedLineId?lines.features.find(f=>f.id===displayedId):undefined;
         const fleetCard=container.querySelector('.fleet-card');
         if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
-        if(line){
-            const byPosition=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
-            const all=[...new Set(line.geometry.coordinates.map(c=>byPosition.get(c.join(','))).filter(Boolean))];
-            const calls=line.properties.sharedWith&&all.length>2?[all[0],all.at(-1)!]:all;
-            attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:event=>{
+        if(line&&stopPattern){
+            attachLineWorkspaces(container,stopPattern.stationsOnLine.map(station=>({label:String(station.properties.name),use:event=>{
                 if(station.id===undefined||!map)return;
                 const owner=map,revision=simulationRevision,request={};
                 pendingServiceStopFit=request;
@@ -3276,8 +3306,8 @@ function renderRouteDetailsPanel() {
         });
     };
     updateFundingDisplay();
-    if (!line) {restoreServiceFocus();return;}
-    const {localStops,stationsOnLine}=serviceStopPattern(line);
+    if (!line||!stopPattern) {restoreServiceFocus();return;}
+    const {localStops,stationsOnLine}=stopPattern;
     const count = fleetSize(line.properties.fleet);
     const observedService=serviceCounts[String(line.id)];
     const running=observedService??{active:0,retiring:0};
@@ -3342,9 +3372,21 @@ function renderRouteDetailsPanel() {
     restoreServiceFocus();
 }
 function serviceStopPattern(line:Feature<LineString>){
-    const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
-    const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
-    const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
+    // Imported layouts can contain co-located platforms. Use the Worker's
+    // numeric-id enumeration and first exact anchor, not the last saved record.
+    const stationsById:Record<string,Feature<Point>>=Object.create(null);
+    for(const station of stations.features)stationsById[station.properties.id]=station;
+    const anchors=indexTrackStops(Object.values(stationsById).map(s=>({id:s.properties.id,coords:s.geometry.coordinates})));
+    const localStops:Feature<Point>[]=[];
+    const seen=new Set<number|string>();
+    for(const [lng,lat] of line.geometry.coordinates){
+        const anchor=anchors.get(lng+','+lat);
+        if(!anchor||seen.has(anchor.id))continue;
+        seen.add(anchor.id);
+        localStops.push(stationsById[anchor.id]);
+    }
+    const stationsOnLine=Number.isInteger(line.properties.sharedWith)&&localStops.length>=3?
+        [localStops[0],localStops[localStops.length-1]]:localStops;
     return {localStops,stationsOnLine};
 }
 function publishServiceRidership(line:Feature<LineString>,stationsOnLine:Feature<Point>[]){
@@ -4957,11 +4999,15 @@ function initSimulationWorker() {
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
+            const fleetAck=e.data.fleetAck,edit=pendingFareFleet;
+            if(edit&&fleetAck&&edit.revision===e.data.revision&&fleetAck.id===edit.id&&
+                fleetAck.request===edit.request&&fleetAck.count===edit.count)pendingFareFleet=undefined;
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
         } else if (type === 'TICK') {
             if (payload.revision !== simulationRevision) return;
+            if(RUSH_MODE&&rushResetErased)return;
             const { trains: trainData, simTime, stationQueues, totalRidership, budget, cashflowPerHour, avgWaitTime, dailyStationRidership, dailyLineRidership } = payload;
             transfersDelivered=payload.transfersDelivered??0;
             fareReceipts=payload.fareReceipts??0;
@@ -4969,7 +5015,8 @@ function initSimulationWorker() {
             if(payload.nycDemand)nycConnectedChoices=payload.nycDemand.mappedAlternatives===true;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
-            if(payload.fareComparison)estimateFare=payload.fareComparison;
+            // Earlier same-revision ticks can still be queued when service is paused.
+            if(payload.fareComparison&&!pendingFareFleet)estimateFare=payload.fareComparison;
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);
