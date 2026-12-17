@@ -187,24 +187,37 @@ export function createDraftWriteGuard(storage:Pick<Storage,'getItem'|'setItem'>)
     };
 }
 
-export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
-    const careerKeys=new Set([careerSaveKey('bangkok'),careerSaveKey('new-york')]);
-    const draftKeys=[SANDBOX_DRAFT_KEY,CITY_SANDBOX_NYC,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,...careerKeys];
-    const legacyKeys=[
+const RESET_CAREER_KEYS=new Set([careerSaveKey('bangkok'),careerSaveKey('new-york')]);
+const RESET_DRAFT_KEYS=[SANDBOX_DRAFT_KEY,CITY_SANDBOX_NYC,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,...RESET_CAREER_KEYS];
+function resetLegacyKeys(){
+    return [
         RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
         'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1',
     ];
+}
+export function captureGameReset(storage:Pick<Storage,'getItem'>,activeWriter:boolean):ReadonlyMap<string,string|null>{
+    return new Map([...RESET_DRAFT_KEYS,...resetLegacyKeys()]
+        .filter(key=>!activeWriter||key!==DRAFT_KEY).map(key=>[key,storage.getItem(key)]));
+}
+export class ResetConfirmationChanged extends Error {}
+
+export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now(),
+    confirmed?:ReadonlyMap<string,string|null>){
+    const legacyKeys=resetLegacyKeys();
     // Obtain every original value before the first write. A blocked browser read
     // is different from an unsupported payload: the latter can still be recovered verbatim.
-    const originals=new Map([...draftKeys,...legacyKeys].map(key=>[key,storage.getItem(key)]));
+    const originals=new Map([...RESET_DRAFT_KEYS,...legacyKeys].map(key=>[key,storage.getItem(key)]));
+    if(confirmed)for(const [key,raw] of confirmed){
+        if(originals.get(key)!==raw)throw new ResetConfirmationChanged();
+    }
     let resetAt=now;
-    for(const key of draftKeys){
+    for(const key of RESET_DRAFT_KEYS){
         try{resetAt=Math.max(resetAt,(parseDraft(originals.get(key)??null)?.savedAt??0)+1);}catch{}
     }
     const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
     const changes=new Map<string,string|null>();
-    for(const key of draftKeys){
-        const progress=careerKeys.has(key)
+    for(const key of RESET_DRAFT_KEYS){
+        const progress=RESET_CAREER_KEYS.has(key)
             ? {simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}
             : key===CITY_SANDBOX_NYC ? {...INITIAL_PROGRESS,simTime:25200} : blank.progress;
         changes.set(key,JSON.stringify({...blank,progress}));

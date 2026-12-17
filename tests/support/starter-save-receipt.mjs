@@ -24,7 +24,7 @@ assert.ok(storageListener,'actual shared-save listener');
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const raw=ts.transpile([
     ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT'].map(decl),
-    ...['main','storeLayout','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','canStartBlueCorridor','setPlaying','payForConstruction',
+    ...['main','storeLayout','runManualSave','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','canStartBlueCorridor','setPlaying','payForConstruction',
         'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
         'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
     intro,storageListener,
@@ -35,7 +35,13 @@ async function run(mode){
     const peer=JSON.stringify({version:2,savedAt:1,layout:{lines:[],stations:[]},progress:{simTime:25240,budget:4e9}});
     const late=['late-peer','late-event','dismissed'].includes(mode);
     let quota=['persistent','transient','focused','saved-peer'].includes(mode)||late,active=null,doc;
-    const store={getItem:k=>ledger.get(k)??null,setItem(k,v){
+    let startupDenied=mode.startsWith('startup-recovered');
+    const reads=[];
+    const store={getItem:k=>{
+        reads.push(k);
+        if(startupDenied&&k===saves.DRAFT_KEY)throw new DOMException('Synthetic startup read denied','SecurityError');
+        return ledger.get(k)??null;
+    },setItem(k,v){
         writes.push({key:k,failed:quota});if(quota)throw new DOMException('Synthetic quota exceeded','QuotaExceededError');ledger.set(k,v);
     }};
     class El{
@@ -93,7 +99,7 @@ async function run(mode){
         map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},
         document:doc,MutationObserver:class{observe(){}},
         mode:'none',panelOpen:false,leftPanelMode:'construction',lines:{features:[]},stations:{features:[]},simulationRevision:0,
-        simulationWorker:null,nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
+        simulationWorker:null,setTimeout:()=>0,pendingSandboxFare:undefined,setLeftPanelMode:noop,drawingLinePoints:[],blueprintMemory:{summary:null},nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
         draftWriteGuard:undefined,modeHint,blueCorridorError,stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,
         stationQueueObservation:null,inspectorWatch:'',rushStarted:false,completedSessionTrips:0,missionSignature:null,isPlaying:false,
         nextLineId:1,nextStationId:1,estimateFare:null,pendingFareReset:undefined,catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,
@@ -118,6 +124,60 @@ async function run(mode){
     const title=brief.querySelector('[data-dispatch-title]');
     const receipt=()=>doc.getElementById('metro-starter-save');
     const receiptText=()=>receipt()?.querySelector('span').textContent??null;
+    if(startupDenied){
+        const initial=ctx.state();
+        assert.equal(initial.guard,undefined);
+        assert.match(initial.note,/This tab won’t save/);
+        const other=saves.CAREER_MODE?saves.SANDBOX_DRAFT_KEY:'unrelated-mode';
+        const peerText=JSON.stringify({
+            version:2,savedAt:1000,layout:blue.blueCorridorLayout(),progress:{simTime:25200,budget:3e9},
+        });
+        ledger.set(other,peerText);
+        if(mode==='startup-recovered-existing')ledger.set(saves.DRAFT_KEY,peerText);
+        startupDenied=false;
+        reads.length=0;
+        start.focus();start.onclick();
+        const after=ctx.state();
+        assert.equal(after.guard,undefined);
+        assert.equal(ledger.get(other),peerText);
+        assert.ok(!reads.includes(other));
+        assert.deepEqual(writes,[]);
+        const commands=worker[0].posts.filter(m=>['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START'].includes(m.type)).map(m=>m.type);
+        if(mode==='startup-recovered-existing'){
+            assert.ok(saves.CAREER_MODE&&city.ACTIVE_CITY==='bangkok');
+            assert.equal(saves.DRAFT_KEY,'metro-atlas.bangkok.career.v1');
+            assert.equal(after.stops,0);
+            assert.equal(after.built,0);
+            assert.equal(after.progress.budget,initial.progress.budget);
+            assert.equal(after.playing,false);
+            assert.equal(active,start);
+            assert.deepEqual(commands,[]);
+            assert.equal(ledger.get(saves.DRAFT_KEY),peerText);
+            assert.equal(receipt(),null);
+            const message='A layout is already saved for this mode. Reload to restore it. It has not been replaced.';
+            assert.equal(blueCorridorError.textContent,message);
+            assert.equal(brief.querySelector('#first-briefing-status').textContent,message);
+            return {mode,slot:saves.DRAFT_KEY,notice:message,writeAttempts:writes.length,commands};
+        }
+        assert.equal(after.playing,true);
+        assert.equal(after.stops,6);
+        assert.equal(active,title);
+        assert.deepEqual(commands,['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START']);
+        const label=receipt().querySelector('span');
+        const message='The starter was built, but it was not saved. This tab can’t save. Export tracks and stations before reloading.';
+        assert.equal(label.textContent,message);
+        assert.equal(receipt().attrs.role,'status');
+        ctx.runManualSave();
+        assert.match(doc.getElementById('metro-manual-save').querySelector('span').textContent,/Save failed/);
+        worker[0].onmessage({data:{type:'CHECKPOINT',payload:{revision:after.revision,progress:after.progress,reason:'build'}}});
+        assert.equal(active,title);
+        assert.equal(label.textContent,message);
+        assert.equal(label.textWrites,1);
+        assert.equal(mounts.filter(id=>id==='metro-starter-save').length,1);
+        assert.equal(ledger.has(saves.DRAFT_KEY),false);
+        assert.deepEqual(writes,[]);
+        return {mode,slot:saves.DRAFT_KEY,notice:message,writeAttempts:writes.length,commands};
+    }
     assert.equal(ctx.state().guard,'current');assert.equal(writes.length,0);
     start.focus();start.onclick();
     const after=ctx.state();
@@ -202,5 +262,8 @@ async function run(mode){
         saved:expectedSaved,writeAttempts:writes.length,receipt:initialReceipt,lastReceipt:finalText,focus:active.name,mounts,commands,slot:saves.DRAFT_KEY};
 }
 const result=[];
-for(const mode of ['healthy','persistent','transient','focused','raced','skipped','late-peer','late-event','dismissed','saved-peer'])result.push(await run(mode));
+if(search.includes('fixture=recovered')){
+    result.push(await run('startup-recovered'));
+    if(saves.CAREER_MODE&&city.ACTIVE_CITY==='bangkok')result.push(await run('startup-recovered-existing'));
+}else for(const mode of ['healthy','persistent','transient','focused','raced','skipped','late-peer','late-event','dismissed','saved-peer'])result.push(await run(mode));
 console.log(JSON.stringify({city:city.ACTIVE_CITY,scope:'actual first-dispatch, app persistence and checkpoint handlers; synthetic DOM, browser store and Worker event delivery',result},null,2));

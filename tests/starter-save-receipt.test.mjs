@@ -11,3 +11,14 @@ for(const city of ['bangkok','new-york'])test(city+' starter reports only observ
     assert.equal(proof.city,city);
     assert.equal(proof.result.length,10);
 });
+
+for(const city of ['bangkok','new-york'])for(const career of [false,true]){
+    test(city+' '+(career?'Career':'Sandbox')+' distinguishes a tab without an adopted writer from a retryable save',()=>{
+        const query='?city='+city+'&map=simple'+(career?'&rules=career':'')+'&fixture=recovered';
+        const proof=JSON.parse(execFileSync(process.execPath,['--experimental-strip-types',fixture,root,query]));
+        assert.equal(proof.city,city);
+        assert.deepEqual(proof.result.map(row=>row.mode),city==='bangkok'&&career
+            ?['startup-recovered','startup-recovered-existing']:['startup-recovered']);
+        assert.ok(proof.result.every(row=>row.writeAttempts===0));
+    });
+}

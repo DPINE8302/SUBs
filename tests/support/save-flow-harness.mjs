@@ -116,12 +116,25 @@ if(spec.operation==='fit'){
     listeners.pagehide?.();
 }else if(spec.operation==='reset'){
     if(spec.running)vars.isPlaying=true;
+    if(spec.openFault)fault=spec.openFault;
     if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
+    if(spec.openFault)fault=undefined;
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
     if(spec.choice==='confirm'){
+        if(spec.confirmFault)fault=spec.confirmFault;
         if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+        if(spec.siblingPeer){
+            if(spec.siblingPeer.raw===null)data.delete(spec.siblingPeer.key);
+            else data.set(spec.siblingPeer.key,spec.siblingPeer.raw);
+        }
+        if(spec.liveProgress){vars.simulationProgress=spec.liveProgress;vars.storeLayout();}
         const confirm=dialog?.querySelector('[data-reset-confirm]');
         confirm.focus();confirm.onclick();
+        if(spec.reopen){
+            dialog?.querySelector('[data-reset-cancel]').onclick();
+            draftStatus.successor?.children[0]?.onclick();
+            confirm.focus();confirm.onclick();
+        }
         if(spec.repeatConfirm){
             confirm.onclick();
             dialog?.querySelector('[data-reset-cancel]').onclick();
