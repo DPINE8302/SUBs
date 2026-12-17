@@ -433,6 +433,8 @@ function updateCostDisplay() {
         if(moveDraftHandle>=0&&moveDraftHandle<drawingLinePoints.length){
             const moveHint=`Tap the new position for handle ${moveDraftHandle+1}.`;
             instructions=guidance.reason==='ready'||guidance.reason==='points'?moveHint:`${instructions} ${moveHint}`;
+        }else if(drawingLinePoints.length>=500&&guidance.reason!=='ready'){
+            instructions+=' 500-point limit. Undo to add more.';
         }
         if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
         if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
@@ -2039,6 +2041,12 @@ function onMapMouseMove(e: any) {
     if (mode !== 'draw-track') return;
 
     const canvas = map.getCanvas();
+    if(moveDraftHandle<0&&drawingLinePoints.length>=500){
+        // There is no append target to guide; Move still uses its existing snap feedback.
+        clearStationHover();
+        if(canvas.style.cursor==='pointer')canvas.style.cursor='crosshair';
+        return;
+    }
     const nearest = nearestBuildStation(e.point);
     let snappedPoint = [e.lngLat.lng, e.lngLat.lat];
     
@@ -2165,7 +2173,7 @@ function onMapClick(e: any) {
 
         const previous = drawingLinePoints.at(-1),move=moveDraftHandle;
         if(move<0&&previous&&turfDistance(previous,finalPoint)<1)return;
-        if(move<0&&drawingLinePoints.length>=500){modeHint.textContent='500 points reached. Edit or split this blueprint.';return;}
+        if(move<0&&drawingLinePoints.length>=500)return; // The current map status already explains the limit.
         try{
             const next=editTrackDraft(drawingLinePoints,move<0?{kind:'append',point:finalPoint}:{kind:'move',index:move,point:finalPoint});
             draftUndo.push(drawingLinePoints);if(draftUndo.length>32)draftUndo.shift();
@@ -2446,7 +2454,7 @@ function handleImportScenario() {
             if(attempt!==latestImportSelection)return;
             try {
                 const scenario = normalizeLayout(JSON.parse(event.target.result as string));
-                loadScenario(scenario);
+                loadScenario(scenario,false,'file-import');
             } catch (error) {
                 draftStatus.textContent = error instanceof Error ? error.message : 'Could not import this layout.';
             }
@@ -2456,7 +2464,7 @@ function handleImportScenario() {
     input.click();
 }
 
-function loadScenario(scenario: Layout, restoring = false):SaveOutcome {
+function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'):SaveOutcome {
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
     const replacesStop=(id:number|string)=>{
@@ -2486,10 +2494,18 @@ function loadScenario(scenario: Layout, restoring = false):SaveOutcome {
     // Update map and simulation
     updateDataSource('lines', lines);
     updateDataSource('stations', stations);
+    const importedRevision=origin==='file-import'&&!restoring&&!RUSH_MODE?simulationRevision+1:null;
     const saved=updateSimulationNetwork(!restoring);
 
     if(hadStationService&&leftPanelMode==='route-details')renderRouteDetailsPanel();
     if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
+    // A paused imported layout has no current train positions until its first tick.
+    // Forget the old positions even if this applied layout could not be saved.
+    if(simulationRevision===importedRevision&&lines.features===scenario.lines&&
+        stations.features===scenario.stations&&trains.features.length){
+        trains.features=[];
+        updateDataSource('trains',trains);
+    }
     return saved;
 }
 

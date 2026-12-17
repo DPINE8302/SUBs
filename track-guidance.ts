@@ -6,5 +6,6 @@ export function trackGuidance(s:State){
     if(s.surveyPending)return {reason:'survey',priceLabel:'Surveying…',instructions:'Surveying. Finish becomes available once this alignment has a valid quote.'};
     if(s.overBudget)return {reason:'budget',priceLabel:'Over budget',instructions:'The quote exceeds your balance. Shorten the line or try another construction method.'};
     if(!s.ready)return {reason:'unavailable',priceLabel:'Quote unavailable',instructions:'The alignment needs revision before it can be built.'};
-    return {reason:'ready',priceLabel:'',instructions:`${s.points} points placed. Finish to build, or add another point.`};
+    return {reason:'ready',priceLabel:'',instructions:s.points>=500?'500-point limit. Finish, move a handle, or undo.':
+        `${s.points} points placed. Finish to build, or add another point.`};
 }
