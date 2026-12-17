@@ -1018,7 +1018,7 @@ function renderStationDetails(){
         })).filter(x=>x.m<=900).sort((a,b)=>a.m-b.m).slice(0,4);
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
-          <div><h3>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.length>1?'Interchange':'Station'}</small></div>
+          <div><h3 tabindex="-1" data-station-heading>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.length>1?'Interchange':'Station'}</small></div>
           <p><strong data-station-queue hidden></strong> <small data-station-queue-label>Count pending</small></p></div>
           <div class="station-services">${routes.map(line=>{
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
@@ -2957,6 +2957,8 @@ function renderUI() {
                 const alreadySelected=selectedStationId===id;
                 selectStationForInspection(id);
                 setLeftPanelMode('station-details');renderStationDetails();
+                stationDetailsPanel.scrollTop=0;
+                stationDetailsPanel.querySelector<HTMLElement>('[data-station-heading]')?.focus({preventScroll:true});
                 const [lng,lat]=stop.geometry.coordinates;
                 requestAnimationFrame(()=>{
                     if(selectedStationId!==id||!panelOpen||leftPanelMode!=='station-details'||!stations.features.includes(stop))return;
@@ -2965,7 +2967,6 @@ function renderUI() {
                     const padding=compact?{top:62,bottom:Math.min(230,Math.round(innerHeight*.31)),left:24,right:54}:{top:90,bottom:95,left:345,right:45};
                     if(!alreadySelected)map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
                         padding,duration:0,retainPadding:false,maxZoom:15});
-                    stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')?.focus({preventScroll:true});
                 });
             }else{
                 const point:Point={type:'Point',coordinates:[...stop.geometry.coordinates]};

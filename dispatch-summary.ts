@@ -3,9 +3,10 @@ export type DispatchReliability={onTime:number;late:number;canceled:number;pendi
 /** Terminal release, not train arrival or total passenger delay. */
 export function terminalSummary(interval:number,missed:number|undefined,reliability:DispatchReliability|undefined,number:(n:number)=>string=String){
     if(!interval)return 'Auto release at terminals; no reserved slots.';
-    if(!reliability)return number(missed??0)+' slots not dispatched on time.';
+    const scope='Terminal departures under this timetable: ';
+    if(!reliability)return scope+number(missed??0)+' slots not dispatched on time.';
     const {onTime,late,canceled,pending}=reliability;
-    return 'Terminal slots: '+number(onTime)+' on time · '+number(late)+' released late · '+number(canceled)+' canceled · '+number(pending)+' still held.';
+    return scope+number(onTime)+' on time · '+number(late)+' released late · '+number(canceled)+' canceled · '+number(pending)+' still held.';
 }
 
 export function departureTiming(passed:number|undefined){
