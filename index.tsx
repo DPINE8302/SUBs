@@ -251,6 +251,14 @@ function formatLedger(value:number,signed=false) {
     return sign+'$'+Math.abs(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 }
 
+function formatBudget(value:number) {
+    if(CAREER_MODE){
+        const cents=Math.round(value*100);
+        if(cents!==0&&Math.abs(cents)<100)return formatLedger(cents/100);
+    }
+    return formatCurrency(value);
+}
+
 function formatNumber(value: number) {
     return new Intl.NumberFormat('en-US').format(value);
 }
@@ -441,7 +449,7 @@ function updateProgressDisplay() {
     const minute = Math.floor((simTime % 3600) / 60);
     timeDisplay.textContent = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     timeDisplay.title='Day '+day+' · 1 real second ≈ '+gameMinutesPerRealSecond(playbackPace)+' game minutes';
-    budgetDisplay.textContent=formatCurrency(budget);
+    budgetDisplay.textContent=formatBudget(budget);
     if(mode==='draw-track'&&drawingLinePoints.length>=2&&costDisplay?.dataset.quoteTotal){
         const over=costDisplay.dataset.waterBlocked!=='true'&&Number(costDisplay.dataset.quoteTotal)>budget;
         if(String(over)!==costDisplay.dataset.overBudget)updateCostDisplay();
@@ -452,6 +460,7 @@ function updateProgressDisplay() {
     if(farePicker&&farePicker.value!==activeFare)farePicker.value=activeFare;
     for(const item of document.querySelectorAll('[data-ledger-budget]'))
         if(item.textContent!==budgetDisplay.textContent)item.textContent=budgetDisplay.textContent;
+    clearResolvedStationBudgetHint(budget);
 }
 function payForConstruction(cost: number) {
     if(CAREER_MODE)cost=Math.round(cost*100)/100;
@@ -854,6 +863,22 @@ function renderBlueprintMemory(){
     const note=`Unbuilt track paused · ${summary.points} point${summary.points===1?'':'s'}${summary.canRedo?' · redo available':''}`;
     if(title.textContent!==note)title.textContent=note;
 }
+function stationPlacementHint(){
+    return stations.features.length>=2&&!lines.features.length
+        ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
+        : 'Tap a location on the map to place a station.';
+}
+
+function clearResolvedStationBudgetHint(budget:number){
+    if(mode!=='place-station'||budget<STATION_BUILD_COST||!mapHint)return;
+    const refusal=mapHint.dataset.stationBudgetRefusal;
+    if(refusal===undefined)return;
+    delete mapHint.dataset.stationBudgetRefusal;
+    const hint=stationPlacementHint();
+    if(mapHint.textContent===refusal)mapHint.textContent=hint;
+    if(modeHint?.textContent===refusal)modeHint.textContent=hint;
+}
+
 function updateDrawingUIState() {
     renderBlueprintMemory();
     if(finder)finder.trigger.disabled=!map?.getSource('stations')||mode!=='none';
@@ -876,9 +901,7 @@ function updateDrawingUIState() {
             ? 'Add another station to grow the network, or tap Analyze to inspect a route.'
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
-        'place-station': stations.features.length>=2&&!lines.features.length
-            ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
-            : 'Tap a location on the map to place a station.',
+        'place-station': stationPlacementHint(),
         delete: 'Tap an existing track or station to remove it.',
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
@@ -886,7 +909,10 @@ function updateDrawingUIState() {
     if(mode!=='draw-track'){
         if(modeHint.textContent!==hints[mode])modeHint.textContent=hints[mode];
         const mapText=mode==='none'?(blueprintMemory.summary?'Unbuilt track paused. Open Build to resume.':RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
-        if(mapHint&&mapHint.textContent!==mapText)mapHint.textContent=mapText;
+        if(mapHint&&mapHint.textContent!==mapText){
+            delete mapHint.dataset.stationBudgetRefusal;
+            mapHint.textContent=mapText;
+        }
     }
     uiContainer.dataset.tool=mode;
     uiContainer.dataset.network=lines.features.length?'yes':'no';
@@ -1537,6 +1563,16 @@ function mapJourneyPoints(){
     updateDataSource('journey-points',{type:'FeatureCollection',features});
 }
 
+function hasVisibleJourneyAlternative(){
+    if(!journeyResult||!journeyOrigin||!journeyDestination||tripChecking||tripNeedsRefresh)return false;
+    const hasPath=(result:DriveRoute|WalkJourney|null|undefined)=>{
+        const points=result?.state==='routed'?result.coords:[];
+        return points.length>1&&points.some(([lng,lat])=>lng!==points[0][0]||lat!==points[0][1]);
+    };
+    return (driveVisible&&!drivePending&&hasPath(driveResult))||
+        (fullWalkVisible&&!fullWalkPending&&hasPath(fullWalk));
+}
+
 type JourneyFocusMap=SchematicMap&{focusJourney:()=>boolean};
 function canFitSchematicJourney(value:unknown):value is JourneyFocusMap{
     return value instanceof SchematicMap&&'focusJourney' in value&&typeof value.focusJourney==='function';
@@ -1544,25 +1580,35 @@ function canFitSchematicJourney(value:unknown):value is JourneyFocusMap{
 function syncJourneyFitCapability(){
     const fit=journeyPlannerPanel?.querySelector<HTMLButtonElement>('.journey-map-controls .sf-fit');
     if(!fit)return;
-    if(canFitSchematicJourney(map)){
+    const alternative=fit.dataset.journeyFitAlternative!==undefined;
+    if(canFitSchematicJourney(map)&&(!alternative||hasVisibleJourneyAlternative())){
         fit.dataset.compactFit='true';
-    }else if(fit.dataset.compactFit==='true'){
-        if(panelOpen&&leftPanelMode==='journey-planner'&&document.activeElement===fit&&matchMedia('(max-width:1099px)').matches){
-            journeyPlannerPanel.querySelector<HTMLButtonElement>('.journey-map-controls .trip-refresh-button')?.focus({preventScroll:true});
+        if(alternative)fit.hidden=false;
+    }else{
+        const willHide=alternative?!fit.hidden:fit.dataset.compactFit==='true'&&matchMedia('(max-width:1099px)').matches;
+        if(willHide&&panelOpen&&leftPanelMode==='journey-planner'&&document.activeElement===fit){
+            const fallback=alternative?'[data-toggle-driving][aria-pressed="true"],[data-toggle-fullwalk][aria-pressed="true"]':'.journey-map-controls .trip-refresh-button';
+            journeyPlannerPanel.querySelector<HTMLButtonElement>(fallback)?.focus({preventScroll:true});
         }
         delete fit.dataset.compactFit;
+        if(alternative){
+            fit.hidden=true;
+            const status=journeyPlannerPanel.querySelector('[data-journey-fit-state]');
+            if(status)status.textContent='';
+        }
     }
 }
 function fitJourney(){
     const route=journeyResult?.route;
-    if(!route||!map?.getSource('lines'))return;
+    if(!map?.getSource('lines'))return;
     if(canFitSchematicJourney(map)){
+        if(!route&&!hasVisibleJourneyAlternative())return;
         const fitted=map.focusJourney();
         const status=journeyPlannerPanel.querySelector('[data-journey-fit-state]');
         if(status)status.textContent=fitted?'':'Not enough map is visible to fit this trip. Close the inspector or zoom out.';
         return;
     }
-    if(!matchMedia('(min-width:1100px)').matches)return;
+    if(!route||!matchMedia('(min-width:1100px)').matches)return;
     const coords=route.legs.flatMap(leg=>leg.coords).concat(
         (journeyResult.walkAccess??[]).flatMap(w=>w.coords),
         journeyOrigin?[journeyOrigin.coordinates]:[],journeyDestination?[journeyDestination.coordinates]:[]);
@@ -1711,7 +1757,10 @@ function onMapClick(e: any) {
             const short=gap<.005?'Less than $0.01 short.':`${formatLedger(gap)} short.`;
             const message=`Station costs ${formatCurrency(STATION_BUILD_COST)}. ${short}`;
             modeHint.textContent=message;
-            if(mapHint)mapHint.textContent=message;
+            if(mapHint){
+                mapHint.dataset.stationBudgetRefusal=message;
+                if(mapHint.textContent!==message)mapHint.textContent=message;
+            }
             return;
         }
         payForConstruction(STATION_BUILD_COST);
@@ -2543,7 +2592,7 @@ function renderRouteDetailsPanel() {
                 </dl>
                 <p>Shared station costs are counted in the network total, not charged twice.</p>
             </section>`:''}
-            <div class="ledger-inline">Available budget <strong data-ledger-budget>${formatCurrency(simulationProgress.budget)}</strong></div>
+            <div class="ledger-inline">Available budget <strong data-ledger-budget>${formatBudget(simulationProgress.budget)}</strong></div>
             ${RUSH_MODE||ARL_MODE?'':`<div class="mode-panel"><small>MODE CHOICE · MODELED TRIPS THIS SESSION</small>
             <div class="mode-panel-bar" aria-hidden="true"><i data-mode-bar="rail"></i><i data-mode-bar="car"></i><i data-mode-bar="walk"></i></div>
             <div class="mode-panel-labels"><span>Rail <b data-mode-value="rail">—</b></span><span>Drive <b data-mode-value="car">—</b></span><span>Walk <b data-mode-value="walk">—</b></span></div>
@@ -2989,21 +3038,29 @@ function renderJourneyPlannerPanel() {
     const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');
     if(toggle)toggle.onclick=()=>{driveVisible=!driveVisible;mapDrivingRoute();renderJourneyPlannerPanel();
         container.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});};
-    if(journeyResult?.route){
-        const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';fit.textContent='Show whole trip on map';fit.onclick=fitJourney;
-        if(canFitSchematicJourney(map))fit.dataset.compactFit='true';
+    const alternativeFit=!journeyResult?.route&&hasVisibleJourneyAlternative();
+    if(journeyResult?.route||alternativeFit){
+        const fit=document.createElement('button');fit.type='button';fit.className='sf-plan sf-fit';
+        fit.textContent=alternativeFit?'Fit shown paths on map':'Show whole trip on map';fit.onclick=fitJourney;
         const fitState=document.createElement('p');fitState.className='mode-hint';fitState.dataset.journeyFitState='';fitState.setAttribute('role','status');
-        const refresh=document.createElement('button');
-        refresh.type='button';refresh.className='trip-refresh-button';refresh.textContent='Refresh times';
-        refresh.onclick=()=>{
-            tripRefreshFocus=document.activeElement===refresh;
-            planJourney();renderJourneyPlannerPanel();
-        };
-        const actions=document.createElement('div');actions.className='journey-map-controls';actions.append(fit,refresh);
-        const trip=container.querySelector('.journey-result')!;
-        trip.querySelector('.journey-summary')?.after(actions,fitState);
-        if(tripRefreshFocus&&panelOpen){refresh.focus({preventScroll:true});tripRefreshFocus=false;}
-        updateJourneyAge();
+        const actions=document.createElement('div');actions.className='journey-map-controls';actions.append(fit);
+        if(alternativeFit){
+            fit.dataset.journeyFitAlternative='';
+            document.getElementById('journey-results-container')?.append(actions,fitState);
+        }else{
+            const refresh=document.createElement('button');
+            refresh.type='button';refresh.className='trip-refresh-button';refresh.textContent='Refresh times';
+            refresh.onclick=()=>{
+                tripRefreshFocus=document.activeElement===refresh;
+                planJourney();renderJourneyPlannerPanel();
+            };
+            actions.append(refresh);
+            const trip=container.querySelector('.journey-result')!;
+            trip.querySelector('.journey-summary')?.after(actions,fitState);
+            if(tripRefreshFocus&&panelOpen){refresh.focus({preventScroll:true});tripRefreshFocus=false;}
+            updateJourneyAge();
+        }
+        syncJourneyFitCapability();
     }
     const demo=document.getElementById('example-trip-btn');
     if(demo)demo.onclick=()=>{
@@ -3031,6 +3088,15 @@ function renderUI() {
     finder=createStationFinder({host:masthead,
         stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
         canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]'),
+        cancel:(purpose,dialog)=>{
+            if(purpose==='inspect'||leftPanelMode!=='journey-planner'||!panelOpen)return;
+            const active=document.activeElement;
+            const available=(target:HTMLElement)=>visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible';
+            // A result can replace the opener while the modal is open. Keep any usable native return.
+            if(active instanceof HTMLElement&&active!==document.body&&!dialog.contains(active)&&available(active))return;
+            const replacement=journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-pick-station="'+purpose+'"]');
+            if(replacement&&available(replacement))replacement.focus({preventScroll:true});
+        },
         select:(id,purpose)=>{
             const stop=stations.features.find(s=>s.id===id);
             if(!stop||!map?.getSource('stations')||mode!=='none')return;
@@ -3089,7 +3155,7 @@ function renderUI() {
     
     constructionPanel.innerHTML = RUSH_MODE||ARL_MODE?'':`<h3>Construction</h3>`;
     renderRushEntry();
-    if(!RUSH_MODE)constructionPanel.insertAdjacentHTML('beforeend','<div class="ledger-inline">Available budget <strong data-ledger-budget>'+formatCurrency(simulationProgress.budget)+'</strong></div>');
+    if(!RUSH_MODE)constructionPanel.insertAdjacentHTML('beforeend','<div class="ledger-inline">Available budget <strong data-ledger-budget>'+formatBudget(simulationProgress.budget)+'</strong></div>');
     missionMarkup = document.createElement('div');
     missionMarkup.className = 'mission-card';
     missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p><button class="first-step-action" data-first-step type="button" disabled></button>';

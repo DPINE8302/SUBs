@@ -1,4 +1,5 @@
 .journey-map-controls{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px}
 #map-inspector .journey-map-controls .trip-refresh-button{min-height:36px;padding:6px 10px}
+#map-inspector .journey-map-controls [data-journey-fit-alternative][hidden]{display:none}
 .journey-result [data-journey-age]:empty{display:none}
 @media(max-width:700px){#map-inspector .journey-map-controls .trip-refresh-button{min-height:44px}}
