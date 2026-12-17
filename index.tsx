@@ -1454,11 +1454,10 @@ function setPlaying(play: boolean) {
 
 function setPlayingFromHud(play:boolean,event:MouseEvent){
     const from=play?playBtn:pauseBtn,to=play?pauseBtn:playBtn;
-    // A compact replay's card handed keyboard focus to HUD Pause. Keep it
-    // on the visible transport control when that player pauses the replay.
-    const compactReplayPause=ARL_MODE&&!play&&isPlaying&&!arlState.done&&event.isTrusted&&event.detail===0&&
+    // Keep owned keyboard focus on the visible playback control in compact historical replay.
+    const compactReplay=ARL_MODE&&!arlState.done&&event.isTrusted&&event.detail===0&&
         matchMedia('(max-width:700px)').matches;
-    const handoff=!RUSH_MODE&&(!ARL_MODE||compactReplayPause)&&event.currentTarget===from&&document.activeElement===from;
+    const handoff=!RUSH_MODE&&(!ARL_MODE||compactReplay)&&event.currentTarget===from&&document.activeElement===from;
     const wasPlaying=isPlaying;
     setPlaying(play);
     if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
@@ -1704,9 +1703,38 @@ function nearestBuildStation(point: {x: number; y: number}) {
     return nearest;
 }
 
+function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefined {
+    const hitLayers=[
+        ...(tracksToggle?.checked?['lines-main','lines-depth','lines-speed']:[]),
+        ...(stationsToggle?.checked?['stations-points']:[]),
+    ].filter(id=>map.getLayer(id));
+    if(!hitLayers.length)return;
+    let sharedHit:{source:'lines';id:number}|undefined;
+    for(const feature of map.queryRenderedFeatures(point,{layers:hitLayers})){
+        if(feature.source==='stations'){
+            const stop=stations.features.find(s=>s.properties.id===feature.properties?.id);
+            if(stop)return {source:'stations',id:stop.properties.id};
+            continue;
+        }
+        if(feature.source!=='lines'&&feature.source!=='lines-speed')continue;
+        // A Speed hit is a derived segment, not a separate deletable feature.
+        const id=feature.source==='lines-speed'?feature.properties?.lineId:feature.properties?.id;
+        const line=lines.features.find(l=>l.properties.id===id);
+        if(!line)continue;
+        const hit={source:'lines' as const,id:line.properties.id};
+        if(!line.properties.sharedWith)return hit;
+        sharedHit??=hit;
+    }
+    return sharedHit;
+}
+
 function onMapMouseMove(e: any) {
     if (!map?.getLayer('lines-main')) return;
-    if (mode==='delete'||mode==='none') {
+    if (mode==='delete') {
+        map.getCanvas().style.cursor = removableMapHit(e.point) ? 'pointer' : '';
+        return;
+    }
+    if (mode==='none') {
         const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
         map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : '';
         return;
@@ -1839,12 +1867,9 @@ function onMapClick(e: any) {
         updateSimulationNetwork(true,true);
         updateDrawingUIState();
     } else if (mode === 'delete') {
-        const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
-        if (features.length === 0) return;
-        
-        const featureToDelete = features.find(f=>f.source!=='lines'||!f.properties?.sharedWith)??features[0];
-        const sourceName = featureToDelete.source;
-        const featureId = featureToDelete.properties.id;
+        const hit=removableMapHit(e.point);
+        if(!hit)return;
+        const {source:sourceName,id:featureId}=hit;
 
         if (sourceName === 'lines') {
             lines.features = lines.features.filter(f => f.properties.id !== featureId && f.properties.sharedWith!==featureId);
@@ -2991,7 +3016,7 @@ function renderDemandDetailsPanel(details: any) {
     const nearbyStationsHtml = nearbyStations.map((s: any) => `
         <div class="list-item">
             <span>🚉 ${escapeHtml(s.name)}</span>
-            <span>${(s.distance/1000).toFixed(2)}km · ${formatTime(s.distance / WALK_SPEED_MPS)} walk</span>
+            <span>${(s.distance/1000).toFixed(2)} km straight-line</span>
         </div>
     `).join('');
 
