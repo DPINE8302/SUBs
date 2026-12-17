@@ -205,12 +205,17 @@ function currentCityPicker(url){
         constructor(tag){this.tag=tag;this.attrs={};this.children=[];}
         append(node){this.children.push(node);}
         setAttribute(k,v){this.attrs[k]=v;}
-        querySelector(q){return q==='button'?(this.closeControl??=new Element('button')):(this.rows??=new Element('div'));}
+        removeAttribute(k){delete this.attrs[k];}
+        querySelector(q){
+            if(q==='button')return this.closeControl??=new Element('button');
+            if(q==='#ac-city-unfinished')return this.draftNote??=new Element('p');
+            return this.rows??=new Element('div');
+        }
         focus(){focused=this;}
         showModal(){this.open=true;this.querySelector('button').focus();}
         close(){this.open=false;this.onclose?.();}
     }
-    const ctx={title:new Element('title'),icon:()=>'',ACTIVE_CITY:mode.city,CITY:{name:mode.city==='bangkok'?'Bangkok':'New York'},
+    const ctx={title:new Element('title'),icon:()=>'',c:{hasUnfinishedTrack:()=>false},ACTIVE_CITY:mode.city,CITY:{name:mode.city==='bangkok'?'Bangkok':'New York'},
         document:{body:new Element('body'),createElement:tag=>new Element(tag)},
         location:{get href(){return address;},set href(v){address=v;writes.push(['url',v]);},reload(){writes.push(['reload']);}},
         localStorage:{getItem(){return null;},setItem(k,v){writes.push(['store',k,v]);},removeItem(k){writes.push(['remove',k]);}},

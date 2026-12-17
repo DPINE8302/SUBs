@@ -39,7 +39,7 @@ function fixture({styleModalOpen=false,rushMode=false}={}){
         DRAFT_KEY:rushMode?'fixture-rush':'fixture-ordinary',RUSH_DRAFT_KEY:'fixture-rush',suppressSave:false,rushResetErased:false,
         rushBaselineObserved:null,draftWriteGuard:undefined,RUSH_BUDGET:72e6,formatCurrency:()=>'$72.0M',draftStatus:new Element('status'),
         title:{append:n=>menu.push(n)},navigator:{platform:'Fixture'},host:new Element('header'),icon:()=>'',
-        ACTIVE_CITY:'new-york',CITY:{name:'New York'},mode:'none',map:{getSource:()=>true},
+        ACTIVE_CITY:'new-york',CITY:{name:'New York'},mode:'none',map:{getSource:()=>true},c:{hasUnfinishedTrack:()=>false},
         localStorage:{getItem:k=>{store.push(k);return null;},setItem:()=>assert.fail('no save or preference writes')},
         pick:()=>assert.fail('Ctrl+K cannot select a station without additional input')};
     vm.runInNewContext(compiled,ctx);

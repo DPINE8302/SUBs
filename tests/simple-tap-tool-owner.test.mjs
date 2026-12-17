@@ -12,10 +12,13 @@ import {stationLabelTarget} from '../schematic-label-layout.ts';
 import {BlueprintMemory} from '../blueprint-memory.ts';
 import {normalizeProgress} from '../scenario-storage.ts';
 import {editTrackDraft} from '../track-blueprint.ts';
+import {captureMapView,sameHandoffCamera,streetZoomForScale} from '../map-handoff.ts';
 
 const read=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8'),app=read('index.tsx'),renderer=read('schematic-map.ts');
 const part=(s,a,b,offset=0)=>{const i=s.indexOf(a,offset),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
 const keyboard=app.indexOf('    renderJourneyPlannerPanel(); // Initial render');
+assert.match(read('atlas-inspector-views.css'),/\.ai-camera \{[^}]*display:grid/);
+assert.match(read('atlas-inspector-views.css'),/\.atlas-console \.schematic-zoom \{ display:none/);
 const code=ts.transpile([
     'let mode="none",pendingDemandTap=null,selectedStationId=null,selectedLineId=null,leftPanelMode="construction",panelOpen=false,hoveredStationId=null;',
     'let nextStationId=20,drawingLinePoints=[],draftUndo=[],draftRedo=[],moveDraftHandle=-1,journeyOrigin=null,journeyDestination=null;',
@@ -28,6 +31,7 @@ const code=ts.transpile([
     part(renderer,'        this.observer=new ResizeObserver(()=>this.draw());','        const ui=host.ownerDocument.getElementById'),
     part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
     part(renderer,'    getCanvas(){','    getBounds(){'),
+    part(renderer,'    getBounds(){','    zoomIn(){'),
     part(renderer,'    zoomIn(){','    setCityBuildings(data:'),
     part(renderer,'    private changeZoom(','    focusJourney():'),
     part(renderer,'    private draw(){','    private paintAtlas('),
@@ -40,9 +44,11 @@ const code=ts.transpile([
     'const practiceMarkers=[];',
     part(app,'function setMode(', 'function handleFinishLineClick('),
     part(app,'function onMapClick(e: any)', '// --- INITIALIZATION ---'),
-    'const map=new Simple();',
+    'let map=new Simple();const SchematicMap=Simple;',
+    part(app,"    const cameraControls=document.createElement('div');","    trackLegend=document.createElement"),
     part(app,"    document.addEventListener('keydown', event => {",'\n}\n\nfunction setupMapLayers',keyboard),
     'globalThis.p={map,setMode,mode:()=>mode,budget:()=>simulationProgress.budget,points:()=>drawingLinePoints,',
+    'toolbar:label=>cameraControls.children.find(button=>button.attrs["aria-label"]===label),useMap:next=>{map=next;},',
     'park:(points)=>blueprintMemory.suspend({points,undo:[],redo:[],moveHandle:-1}),pins:()=>[journeyOrigin,journeyDestination]};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const copy=v=>JSON.parse(JSON.stringify(v));
@@ -51,12 +57,15 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse',showS
     const start=city==='bangkok'?[100.5022,13.7492]:[-73.9901,40.7362];
     const frame={left:0,top:0,width,height},mapEvents=new Map(),shortcuts=new Map(),packets=[],writes=[],plans=[],frames=[];
     let resizeObserver;const paintArcs=[];
-    class El{style={};dataset={};classList={toggle(){}};closest(){return null;}setAttribute(){};addEventListener(n,f){mapEvents.set(n,f);}}
+    class El{style={};dataset={};classList={toggle(){}};attrs={};children=[];
+        closest(){return null;}setAttribute(k,v){this.attrs[k]=String(v);}append(n){this.children.push(n);}
+        addEventListener(n,f){mapEvents.set(n,f);}}
     const canvas=new El(),options=new El(),noop=()=>{};
     Object.assign(canvas,{clientWidth:frame.width,clientHeight:frame.height,getBoundingClientRect:()=>frame,setPointerCapture(){}});
     const stations={type:'FeatureCollection',features:layout.stations},lines={type:'FeatureCollection',features:layout.lines};
     const window={devicePixelRatio:1,setTimeout:()=>1,clearTimeout:noop};
     const ctx={Element:El,BlueprintMemory,CityCamera,CITY:CITY_PROFILES[city],ACTIVE_CITY:city,start,canvas,stations,lines,stationLabelTarget,normalizeProgress,editTrackDraft,
+        captureMapView,sameHandoffCamera,streetZoomForScale,
         window,darkAtlas:()=>false,showStationCores,STATION_DOT_CORE_RADIUS,paintContext:new Proxy({arc:(...args)=>paintArcs.push(args)},{get:(self,k)=>self[k]??noop}),
         requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},ResizeObserver:class{constructor(fn){resizeObserver=fn;}observe(){}},
         CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,buildTrackBtn:new El(),buildStationBtn:new El(),deleteBtn:new El(),
@@ -64,7 +73,7 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse',showS
         startNycConstructionSurvey:noop,inspectMapHit:()=>null,nearestBuildStation:()=>undefined,stationsToggle:{checked:true},demandToggle:{checked:false},
         updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationHover:noop,suppressSave:false,manualSaveKey:()=>false,matchMedia:()=>({matches:false}),
         refreshDraftEditor:noop,updateProgressDisplay:noop,simulationWorker:{postMessage:m=>packets.push(copy(m))},updateSimulationNetwork:(...args)=>writes.push(args),
-        document:{getElementById:()=>options,querySelector:()=>null,activeElement:canvas,addEventListener:(n,f)=>shortcuts.set(n,f)}};
+        document:{getElementById:()=>options,querySelector:()=>null,activeElement:canvas,createElement:()=>new El(),addEventListener:(n,f)=>shortcuts.set(n,f)}};
     vm.runInNewContext(code,ctx);const p=ctx.p;
     function flush(){while(frames.length)frames.shift()();}
     flush();
@@ -425,4 +434,75 @@ for(const [city,width,height] of physicalCities)test(city+' a real one-pixel net
     e('pointerdown',tap,4);e('pointerup',tap,4);
     assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),correct);
     assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+});
+
+
+function cameraButton(f,label){
+    const el=f.p.toolbar(label);assert.ok(el,label);
+    f.ctx.document.activeElement=el;
+    el.onclick({type:'click',currentTarget:el,detail:0,isTrusted:true});
+    assert.strictEqual(f.ctx.document.activeElement,el);
+    return el;
+}
+
+for(const [city,width,pointerType,name] of [
+    ['bangkok',390,'touch','BL01 Tha Phra'],['new-york',1120,'mouse','Bedford Av'],
+])for(const label of ['Zoom in','Zoom out','Reset north','Tilt city map']){
+    test(city+' visible '+label+' protects a held press and a fresh press on the previous painted camera',()=>{
+        for(const pitch of label==='Tilt city map'?[0,25]:[25])
+        for(const exposure of ['held before change','fresh before paint'])for(const paintDuringPress of [false,true]){
+            const f=fixture(city,{width,height:740,pointerType,showStationCores:true}),map=f.p.map;
+            const stop=f.stations.features.find(s=>s.properties.name===name);assert.ok(stop,name);
+            const [lng,lat]=stop.geometry.coordinates;
+            map.setSceneView({center:[lng-.003,lat+.0025],pitch,bearing:14,zoomScale:32000});f.flush();
+            const old=map.project(stop.geometry.coordinates),before=cameraPose(map);
+            assert.ok(f.paintArcs.some(a=>a[2]===STATION_DOT_CORE_RADIUS&&Math.hypot(a[0]-old.x,a[1]-old.y)<1e-6));
+            const tap=p=>{f.pointer('pointerdown',p.x,p.y);f.pointer('pointerup',p.x,p.y);};
+            f.key('s');tap(old);unchanged(f);
+            if(exposure==='held before change')f.pointer('pointerdown',old.x,old.y);
+            const button=cameraButton(f,label);assert.notDeepEqual(cameraPose(map),before);assert.equal(f.frames.length,1);
+            if(label==='Tilt city map'){
+                assert.equal(button.textContent,pitch===0?'2D':'3D');assert.equal(button.attrs['aria-pressed'],String(pitch===0));
+            }
+            if(exposure==='fresh before paint')f.pointer('pointerdown',old.x,old.y);
+            const expected=map.unproject(old);
+            assert.ok(metroDistance(f,expected,stop.geometry.coordinates)>12);
+            if(paintDuringPress)f.flush();
+            f.pointer('pointerup',old.x,old.y);unchanged(f);
+            if(!paintDuringPress)f.flush();
+            tap(map.project(stop.geometry.coordinates));unchanged(f);
+            tap(old);assert.equal(f.stations.features.length,7);
+            assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),copy(expected));
+            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        }
+    });
+}
+
+test('a no-op north reset or clamped visible zoom does not disarm an ordinary pending tap',()=>{
+    for(const [label,setup] of [
+        ['Reset north',{bearing:0}],['Zoom in',{zoomScale:370000}],['Zoom out',{zoomScale:1700}],
+    ]){
+        const f=fixture(),map=f.p.map,x=621,y=228;
+        f.key('s');map.setSceneView(setup);f.flush();
+        const expected=tapPosition(f,x,y);
+        f.pointer('pointerdown',x,y);cameraButton(f,label);f.pointer('pointerup',x,y);
+        assert.equal(f.stations.features.length,7);
+        assert.ok(metroDistance(f,f.stations.features.at(-1).geometry.coordinates,expected)<.0001);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    }
+});
+
+test('the visible camera action keeps an established drag live and leaves the non-Simple renderer alone',()=>{
+    const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'}),map=f.p.map;
+    f.key('s');f.pointer('pointerdown',163,336,6);f.pointer('pointermove',190,349,6);
+    cameraButton(f,'Zoom in');const before=cameraPose(map);
+    assert.equal(map.gesture.size,1);
+    f.pointer('pointermove',214,357,6);f.pointer('pointerup',214,357,6);
+    assert.notDeepEqual(cameraPose(map),before);unchanged(f);
+    const log=[],street={zoomIn:()=>log.push('zoom in'),zoomOut:()=>log.push('zoom out'),setBearing:value=>log.push(['bearing',value]),
+        getPitch:()=>0,setPitch:value=>log.push(['pitch',value]),invalidateCameraButtonTap(){throw Error('Street must not use Simple capture ownership');}};
+    f.p.useMap(street);
+    for(const action of ['Zoom in','Zoom out','Reset north','Tilt city map'])cameraButton(f,action);
+    assert.deepEqual(log,['zoom in','zoom out',['bearing',0],['pitch',49]]);
+    assert.equal(f.p.toolbar('Tilt city map').attrs['aria-pressed'],'true');
 });

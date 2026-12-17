@@ -11,7 +11,7 @@ const paths={
  arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',coins:'<path d="M3 6h18v12H3z"/><circle cx="12" cy="12" r="3"/>'
 };
 const icon=(s:keyof typeof paths)=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+paths[s]+'</svg>';
-type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void; buildStarter:()=>StarterResult;starterLoading:()=>string;firstAction:(action:DispatchAction)=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
+type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void;hasUnfinishedTrack:()=>boolean; buildStarter:()=>StarterResult;starterLoading:()=>string;firstAction:(action:DispatchAction)=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
 export function installAtlasConsole(c:Config){
  const {parent}=c;document.documentElement.classList.add('atlas-console');
  const html=document.documentElement;html.dataset.mapPaper='night';
@@ -21,7 +21,7 @@ export function installAtlasConsole(c:Config){
  city.innerHTML='<span class="ac-mark">'+icon('city')+'</span><span class="ac-wordmark">Metro Atlas</span><i></i><b>'+CITY.name+'</b>'+icon('down');
  title.append(city);
  const dialog=document.createElement('dialog');dialog.className='ac-city-dialog';dialog.setAttribute('aria-labelledby','ac-cities-title');
- dialog.innerHTML='<div class="ac-dlg-top"><span class="ac-eyebrow">METRO ATLAS / NETWORK LIBRARY</span><button type="button" aria-label="Close city selector">'+icon('close')+'</button></div><h2 id="ac-cities-title">Choose a city</h2><p>Each city keeps its own network, budget and clock on this device.</p><div class="ac-cities"></div>';
+ dialog.innerHTML='<div class="ac-dlg-top"><span class="ac-eyebrow">METRO ATLAS / NETWORK LIBRARY</span><button type="button" aria-label="Close city selector">'+icon('close')+'</button></div><h2 id="ac-cities-title">Choose a city</h2><p>Each city keeps its own network, budget and clock on this device.</p><p id="ac-city-unfinished" hidden>Switching cities in this tab won’t save unfinished track or its edit history.</p><div class="ac-cities"></div>';
  for(const [id,code,name,summary] of [['new-york','NYC','New York','Build the L across the East River.'],['bangkok','BKK','Bangkok','Plan the Blue Line through the historic core.']]){
   const current=id===ACTIVE_CITY;
   let el:HTMLButtonElement|HTMLAnchorElement;
@@ -34,7 +34,15 @@ export function installAtlasConsole(c:Config){
   }
   el.innerHTML='<span class="ac-city-code">'+code+'</span><span><strong>'+name+'</strong><small>'+summary+'</small></span>'+(current?'<b>Current</b>':icon('arrow'));dialog.querySelector('.ac-cities')!.append(el);
  }
- document.body.append(dialog);city.onclick=()=>dialog.showModal();dialog.querySelector('button')!.onclick=()=>dialog.close();dialog.onclose=()=>city.focus();dialog.onclick=e=>{if(e.target===dialog&&!(e.offsetX>=0&&e.offsetX<=dialog.clientWidth&&e.offsetY>=0&&e.offsetY<=dialog.clientHeight))dialog.close();};
+ const draftNote=dialog.querySelector<HTMLElement>('#ac-city-unfinished')!;
+ document.body.append(dialog);
+ city.onclick=()=>{
+   draftNote.hidden=!c.hasUnfinishedTrack();
+   if(draftNote.hidden)dialog.removeAttribute('aria-describedby');
+   else dialog.setAttribute('aria-describedby',draftNote.id);
+   dialog.showModal();
+ };
+ dialog.querySelector('button')!.onclick=()=>dialog.close();dialog.onclose=()=>city.focus();dialog.onclick=e=>{if(e.target===dialog&&!(e.offsetX>=0&&e.offsetX<=dialog.clientWidth&&e.offsetY>=0&&e.offsetY<=dialog.clientHeight))dialog.close();};
  const dock=parent.querySelector<HTMLElement>('.transit-dock')!;
  const addTool=(before:Element|null,label:string,s:keyof typeof paths,act:()=>void,id:string)=>{
    const b=document.createElement('button');b.type='button';b.id=id;b.setAttribute('aria-controls','map-inspector');b.innerHTML=icon(s)+'<span>'+label+'</span>';b.onclick=act;dock.insertBefore(b,before);return b;

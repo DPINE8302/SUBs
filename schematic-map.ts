@@ -348,6 +348,11 @@ export class SchematicMap {
         // Its captured pointers still own pan/orbit/pinch.
         this.tapFrame=undefined;
     }
+    invalidateCameraButtonTap(){
+        this.invalidateCapturedTap();
+        // Visible camera buttons use the same exact painted-pose gate as keys.
+        this.keyboardChangedSincePaint=true;
+    }
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
     private emit(event:string,input:XY){
         const tool=this.host.ownerDocument.getElementById('ui-container')?.dataset.tool;

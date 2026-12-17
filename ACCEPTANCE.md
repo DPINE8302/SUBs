@@ -5,13 +5,13 @@ Target: independently reproduce benchmark behavior, not the original code, image
 
 | Gate | Required behavior | State | Evidence or missing work |
 |---|---|---|---|
-| G1 | Real streets and buildings load | Verified locally | Central Bangkok OSM atlas, ARL overview and NYC OTI streets/water rendered on desktop/mobile; NYC footprint geometry remains unavailable. |
+| G1 | Real streets and buildings load | Verified locally (bounded) | Local atlas street and water packs; [seven sampled NYC building windows](nyc-building-data.md) load 29,632 unique footprints, 29,600 with reported above-ground roof heights. Loader and renderer-adapter evidence is not citywide coverage or current native device certification. |
 | G2 | Population and employment totals match source | Partial | All BMA district population records reconcile; NYC’s LODES pilot uses exact in-scope primary-job counts. Neither is a fully matched population/employment system yet. |
 | G3 | Car and pedestrian trips use valid networks | Partial | Journey Planner verifies connected walking and driving routes in both pilot cities; NYC pilot’s covered commuter pairs also use the ground routes for mode choice. Bangkok background trips, complex turn restrictions and areas beyond the packs still have gaps. |
 | G4 | OD commute distribution matches observations | Partial | Exact ARL 2018 8×8 matrix and NYC pilot LODES job pair weights. Citywide OD and calibration against trips and mode share are missing. |
 | C1 | Committed construction price matches quote | Verified locally | Placed polyline price equals saved cost and post-build cash on browser reload. |
-| C2 | Gradients and curves reject invalid projects | Open | No speed/grade-aware 3D geometric validator. |
-| C3 | Building, road and water conflicts correctly evaluated | Partial | Sampled building exposure and mapped river crossings affect the real quote. Road conflicts, building height and tunnel portals are not modeled. |
+| C2 | Gradients and curves reject invalid projects | Partial | The 2D editor rejects invalid handles and doubling back, rounds eligible bends and reports modeled curve speeds. Station anchors stay exact. No grade-aware 3D validator or engineering clearance claim. |
+| C3 | Building, road and water conflicts correctly evaluated | Partial | Sampled building exposure and mapped water crossings affect the in-game quote; covered reported roof heights flag potential viaduct conflicts. NYC footprints do not give foundation depth or a measured tunnel profile. Road conflicts, portals and unobserved sites remain outside this check. |
 | C4 | Undo and redo preserve topology and money | Partial | Undo for drawn points; no full transactional build undo/redo. |
 | C5 | Existing active routes survive unrelated infrastructure edits | Verified locally | Add a station or independent track without replacing unaffected train IDs, service state, waiting/onboard riders, or quotes. Edits to serving geometry and destructive changes still reset runtime. |
 | P1 | No service earns zero rail trips | Verified locally | Disconnected-line and idle worker test: zero arrivals, fare or support. |

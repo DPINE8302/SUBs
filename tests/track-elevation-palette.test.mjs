@@ -56,7 +56,7 @@ test('existing legend swatches and exact thresholds match the actual Simple ribb
     const trackLegend={attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];}};
     const escapeHtml=vm.runInNewContext(ts.transpile(segment(app,'function escapeHtml(', 'function changeFleet('))+';escapeHtml');
     const context={...packageColors,escapeHtml,trackLegend,speedToggle:{checked:false},depthToggle:{checked:true},tracksToggle:{checked:true}};
-    vm.runInNewContext(segment(app,'function renderTrackLegend(){','function handleLayerToggle()')+';renderTrackLegend();',context);
+    vm.runInNewContext(segment(app,'function renderTrackLegend(){','function handleLayerToggle(')+';renderTrackLegend();',context);
     assert.equal(trackLegend.hidden,false);
     assert.deepEqual([...trackLegend.innerHTML.matchAll(/--ai-category:(#[0-9a-f]{6})/g)].map(m=>m[1]),expected);
     assert.match(trackLegend.innerHTML,/Below −16 m.*−16 to −9 m.*−8 to −1 m.*At ground.*Above ground/);
