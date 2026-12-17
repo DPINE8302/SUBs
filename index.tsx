@@ -427,7 +427,8 @@ function storeLayout():SaveOutcome {
         }
         lastSavedTimestamp=result.savedAt;
         savedMinute=Math.floor(simulationProgress.simTime/60);
-        draftStatus.textContent=RUSH_MODE?'Rush Hour setup saved. A reload restarts at 07:00.':'Layout, balance, and clock saved on this device.';
+        draftStatus.textContent=RUSH_MODE?'Rush Hour setup saved. A reload restarts at 07:00.':
+            ARL_MODE?'Historical replay setup saved. Reload restarts at 07:00.':'Layout, balance, and clock saved on this device.';
         return 'saved';
     }catch{
         draftStatus.textContent=manualSaveMessage('unavailable',0);
@@ -1503,22 +1504,22 @@ function requestDrive(){
     renderJourneyPlannerPanel();
 }
 type JourneyGraph='drive'|'walk';
-function journeyRetryButton(mode:JourneyGraph){
-    return journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-graph-retry="'+mode+'"]');
+function journeyComparisonButton(mode:JourneyGraph){
+    return journeyPlannerPanel.querySelector<HTMLButtonElement>(mode==='drive'?'[data-compare-driving]':'[data-compare-walk]');
 }
-function focusedJourneyRetry(){
+function focusedJourneyComparison(){
     const active=document.activeElement;
     for(const mode of ['drive','walk'] as const){
-        if(active&&active===journeyRetryButton(mode))return mode;
+        if(active&&active===journeyComparisonButton(mode))return mode;
     }
     return undefined;
 }
-function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean){
+function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:boolean){
     if(leftPanelMode!=='journey-planner')return;
-    const before=document.activeElement, ownsRetry=retrying&&focusedJourneyRetry()===mode;
+    const before=document.activeElement, ownsComparison=focusedJourneyComparison()===mode;
     const endpoint=retrying&&panelOpen&&before?['#set-origin-btn','#set-dest-btn'].find(selector=>
         journeyPlannerPanel.querySelector(selector)===before):undefined;
-    const handoff=panelOpen&&(ownsRetry||!retrying&&(!before||before===document.body));
+    const handoff=panelOpen&&(ownsComparison||!retrying&&(!before||before===document.body));
     renderJourneyPlannerPanel();
     const active=document.activeElement;
     if(endpoint&&before?.isConnected===false&&(!active||active===document.body||!active.isConnected)){
@@ -1527,9 +1528,11 @@ function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean){
         return;
     }
     if(!handoff)return;
-    if(active&&active!==document.body&&active.isConnected&&!(ownsRetry&&focusedJourneyRetry()===mode))return;
+    if(active&&active!==document.body&&active.isConnected&&!(ownsComparison&&focusedJourneyComparison()===mode))return;
     const toggle=journeyPlannerPanel.querySelector<HTMLButtonElement>(mode==='drive'?'[data-toggle-driving]':'[data-toggle-fullwalk]');
-    const target=toggle??(ownsRetry?journeyRetryButton(mode):null);
+    const note=ownsComparison&&wasPending?
+        journeyPlannerPanel.querySelector<HTMLElement>('[data-graph-result-note="'+mode+'"]'):null;
+    const target=toggle??(ownsComparison?journeyComparisonButton(mode)??note:null);
     if(target&&target!==active)target.focus({preventScroll:true});
 }
 function hideTripMap(){
@@ -2639,7 +2642,7 @@ function renderRouteDetailsPanel() {
             <p class="mode-hint">The city pays ${formatLedger(SANDBOX_SERVICE_PAYMENT)} per completed Sandbox trip. It does not pay for empty trains or waiting riders.</p>`}
             <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
             ${RUSH_MODE||ARL_MODE||CAREER_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
-            ${CAREER_MODE?`<details class="fare-comparison" data-career-info><summary>Career · How your cash moves</summary><p>$3 flat ticket. One completed journey credits $1,095, even with transfers. No service subsidy or capital grants.</p><p>Train operations: $125 per train-hour × 365, billed every 15 game minutes. Track: $1 per built track-meter/day. Station: $1,200 per station/day. Upkeep posts every 5 game minutes. Building is paid once. These local cost rates are game calibration.</p><a href="https://www.subwaybuilder.com/docs/api-reference/constants" target="_blank" rel="noopener noreferrer">Reference finance rules</a></details>`:RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
+            ${CAREER_MODE?`<details class="fare-comparison" data-career-info><summary>Career · How your cash moves</summary><p>$3 flat ticket. One completed journey credits $1,095, even with transfers. No service subsidy or capital grants.</p><p>Train operations: $125 per train-hour × 365, billed every 15 game minutes. Track upkeep: $1 per metre of rail alignment per day. Station: $1,200 per station/day. Upkeep posts every 5 game minutes. Building is paid once. These local cost rates are game calibration.</p><a href="https://www.subwaybuilder.com/docs/api-reference/constants" target="_blank" rel="noopener noreferrer">Reference finance rules</a></details>`:RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
               <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
                 ${FARE_PLANS.map(({cents,name})=>`<option value="${cents}"${cents===fareCents(simulationProgress.fareCents)?' selected':''}>${name} · ${formatLedger(cents/100)}</option>`).join('')}
               </select></label>
@@ -3000,7 +3003,7 @@ function hasDrawableJourneyPath(coords:readonly (readonly number[])[]){
 }
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
-    const retryFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyRetry():undefined;
+    const comparisonFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyComparison():undefined;
     const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
     const originText=at(journeyOrigin)?.properties.name ?? (journeyOrigin?'Selected on map':'Pick origin on map');
     const destText=at(journeyDestination)?.properties.name ?? (journeyDestination?'Selected on map':'Pick destination on map');
@@ -3045,11 +3048,11 @@ function renderJourneyPlannerPanel() {
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
             <p>Modeled drive time between the nearest mapped road points. No live traffic or parking.</p>
             ${hasDrawableJourneyPath(driveResult.coords)?`<button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`
-                :'<p class="mode-hint">There is no mapped road segment between these points.</p>'}`;
+                :'<p class="mode-hint" data-graph-result-note="drive" tabindex="-1">There is no mapped road segment between these points.</p>'}`;
         else if(driveResult===null)carInfo=`<p role="status">${drivePending?'Retrying the local road graph…':'The local road graph could not be loaded.'}</p>
             <button type="button" data-compare-driving data-graph-retry="drive" aria-disabled="${drivePending}">Retry mapped driving</button>`;
         else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the local road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':''}</p>`;
-        else carInfo=`<button type="button" data-compare-driving ${drivePending?'disabled':''}>${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
+        else carInfo=`<button type="button" data-compare-driving aria-disabled="${drivePending}">${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
         resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · ${CITY.name.toUpperCase()}</small>${carInfo}</section>`;
     }
     if(hasBoth&&journeyResult&&NYC_MODE){
@@ -3060,12 +3063,12 @@ function renderJourneyPlannerPanel() {
                 <span>${(fullWalk.meters/1000).toFixed(2)} km ${drawable?'on mapped paths':'estimated access'}</span></div>
                 ${drawable?`<p>Estimated walking time. Only mapped connected paths are drawn.</p>
                 <button type="button" data-toggle-fullwalk aria-pressed="${fullWalkVisible}">${fullWalkVisible?'Hide walking route':'Show walking route'}</button>`
-                    :'<p class="mode-hint">There is no mapped walking segment between these points.</p>'}`;
+                    :'<p class="mode-hint" data-graph-result-note="walk" tabindex="-1">There is no mapped walking segment between these points.</p>'}`;
         }
         else if(fullWalk===null)walkInfo=`<p role="status">${fullWalkPending?'Retrying the local walking graph…':'The walking graph could not be loaded.'}</p>
             <button type="button" data-compare-walk data-graph-retry="walk" aria-disabled="${fullWalkPending}">Retry mapped walking</button>`;
         else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':''}</p>`;
-        else walkInfo=`<button type="button" data-compare-walk ${fullWalkPending?'disabled':''}>${fullWalkPending?'Finding mapped walking route…':'Compare walking'}</button>`;
+        else walkInfo=`<button type="button" data-compare-walk aria-disabled="${fullWalkPending}">${fullWalkPending?'Finding mapped walking route…':'Compare walking'}</button>`;
         resultHtml+=`<section class="car-plan walk-plan" aria-label="Mapped walking comparison"><small>WALKING · NEW YORK</small>${walkInfo}</section>`;
     }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
@@ -3125,7 +3128,7 @@ function renderJourneyPlannerPanel() {
     if(leftPanelMode==='journey-planner'){
         mapJourneyPoints();
         const active=document.activeElement;
-        if(retryFocus&&(!active||active===document.body||!active.isConnected))journeyRetryButton(retryFocus)?.focus({preventScroll:true});
+        if(comparisonFocus&&(!active||active===document.body||!active.isConnected))journeyComparisonButton(comparisonFocus)?.focus({preventScroll:true});
         if(tripChecking&&tripRefreshFocus&&panelOpen)container.querySelector<HTMLElement>('[data-trip-checking]')?.focus({preventScroll:true});
         if(!tripChecking&&!journeyResult?.route&&tripRefreshFocus){
             if(panelOpen)recheck?.focus({preventScroll:true});
@@ -3391,15 +3394,16 @@ function renderUI() {
       <h4>Scenario</h4>
       <div class="tool-grid">
         <button type="button" id="save-now-btn" aria-keyshortcuts="Control+S Meta+S" disabled>Save now</button>
-        <button id="import-btn">Import layout</button>
+        <button id="import-btn"${ARL_MODE?' disabled aria-describedby="historical-import-reason"':''}>Import layout</button>
         <button id="export-btn">Export layout</button>
       </div>
+      ${ARL_MODE?'<p id="historical-import-reason" class="local-draft-note">Historical replay uses a fixed route; layouts cannot be imported here.</p>':''}
       <p id="layout-export-notice" class="local-draft-note" role="status"></p>
     `;
     draftStatus = document.createElement('p');
     draftStatus.className = 'local-draft-note';
     draftStatus.setAttribute('role', 'status');
-    draftStatus.textContent = 'Your layout, balance, and clock save on this device. Trains start fresh after reload.';
+    draftStatus.textContent = ARL_MODE?'Save your historical replay setup to keep fleet and departure settings. Reload restarts at 07:00.':'Your layout, balance, and clock save on this device. Trains start fresh after reload.';
     scenarioManagement.appendChild(draftStatus);
     constructionPanel.appendChild(scenarioManagement);
     document.getElementById('save-now-btn').onclick=runManualSave;
@@ -4206,15 +4210,15 @@ function initSimulationWorker() {
         } else if(type==='FULL_WALK_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
-            const retrying=fullWalkPending&&fullWalk===null;
+            const wasPending=fullWalkPending,retrying=wasPending&&fullWalk===null;
             fullWalk=payload.walk;fullWalkPending=false;
-            renderJourneyGraphReply('walk',retrying);
+            renderJourneyGraphReply('walk',retrying,wasPending);
         } else if(type==='DRIVE_PLAN_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
-            const retrying=drivePending&&driveResult===null;
+            const wasPending=drivePending,retrying=wasPending&&driveResult===null;
             driveResult=payload.road;drivePending=false;
-            renderJourneyGraphReply('drive',retrying);
+            renderJourneyGraphReply('drive',retrying,wasPending);
         } else if(type==='NYC_COHORT_RESULT'){
             if(payload.request===cohortRequest&&leftPanelMode==='demand-details'&&panelOpen)showCohort(payload.cohort??null);
         } else if (type === 'DEMAND_DETAILS_RESULT') {
