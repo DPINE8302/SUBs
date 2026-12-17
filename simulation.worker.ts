@@ -1642,8 +1642,11 @@ function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
         .slice(0, 5)
         .map(s => ({ id: s.station.id, name: s.station.name, distance: s.distance }));
     
-    const point = DEMAND_GRID?.features.find(f =>
-        turfDistance(f.geometry.coordinates, sampleCoords??coords) < 25);
+    const samples=DEMAND_GRID?.features;
+    // A rendered bubble names a specific sample, even near another plotted point.
+    const chosen=sampleCoords?samples?.find(f=>f.geometry.coordinates[0]===sampleCoords[0]&&
+        f.geometry.coordinates[1]===sampleCoords[1]):undefined;
+    const point=chosen??samples?.find(f=>turfDistance(f.geometry.coordinates,sampleCoords??coords)<25);
     const weight = Number(point?.properties.demand ?? 0);
     let nearestRoad='',nearestDistance=Infinity;
     for(const [name,path] of places?.roads??[]){

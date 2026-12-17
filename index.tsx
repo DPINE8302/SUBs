@@ -1060,7 +1060,18 @@ function renderFirstService(topologyChanged=false) {
     const control=missionMarkup.querySelector<HTMLButtonElement>('[data-first-step]')!;
     control.textContent=step.button;
     control.disabled=uiContainer.dataset.mapReady!=='true';
-    control.onclick=()=>dispatchAction(step.action);
+    control.onclick=event=>{
+        const ownsRun=step.action==='run'&&!isPlaying&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&
+            event?.isTrusted&&event.detail===0&&event.currentTarget===control&&document.activeElement===control&&
+            visibleLayerControl(control)&&getComputedStyle(control).visibility==='visible';
+        const pause=ownsRun?pauseBtn:null;
+        dispatchAction(step.action);
+        if(!pause||!isPlaying||panelOpen||leftPanelMode!=='construction'||!leftPanelContainer.hidden||!leftPanelContainer.inert||
+            visibleLayerControl(control)||pauseBtn!==pause)return;
+        const active=document.activeElement;
+        if((active===control||active===document.body||active===null)&&visibleLayerControl(pause)&&getComputedStyle(pause).visibility==='visible')
+            pause.focus({preventScroll:true});
+    };
     missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE'
         : goal.stage === 'complete' ? (CAREER_MODE?'SERVICE MILESTONE':'CHALLENGE COMPLETE') : 'FIRST SERVICE';
     missionMarkup.querySelector('.mission-title').textContent = passengerAccess?step.status:goal.title;
@@ -2337,6 +2348,11 @@ function onMapClick(e: any) {
         const previous = drawingLinePoints.at(-1),move=moveDraftHandle;
         if(move<0&&previous&&turfDistance(previous,finalPoint)<1)return;
         if(move<0&&drawingLinePoints.length>=500)return; // The current map status already explains the limit.
+        const old=move>=0?drawingLinePoints[move]:undefined;
+        if(old&&old[0]===finalPoint[0]&&old[1]===finalPoint[1]){
+            // An unchanged one-shot Move is not a new edit or a reason to discard Redo.
+            refreshDraftEditor();return;
+        }
         try{
             const next=editTrackDraft(drawingLinePoints,move<0?{kind:'append',point:finalPoint}:{kind:'move',index:move,point:finalPoint});
             draftUndo.push(drawingLinePoints);if(draftUndo.length>32)draftUndo.shift();
@@ -3840,10 +3856,10 @@ function renderDemandDetailsPanel(details: any) {
             <strong data-resident-count>${formatNumber(district.registeredThai)}</strong></div>
             <p class="mode-hint">Official district count. <a href="${BMA_POPULATION_SOURCE}" target="_blank" rel="noopener noreferrer">BMA statistics, table 3-1</a></p>`
             :NYC_MODE?'<p class="mode-hint">Census job pairs are grouped by tract. Walks and trip times are modeled.</p>':'<p class="mode-hint">No BMA district population for this point.</p>'}
-        <p class="mode-hint">${total?'Trips below are modeled, not measured.':'Tap a demand circle for estimated local trips.'}</p>
-        ${total?`<div class="list-item"><span>Modeled trips per day at this point</span><strong>${formatNumber(total)}</strong></div>
-        <div class="list-item"><span>Busiest two-hour window starts</span><strong>${peak}:00</strong></div>
-        ${createChartHtml(hourlyDistribution, 'Modeled departures')}`:''}
+        <p class="mode-hint">${total?'Baseline demand only. These scores are not trip counts or live service forecasts.':'Tap a demand circle for estimated local trips.'}</p>
+        ${total?`<div class="list-item"><span>Baseline demand score</span><strong>${formatNumber(total)}</strong></div>
+        <div class="list-item"><span>First peak window starts</span><strong>${peak}:00</strong></div>
+        ${createChartHtml(hourlyDistribution, 'Relative demand by time of day')}`:''}
         <h4>Nearby Stations</h4>
         <div class="list-container">${nearbyStationsHtml}</div>
     `;
