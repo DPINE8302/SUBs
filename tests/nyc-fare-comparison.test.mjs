@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {readFileSync} from 'node:fs';
+import {FARE_PLANS,emptyFareComparison} from '../fare-policy.ts';
+import {nycFareTrial} from './support/nyc-fare-fixture.mjs';
+
+const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+const names=['renderFareComparison','formatLedger','formatNumber'];
+const render=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).join('\n'),
+    {target:ts.ScriptTarget.ES2022}));
+function table(estimateFare){
+    const sample={textContent:''},rows=FARE_PLANS.map(({cents})=>({cents,share:{textContent:''},gross:{textContent:''}}));
+    const container={querySelector(key){
+        if(key==='[data-fare-samples]')return sample;
+        const row=rows.find(r=>key===`[data-fare-option="${r.cents}"]`);
+        return {querySelector:selector=>selector==='td'?row.share:row.gross};
+    }};
+    const view={FARE_PLANS,estimateFare};vm.createContext(view);render.runInContext(view);view.renderFareComparison(container);
+    return {sample:sample.textContent,rows:rows.map(r=>[r.cents,r.share.textContent,r.gross.textContent])};
+}
+
+test('actual NYC L+6 compares the same modeled trips at every fare while collecting the selected tickets',async()=>{
+    const {final,checkpoints,state,scoring}=await nycFareTrial({config:'extended',observeScoring:true});
+    assert.deepEqual(state,{state:'ready',jobs:306779,extended:true});
+    const expected={samples:7844,rail:{60:975,120:835,240:618}};
+    assert.deepEqual(final.fareComparison,expected);
+    assert.equal(final.fareComparison.samples,Object.values(final.sandboxModes).reduce((a,b)=>a+b,0));
+    assert.deepEqual(final.sandboxModes,{rail:795,car:5844,walk:1205});
+    assert.ok(checkpoints[75].fareComparison.samples>0);
+    assert.equal(checkpoints[75].fareCents,60);
+    assert.equal(final.fareCents,240);
+    assert.equal(final.totalRidership,360);
+    assert.ok(Math.abs(final.fareReceipts-248.40)<1e-8);
+    // Eligible itineraries need three prices total, impossible ones only the real trip choice.
+    assert.equal(scoring.scored,expected.samples+scoring.withRail/3*2);
+    assert.ok(scoring.withRail/3<expected.samples);
+    assert.deepEqual(table(final.fareComparison),{
+        sample:'7,844 modeled trips tested at all three prices. Capacity and running costs are not included here.',
+        rows:[[60,'12.4%','$7.46'],[120,'10.6%','$12.77'],[240,'7.9%','$18.91']],
+    });
+});
+
+test('real NYC L keeps the compare across a price edit and starts a new sample after an accepted timetable edit',async()=>{
+    const {final,checkpoints,state,events}=await nycFareTrial();
+    assert.deepEqual(state,{state:'ready',jobs:124492,extended:false});
+    assert.equal(checkpoints[50].fareCents,120);
+    assert.equal(checkpoints[90].fareCents,240);
+    assert.equal(checkpoints[90].fareComparison.samples,1847);
+    assert.equal(checkpoints[91].fareComparison.samples,20);
+    assert.ok(events.some(m=>m.type==='SERVICE_STATE'&&m.scheduleAck?.id===1&&m.scheduleAck.interval===0));
+    assert.deepEqual(final.fareComparison,{samples:922,rail:{60:87,120:82,240:74}});
+    assert.equal(final.totalRidership,95);
+    assert.ok(Math.abs(final.fareReceipts-127.20)<1e-8);
+});
+
+test('NYC missing data leaves the compare empty, and Career still uses its own paid fares without a sample',async()=>{
+    const missing=await nycFareTrial({offline:true});
+    assert.equal(missing.state.state,'unavailable');
+    assert.deepEqual(missing.final.fareComparison,emptyFareComparison());
+    assert.deepEqual(table(missing.final.fareComparison),{sample:'Run trains to compare prices on the same modeled trips.',
+        rows:[[60,'—','—'],[120,'—','—'],[240,'—','—']]});
+    assert.equal(missing.final.totalRidership,0);
+    assert.ok(missing.final.trains.features.length>0);
+    const career=await nycFareTrial({config:'extended',career:true});
+    assert.equal(career.final.fareCents,300);
+    assert.deepEqual(career.final.fareComparison,emptyFareComparison());
+    assert.ok(career.final.totalRidership>0);
+    assert.equal(career.final.fareReceipts,career.final.totalRidership*1095);
+    assert.equal(career.final.servicePayments,0);
+});
