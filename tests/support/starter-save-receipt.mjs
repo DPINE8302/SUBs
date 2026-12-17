@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import vm from 'node:vm';
+const root=resolve(process.argv[2]);
+const search=process.argv[3];
+const oldWindow=globalThis.window,oldLocation=globalThis.location;
+globalThis.window={location:{search},localStorage:{getItem:()=>null,setItem(){}}};globalThis.location=window.location;
+const load=n=>import(pathToFileURL(root+'/'+n+'.ts').href);
+const saves=await load('scenario-storage'),city=await load('city-profile'),nyc=await load('nyc-corridor'),
+    blue=await load('blue-corridor'),finance=await load('career-finance'),progress=await load('first-service'),
+    manual=await load('save-shortcut'),layer=await load('layers-focus');
+if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
+if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;
+const ts=createRequire(root+'/package.json')('typescript');
+const read=n=>readFileSync(resolve(root,n),'utf8'),source=read('index.tsx');
+const tree=ts.createSourceFile('index.tsx',source,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+const get=n=>{const fn=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===n);assert.ok(fn,n);return fn.getText(tree);};
+const decl=n=>tree.statements.find(x=>ts.isVariableStatement(x)&&x.declarationList.declarations.some(d=>d.name.getText(tree)===n))?.getText(tree);
+const storageListener=source.match(/window\.addEventListener\('storage', event => \{[\s\S]*?\n    \}\);/)?.[0];
+assert.ok(storageListener,'actual shared-save listener');
+const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
+const raw=ts.transpile([
+    ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT'].map(decl),
+    ...['main','storeLayout','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','canStartBlueCorridor','setPlaying','payForConstruction',
+        'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
+        'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
+    intro,storageListener,
+    'globalThis.startup=main();globalThis.state=()=>({progress:simulationProgress,built:lines.features.length,stops:stations.features.length,playing:isPlaying,panelOpen,revision:simulationRevision,note:draftStatus.textContent,guard:draftWriteGuard?.revisionStatus()});',
+].filter(Boolean).join('\n').replaceAll('import.meta.url',JSON.stringify(pathToFileURL(root+'/index.tsx').href)),{target:ts.ScriptTarget.ES2022});
+async function run(mode){
+    const ledger=new Map(),writes=[],worker=[],mounts=[],focusCalls=[],storageEvents=new Map();
+    const peer=JSON.stringify({version:2,savedAt:1,layout:{lines:[],stations:[]},progress:{simTime:25240,budget:4e9}});
+    const late=['late-peer','late-event','dismissed'].includes(mode);
+    let quota=['persistent','transient','focused','saved-peer'].includes(mode)||late,active=null,doc;
+    const store={getItem:k=>ledger.get(k)??null,setItem(k,v){
+        writes.push({key:k,failed:quota});if(quota)throw new DOMException('Synthetic quota exceeded','QuotaExceededError');ledger.set(k,v);
+    }};
+    class El{
+        constructor(name){
+            this.name=name;this.dataset={};this.attrs={};this.style={};this.nodes=new Map();
+            this.hidden=false;this.inert=false;this.textContent='';this.textWrites=0;
+            this.classList={
+                contains:k=>(this.className??'').split(' ').includes(k),toggle(){},
+                add:k=>{this.className=(this.className??'')+' '+k;},
+                replace:(a,b)=>{this.className=this.className.split(' ').map(k=>k===a?b:k).join(' ');},
+            };
+        }
+        get ownerDocument(){return doc;}
+        set textContent(value){this.text=value;this.textWrites=(this.textWrites??0)+1;}
+        get textContent(){return this.text;}
+        setAttribute(key,val){this.attrs[key]=val;}
+        focus(){active=this;focusCalls.push(this.name);}
+        contains(node){return this===node||[...this.nodes.values()].some(n=>n.contains(node));}
+        child(key,name=key){const n=new El(name);n.parent=this;this.nodes.set(key,n);return n;}
+        append(...nodes){for(const n of nodes){n.parent=this;this.nodes.set(n.name,n);if(n.id)mounts.push(n.id);}}
+        remove(){if(this.parent)this.parent.nodes.delete(this.name);}
+        findId(id){return this.id===id?this:[...this.nodes.values()].map(n=>n.findId(id)).find(Boolean)??null;}
+        querySelector(key){return this.nodes.get(key)??[...this.nodes.values()].map(n=>n.querySelector(key)).find(Boolean)??null;}
+        scrollTo(){}
+        get visible(){return !this.hidden&&!this.inert&&(!this.parent||this.parent.visible);}
+        set innerHTML(markup){
+            if(!markup.includes('data-briefing'))return;
+            const briefing=this.child('[data-briefing]'),display=this.child('[data-dispatch]');
+            for(const k of ['[data-commission]','[data-manual]','#first-briefing-status'])briefing.child(k);
+            for(const k of ['[data-dispatch-title]','[data-dispatch-detail]','progress','[data-next]','[data-inspect]'])display.child(k);
+            this.child('[data-dismiss]');
+        }
+    }
+    class Worker{
+        constructor(){worker.push(this);this.posts=[];}
+        postMessage(m){
+            this.posts.push(structuredClone(m));
+            // Simulate a peer write immediately after the legitimate starter preflight.
+            if(mode==='raced'&&m.type==='BUILD_INFRASTRUCTURE')ledger.set(saves.DRAFT_KEY,peer);
+        }
+    }
+    const rootUI=new El('ui'),inspector=rootUI.child('#inspector'),footer=inspector.child('#draft-status'),
+        primary=inspector.child('#primary'),modeHint=inspector.child('#mode'),blueCorridorError=inspector.child('#bkk-error');
+    const missionMarkup=inspector.child('.mission-card');
+    for(const k of ['[data-first-step]','.mission-kicker','.mission-title','.mission-detail','progress'])missionMarkup.child(k);
+    rootUI.dataset={tool:'none',panel:'map',network:'no',mapReady:'true'};
+    inspector.hidden=true;inspector.inert=true;
+    primary.disabled=false;
+    const noop=()=>{};
+    doc={createElement:tag=>new El(tag),querySelector:key=>key==='.right-panel'?inspector:null,
+        getElementById:id=>rootUI.findId(id),get activeElement(){return active;}};
+    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,CAREER_RULES:finance.CAREER_RULES,
+        ACTIVE_CITY:city.ACTIVE_CITY,Worker,URL,URLSearchParams,window:{addEventListener:(event,fn)=>storageEvents.set(event,fn)},DRAFT_KEY:saves.DRAFT_KEY,
+        localStorage:store,location:{search},uiContainer:rootUI,leftPanelContainer:inspector,draftStatus:footer,
+        map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},
+        document:doc,MutationObserver:class{observe(){}},
+        mode:'none',panelOpen:false,leftPanelMode:'construction',lines:{features:[]},stations:{features:[]},simulationRevision:0,
+        simulationWorker:null,nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
+        draftWriteGuard:undefined,modeHint,blueCorridorError,stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,
+        stationQueueObservation:null,inspectorWatch:'',rushStarted:false,completedSessionTrips:0,missionSignature:null,isPlaying:false,
+        nextLineId:1,nextStationId:1,estimateFare:null,catchmentDemand:null,inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,
+        demoButton:primary,blueCorridorCard:null,expressDemoButton:null,missionMarkup,practiceButton:new El('practice'),dispatchGuide:null,
+        playBtn:new El('Run'),pauseBtn:new El('Pause'),
+        updateProgressDisplay:noop,updateDataSource:noop,
+        clearStationService:()=>false,invalidateTrip:noop,watchInspector:noop,refreshTrackSpeeds:noop,refreshSix:noop,removePracticeSites:noop,
+        renderRush:noop,renderArl:noop,fitCityCorridor:noop,startSchematic:noop,initMap:async()=>{},updateRidershipVisibility:noop,closeMapLayers:noop,
+        offerEditionMigration:noop,addProgressReset:noop,matchMedia:q=>q==='(max-width:700px)',
+        updateDrawingUIState(){rootUI.dataset.network=ctx.lines.features.length?'yes':'no';if(ctx.stations.features.length)rootUI.dataset.hasStops='yes';},
+        renderUI(){
+            ctx.dispatchGuide=vm.runInContext(
+                "installFirstDispatch({parent:uiContainer,place:{code:NYC_MODE?'NYC':'BKK',title:'Starter',prompt:'Build line',badge:'L',origin:'A',destination:'B'},primary:demoButton,cost:'$100M',preview:()=>{},buildStarter:NYC_MODE?startNewYork:startBlueCorridor,loading:()=>'',act:()=>{}})",ctx);
+            ctx.renderFirstService();
+        },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(raw,ctx);
+    await ctx.startup;
+    if(mode==='skipped')ctx.suppressSave=true;
+    const brief=rootUI.querySelector('section'),start=brief.querySelector('[data-commission]');
+    const title=brief.querySelector('[data-dispatch-title]');
+    const receipt=()=>doc.getElementById('metro-starter-save');
+    const receiptText=()=>receipt()?.querySelector('span').textContent??null;
+    assert.equal(ctx.state().guard,'current');assert.equal(writes.length,0);
+    start.focus();start.onclick();
+    const after=ctx.state();
+    assert.equal(after.playing,true);assert.equal(after.stops,6);assert.equal(inspector.visible,false);
+    assert.equal(title.visible,true);assert.match(title.textContent,/running|service/i);
+    assert.equal(active,title);assert.deepEqual(focusCalls,['[data-commission]','[data-dispatch-title]']);
+    const initialReceipt=receiptText(),initialLabel=receipt()?.querySelector('span');
+    const failed=['persistent','transient','focused','raced','saved-peer'].includes(mode)||late;
+    assert.equal(!!receipt(),failed);
+    if(failed){
+        assert.match(initialReceipt,/built, but it was not saved/);
+        assert.equal(receipt().attrs.role,'status');assert.equal(receipt().visible,true);
+        assert.equal(receipt().querySelector('button').attrs['aria-label'],'Dismiss notice');
+        assert.equal(writes.length,mode==='raced'?0:1);
+        if(mode==='raced'){
+            assert.match(initialReceipt,/Another tab changed this save/);
+            assert.doesNotMatch(initialReceipt,/Save now/);
+        }else{
+            assert.match(initialReceipt,/Save now in Build or export tracks and stations/);
+            assert.doesNotMatch(initialReceipt,/Another tab/);
+        }
+    }
+    const owned=['focused','saved-peer','late-peer','late-event'].includes(mode);
+    const expectedFocus=owned?receipt().querySelector('button'):title;
+    if(owned)expectedFocus.focus();
+    if(['transient','focused','saved-peer'].includes(mode)||late)quota=false;
+    const revision=after.revision;
+    const callback=r=>worker[0].onmessage({data:{type:'CHECKPOINT',payload:{revision:r,progress:after.progress,reason:'build'}}});
+    callback(revision-1);
+    assert.equal(receiptText(),initialReceipt,'outdated Worker checkpoint must not clear or replace the receipt');
+    if(late){
+        ledger.set(saves.DRAFT_KEY,peer);
+        if(mode==='late-event'){
+            storageEvents.get('storage')({key:'other-mode'});
+            assert.equal(receiptText(),initialReceipt,'unrelated storage event must not change notice');
+            storageEvents.get('storage')({key:saves.DRAFT_KEY});
+            assert.match(receiptText(),/Another tab changed this save/);
+            assert.equal(receipt().querySelector('button'),expectedFocus);
+        }
+        if(mode==='dismissed')receipt().querySelector('button').onclick();
+    }
+    callback(revision);callback(revision);
+    assert.equal(active,expectedFocus);
+    assert.equal(focusCalls.length,owned?3:2);
+    assert.equal(mounts.filter(id=>id==='metro-starter-save').length,Number(failed));
+    assert.equal(ledger.size,late||mode==='raced'||['healthy','transient','focused','saved-peer'].includes(mode)?1:0);
+    assert.ok(writes.every(w=>w.key===saves.DRAFT_KEY));
+    const finalText=receiptText(),final=ctx.state();
+    if(initialLabel)assert.equal(initialLabel.textWrites,['late-peer','late-event','focused','saved-peer'].includes(mode)?2:1);
+    if(mode==='persistent'||mode==='raced')assert.equal(finalText,initialReceipt);
+    else if(mode==='focused'||mode==='saved-peer'){
+        assert.equal(finalText,'Starter saved on this device.');
+        assert.equal(receipt().classList.contains('error-banner'),false);
+        assert.equal(receipt().classList.contains('info-banner'),true);
+        assert.equal(receipt().querySelector('button'),expectedFocus);
+    }else if(late&&mode!=='dismissed'){
+        assert.match(finalText,/Another tab changed this save/);
+        assert.doesNotMatch(finalText,/Save now/);
+        assert.equal(receipt().querySelector('button'),expectedFocus);
+        assert.match(final.note,/changed in another tab/);
+    }else assert.equal(finalText,null);
+    if(mode==='raced'||late)assert.equal(ledger.get(saves.DRAFT_KEY),peer);
+    const expectedSaved=['healthy','transient','focused','saved-peer'].includes(mode);
+    if(expectedSaved){
+        const saved=JSON.parse(ledger.get(saves.DRAFT_KEY));
+        assert.equal(saved.layout.lines.length,1);assert.equal(saved.layout.stations.length,6);
+        assert.equal(saved.progress.budget,after.progress.budget);
+        assert.match(final.note,/saved on this device/);
+    }
+    if(mode==='saved-peer'){
+        ledger.set(saves.DRAFT_KEY,peer);
+        storageEvents.get('storage')({key:saves.DRAFT_KEY});
+        callback(revision);
+        assert.equal(ledger.get(saves.DRAFT_KEY),peer);
+        assert.equal(receiptText(),finalText,'a completed saved receipt must not be rewritten as unsaved');
+        assert.equal(active,expectedFocus);
+    }
+    assert.equal(writes.length,late?1:['persistent','transient','focused','saved-peer','healthy'].includes(mode)?3:0);
+    const commands=worker[0].posts.filter(m=>['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START'].includes(m.type)).map(m=>m.type);
+    assert.deepEqual(commands,['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START']);
+    return {mode,play:after.playing,stops:after.stops,cost:worker[0].posts.find(m=>m.type==='BUILD_INFRASTRUCTURE').payload.cost,
+        saved:expectedSaved,writeAttempts:writes.length,receipt:initialReceipt,lastReceipt:finalText,focus:active.name,mounts,commands,slot:saves.DRAFT_KEY};
+}
+const result=[];
+for(const mode of ['healthy','persistent','transient','focused','raced','skipped','late-peer','late-event','dismissed','saved-peer'])result.push(await run(mode));
+console.log(JSON.stringify({city:city.ACTIVE_CITY,scope:'actual first-dispatch, app persistence and checkpoint handlers; synthetic DOM, browser store and Worker event delivery',result},null,2));

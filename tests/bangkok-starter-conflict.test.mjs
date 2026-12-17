@@ -46,6 +46,7 @@ function setup({change=false,offline=false,unknownBaseline=false}={}){
   setPlaying:x=>worker.push({type:x?'START':'PAUSE'}),setMode:noop,fitCityCorridor:()=>mapUpdates.push('fit'),clearStationService:()=>false,
   emptyFareComparison:()=>{},invalidateTrip:noop,watchInspector:noop,renderFirstService:noop,refreshTrackSpeeds:noop,refreshSix:noop,
   updateProgressDisplay:noop,updateDataSource:id=>mapUpdates.push(id),
+  showBanner:noop,
   showErrorBanner:msg=>notices.push(msg),manualSaveMessage:kind=>kind==='unavailable'?'Could not save on this device.':'Save blocked: another tab changed this mode.',
  };
  vm.runInNewContext(code,ctx);

@@ -1,3 +1,5 @@
+import maplibre from 'maplibre-gl';
+import Point from '../node_modules/%40mapbox/point-geometry/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -52,17 +54,21 @@ const code=ts.transpile([
     part('function updateDrawingUIState()','// --- UI EVENT HANDLERS ---'),
     part('function setSelectedLine(', 'let driveResult:'),
     part('function fitServiceOnMap(', 'function setStarterPreview('),
+    part('function selectStationForInspection(', 'function stationServiceStop('),
+    'function attachFitWitness(container){',
+    part("    const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');", '    updateFundingDisplay();'),
+    '}',
     part('function updateRidershipVisibility()','function addPlaybackControls('),
     part('function escapeHtml(', 'function changeFleet('),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
-    'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
+    'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,selectStationForInspection,attachFitWitness,get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
-function fixture(city='new-york',initialArmedHandle=-1){
+function fixture(city='new-york',initialArmedHandle=-1,wide=false){
  const ny=city==='new-york',layout=structuredClone(ny?NYC:blueCorridorLayout());
- const noop=()=>{},frame=box(296.6,0,640,288),dock=box(0,288,640,390),inspector=box(0,0,290,288),cameraUi=box(588,57,633,149),credit=box(304,57,379,73.4);
- const native=[],calls=[],styleReleases=[];
+ const noop=()=>{},frame=wide?box(0,0,1360,680):box(296.6,0,640,288),dock=box(0,288,640,390),inspector=box(0,0,290,288),cameraUi=box(588,57,633,149),credit=box(304,57,379,73.4);
+ const native=[],calls=[],styleReleases=[],frames=[];
  class Node{
     style={props:new Map(),getPropertyValue(k){return this.props.get(k);},setProperty(k,v){this.props.set(k,v);}};
     attrs={};children=[];dataset={};className='';
@@ -73,6 +79,7 @@ function fixture(city='new-york',initialArmedHandle=-1){
     querySelectorAll(){return [];}addEventListener(){}
     getBoundingClientRect(){return this.rect??box(0,0,0,0);}
  }
+ const fitButton={disabled:false},fitPanel={querySelector:k=>k==='[data-fit-city]'?fitButton:null};
  const root=new Node(),uiContainer=new Node(),legend=new Node(),modeBtn=new Node(),tilt=new Node(),status={dataset:{}};
  uiContainer.dataset={panel:'open',inspector:'route-details'};
  class Renderer{
@@ -88,10 +95,24 @@ function fixture(city='new-york',initialArmedHandle=-1){
     jumpTo(v){this.center=[...v.center];this.zoom=v.zoom;this.pitch=v.pitch;this.bearing=v.bearing;}
     on(k,f){this.handlers.set(k,f);}fire(k,e={}){this.handlers.get(k)?.(e);}remove(){this.surface.remove();}
  }
- class Street extends Renderer{constructor(opts){super(opts.container);native.push(this);}}
+ class Street extends Renderer{
+    constructor(opts){
+       super(opts.container);native.push(this);this.center=[...opts.center];this.zoom=opts.zoom;this.pitch=opts.pitch;
+       const owner=this, world=()=>512*2**owner.zoom;
+       this.transform={maxZoom:22,padding:{left:0,right:0,bottom:0,top:0},width:frame.width,height:frame.height,
+          get scale(){return 2**owner.zoom;},scaleZoom:Math.log2,zoomScale:z=>2**z,
+          project(lngLat){const p=maplibre.MercatorCoordinate.fromLngLat(lngLat);return new Point(p.x*world(),p.y*world());},
+          unproject(pt){return new maplibre.MercatorCoordinate(pt.x/world(),pt.y/world()).toLngLat();}};
+    }
+    cameraForBounds(...args){return maplibre.Map.prototype.cameraForBounds.call(this,...args);}
+    _cameraForBoxAndBearing(...args){return maplibre.Map.prototype._cameraForBoxAndBearing.call(this,...args);}
+    _fitInternal(...args){return maplibre.Map.prototype._fitInternal.call(this,...args);}
+    fitBounds(...args){(this.fitCalls??=[]).push(args);return maplibre.Map.prototype.fitBounds.call(this,...args);}
+    flyTo(v){assert.equal(v.duration,0);this.jumpTo({...v,center:[v.center.lng,v.center.lat]});this.fire('moveend');return this;}
+ }
  const document={createElement:tag=>new Node(tag==='a'?credit:null),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='ui-container'?uiContainer:k==='atlas-camera-mode'?tilt:null};
  root.ownerDocument=document;
- const ctx={Renderer,maplibregl:{Map:Street},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,
+ const ctx={Renderer,maplibregl:{Map:Street,LngLatBounds:maplibre.LngLatBounds},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,
    ...elevation,...speed,frame,localAtlas:async()=>({}),CityCamera,fitGroundBox,fitGroundPoints,serviceFitGeometry,serviceFitInsets,...handoff,mapLabels,fittedTerminalBottom,
    nycCorridorLayout,blueCorridorLayout,layout,initialArmedHandle,drafting:initialArmedHandle>=0,
    draftPoints:initialArmedHandle>=0?[[-74.003,40.713],[-73.991,40.701],[-73.988,40.702]]:[],
@@ -103,10 +124,10 @@ function fixture(city='new-york',initialArmedHandle=-1){
    refreshSix:noop,paintStationQueueHalos:noop,currentStationQueues:()=>null,watchNycBuildingViewport:noop,renderFirstService:noop,syncJourneyFitCapability:noop,
    mappedBuildings:null,trackLegend:legend,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',
    document,uiContainer,mapModeButton:modeBtn,localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://qa.invalid/?map=simple'},
-   fetch(){return new Promise(resolve=>styleReleases.push(()=>resolve({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})})));},OPENFREEMAP_STYLE:'https://qa.invalid/style',URL,URLSearchParams,AbortSignal,setTimeout:()=>1,matchMedia:()=>({matches:false}),
+   fetch(){return new Promise(resolve=>styleReleases.push(()=>resolve({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})})));},requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},OPENFREEMAP_STYLE:'https://qa.invalid/style',URL,URLSearchParams,AbortSignal,setTimeout:()=>1,matchMedia:()=>({matches:false}),
    onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,removePracticeSites:noop,showErrorBanner:noop,showApiConfigPanel:noop,showBanner:noop,
    metrics:{measureText(text){return {width:text==='Atlantic Av-Barclays Ctr'?130:text==='34 St-Herald Sq'?83:text.length*6.2};}}};
- vm.runInNewContext(code,ctx);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame};
+ vm.runInNewContext(code,ctx);ctx.p.attachFitWitness(fitPanel);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame,fitButton,frames,status,uiContainer};
 }
 
 function fitted(f,city){
@@ -212,4 +233,49 @@ test('one passive raw handle marker is rehydrated once on each renderer, not a r
     painter.paint.call(simple,simple.getLayer(marker),read(simple));
     const point=simple.project(raw);assert.deepEqual(painted,[{...point,r:7,fill:'#19332e',rim:'#ffe581'}]);
     assert.deepEqual(f.calls,['GET_DEMAND_GRID','GET_DEMAND_GRID','GET_DEMAND_GRID']);
+});
+
+
+test('a real route Fit while the public style is fetching still uses the visible Simple map',async()=>{
+    const f=fixture('new-york',-1,true),stop=f.layout.stations.find(s=>s.properties.name==='Atlantic Av-Barclays Ctr');
+    const original=f.p.current;
+    f.p.setSelectedLine(3,true);f.p.selectStationForInspection(stop.id);
+    const before=f.p.view,pending=f.p.switchMapRenderer();
+    assert.equal(f.uiContainer.dataset.mapReady,'true');
+    f.fitButton.onclick();f.frames.shift()();
+    const fit=f.p.view;
+    assert.notDeepEqual(fit,before);assert.strictEqual(f.p.current,original);
+    f.styleReleases.shift()();await pending;
+    const street=f.native.at(-1);street.fire('style.load');
+    assert.deepEqual(f.p.view,fit);
+    assert.equal(street.featureState['stations:'+stop.id].selected,true);
+    assert.equal(f.status.textContent,'');
+});
+
+for(const outcome of ['style.load','webglcontextlost'])test('Fit waits for an explicit retry after not-ready Street '+outcome,async()=>{
+    const f=fixture('new-york',-1,true),station=f.layout.stations.find(s=>s.properties.name==='Atlantic Av-Barclays Ctr');
+    f.p.current.jumpTo({center:station.geometry.coordinates.slice(),zoom:15.2,pitch:17,bearing:19});
+    f.p.setSelectedLine(3,true);f.p.selectStationForInspection(station.id);
+    const before=f.p.view,pending=f.p.switchMapRenderer();
+    f.styleReleases.shift()();await pending;
+    const street=f.native.at(-1),unreadyView=f.p.view;
+    assert.strictEqual(f.p.current,street);
+    assert.equal(f.uiContainer.dataset.mapReady,'false');assert.equal(f.fitButton.disabled,false);
+    assert.equal(street.getSource('lines'),undefined);
+    f.fitButton.onclick();f.frames.shift()();
+    assert.equal(street.fitCalls?.length??0,0);
+    assert.deepEqual(f.p.view,unreadyView);
+    const feedback=f.status.textContent;assert.match(feedback,/Fit didn’t run during the map switch/);
+    street.fire(outcome);
+    if(outcome!=='style.load'){street.fire('style.load');street.fire('load');}
+    assert.deepEqual(f.p.view,before);
+    assert.equal(f.p.current.featureState['stations:'+station.id].selected,true);
+    assert.equal(f.p.current.featureState['lines:3'].selected,true);
+    assert.equal(f.ctx.simulationProgress.budget,5e9);
+    assert.equal(f.status.textContent,feedback);
+    assert.equal(f.frames.length,0,'handoff must not queue the old click');
+    f.fitButton.onclick();f.frames.shift()();
+    assert.notDeepEqual(f.p.view,before);
+    assert.equal(f.status.textContent,'');
+    assert.equal(f.p.current.featureState['stations:'+station.id].selected,true);
 });

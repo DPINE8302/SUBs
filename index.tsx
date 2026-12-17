@@ -430,6 +430,7 @@ function storeLayout():SaveOutcome {
             RUSH_MODE?rushOpeningProgress(rushCapitalBudget):simulationProgress);
         if(result?.kind==='conflict'){
             draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
+            if(draftStatus.ownerDocument?.getElementById('metro-starter-save'))showStarterSaveReceipt('updated-elsewhere',false);
             return 'updated-elsewhere';
         }
         if(result?.kind!=='saved'){
@@ -440,11 +441,34 @@ function storeLayout():SaveOutcome {
         savedMinute=Math.floor(simulationProgress.simTime/60);
         draftStatus.textContent=RUSH_MODE?'Rush Hour setup saved. A reload restarts at 07:00.':
             ARL_MODE?'Historical replay setup saved. Reload restarts at 07:00.':'Layout, balance, and clock saved on this device.';
+        const notice=draftStatus.ownerDocument?.getElementById('metro-starter-save');
+        if(notice){
+            // A save in this document's active slot succeeded. Don't detach a focused Dismiss.
+            if(notice.contains(notice.ownerDocument.activeElement)){
+                const label=notice.querySelector('span');
+                if(label&&label.textContent!=='Starter saved on this device.')label.textContent='Starter saved on this device.';
+                notice.classList.replace('error-banner','info-banner');
+            }else notice.remove();
+        }
         return 'saved';
     }catch{
         draftStatus.textContent=manualSaveMessage('unavailable',0);
         return 'unavailable';
     }
+}
+
+function showStarterSaveReceipt(outcome:SaveOutcome,mount=true){
+    if(outcome!=='unavailable'&&outcome!=='updated-elsewhere')return;
+    const recovery=outcome==='updated-elsewhere'
+        ?'Another tab changed this save. Keep this tab open and export tracks and stations before reloading.'
+        :'Keep this tab open. Use Save now in Build or export tracks and stations before closing.';
+    const message='The starter was built, but it was not saved. '+recovery;
+    const notice=draftStatus?.ownerDocument?.getElementById('metro-starter-save');
+    if(notice){
+        // A later exact conflict changes the recovery action, not which Dismiss owns focus.
+        const label=notice.classList.contains('error-banner')?notice.querySelector('span'):null;
+        if(label&&label.textContent!==message)label.textContent=message;
+    }else if(mount)showBanner(message,'metro-starter-save','error-banner',0);
 }
 
 function runManualSave(){
@@ -580,10 +604,11 @@ function startNewYork():StarterResult{
     const layout=nycCorridorLayout();
     setPlaying(false);
     payForConstruction(NYC_CORRIDOR_COST);
-    loadScenario(layout);
+    const saved=loadScenario(layout);
     if(mode!=='none')setMode('none');
     fitCityCorridor();
     setPlaying(true);
+    showStarterSaveReceipt(saved);
     return {built:true};
 }
 const unionL=[...NYC_PLATFORM.L03],unionSix=[...NYC_PLATFORM[635]];
@@ -693,6 +718,11 @@ function fitServiceOnMap(){
     if(!map?.getCanvas)return;
     const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
     if(status)delete status.dataset.fitTracksHidden;
+    // A starting Street map cannot retain Fit over the pending renderer handoff.
+    if(!(map instanceof SchematicMap)&&uiContainer.dataset.mapReady!=='true'){
+        if(status)status.textContent='Fit didn’t run during the map switch. Try again when the map is ready.';
+        return;
+    }
     const geometry=serviceFitGeometry(lines.features,selectedLineId);
     const padding=serviceFitInsets(map.getCanvas().getBoundingClientRect(),panelOpen?leftPanelContainer.getBoundingClientRect():null);
     const noSpace='Not enough map space to fit the whole route. Close the inspector to explore, or resize or rotate the map and try again.';
@@ -767,13 +797,14 @@ function startBlueCorridor():StarterResult {
     setPlaying(false);
     removePracticeSites();
     payForConstruction(BLUE_CORRIDOR_COST);
-    loadScenario(layout);
+    const saved=loadScenario(layout);
     const bounds=new maplibregl.LngLatBounds();
     for (const point of layout.lines[0].geometry.coordinates) bounds.extend(point);
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(bounds,{padding:phone?{top:126,bottom:220,left:28,right:28}:{top:105,bottom:120,left:100,right:90},
         maxZoom:13.25,duration:0});
     setPlaying(true);
+    showStarterSaveReceipt(saved);
     return {built:true};
 }
 
@@ -838,12 +869,12 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false) {
+function updateSimulationNetwork(persist = true, additive = false):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
         showErrorBanner('Network changed. The same Rush Hour cohort is ready to start again at 07:00.');
-        return;
+        return 'skipped';
     }
     estimateFare=emptyFareComparison();
     catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
@@ -859,7 +890,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
         }
     });
     invalidateTrip();
-    if (persist) storeLayout();
+    const saved=persist?storeLayout():'skipped';
     if(RUSH_MODE)renderRush();
     refreshTrackSpeeds();
     refreshSix();
@@ -869,6 +900,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
     if(lostStationService)clearStationService();
     if(leftPanelMode==='route-details'&&(panelOpen||lostStationService))renderRouteDetailsPanel();
     renderFirstService();
+    return saved;
 }
 
 function renderBlueprintMemory(){
@@ -2115,7 +2147,7 @@ function handleImportScenario() {
     input.click();
 }
 
-function loadScenario(scenario: Layout, restoring = false) {
+function loadScenario(scenario: Layout, restoring = false):SaveOutcome {
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
     const replacesStop=(id:number|string)=>{
@@ -2145,10 +2177,11 @@ function loadScenario(scenario: Layout, restoring = false) {
     // Update map and simulation
     updateDataSource('lines', lines);
     updateDataSource('stations', stations);
-    updateSimulationNetwork(!restoring);
+    const saved=updateSimulationNetwork(!restoring);
 
     if(hadStationService&&leftPanelMode==='route-details')renderRouteDetailsPanel();
     if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
+    return saved;
 }
 
 
@@ -3509,6 +3542,7 @@ function renderUI() {
     window.addEventListener('storage', event => {
         if((event.key===DRAFT_KEY||event.key===null)&&draftWriteGuard?.revisionStatus()==='conflict'){
             draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
+            showStarterSaveReceipt('updated-elsewhere',false);
         }
     });
 
