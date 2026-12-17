@@ -996,6 +996,32 @@ html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel [d
  }
 }
 
+/* A transient manual Save receipt may still be visible when the live first-service card returns. */
+@media (max-width:539px) and (min-height:471px) and (max-height:590px){
+ html.atlas-console #ui-container:has(#metro-manual-save):has(.ac-start:not([hidden]) [data-dispatch]:not([hidden])):not(:has(#metro-starter-save)){
+  --manual-receipt-top:calc(max(7px,env(safe-area-inset-top)) + 50px);
+  --manual-receipt-cap:112px;
+ }
+ html.atlas-console #ui-container:has(.ac-start:not([hidden]) [data-dispatch]:not([hidden])):not(:has(#metro-starter-save)) #metro-manual-save{
+  top:var(--manual-receipt-top);
+  right:calc(max(7px,env(safe-area-inset-right)) + 96px);
+  max-width:calc(100% - max(8px,env(safe-area-inset-left)) - max(7px,env(safe-area-inset-right)) - 96px);
+  max-block-size:var(--manual-receipt-cap);overflow:auto;align-items:flex-start;
+ }
+ html.atlas-console #ui-container:has(#metro-manual-save):has(.ac-start:not([hidden]) [data-dispatch]:not([hidden])):not(:has(#metro-starter-save)) .ac-start:not([hidden]){
+  max-block-size:calc(100dvh - var(--atlas-stack) - 7px - var(--manual-receipt-top) - var(--manual-receipt-cap) - 6px);
+  overflow-y:auto;overscroll-behavior-y:contain;
+ }
+}
+@media (max-width:539px) and (min-height:471px) and (max-height:530px){
+ html.atlas-console #ui-container:has(#metro-manual-save):has(.ac-start:not([hidden]) [data-dispatch]:not([hidden])):not(:has(#metro-starter-save)){
+  --manual-receipt-top:calc(max(7px,env(safe-area-inset-top)) + 95px);
+ }
+ html.atlas-console #ui-container:has(.ac-start:not([hidden]) [data-dispatch]:not([hidden])):not(:has(#metro-starter-save)) #metro-manual-save{
+  left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));max-width:none;
+ }
+}
+
 /* An elapsed forecast is an actionable state, not another provenance note. */
 html.atlas-console #map-inspector #journey-planner-panel .journey-result [data-journey-age]:not(:empty){
  margin:4px 0 6px;padding:6px 8px;overflow-wrap:anywhere;

@@ -22,7 +22,7 @@ const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setS
 const mapProgram=ts.transpile("globalThis.MapModel=class {"+mapMethods+"}",{target:ts.ScriptTarget.ES2022});
 const program=ts.transpile([
  fn(layerSrc,'visibleLayerControl'),
- ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','renderStationDetails','setLeftPanelMode','setSelectedLine','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
+ ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopPattern','publishServiceRidership','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
  fn(consoleSrc,'attachLineWorkspaces'),
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});

@@ -166,7 +166,7 @@ test('a real positive Manhattan L trip still redraws its rail, road and walk ind
 // The real renderer lifecycle creates fresh sources; only its DOM/renderer surfaces are inert.
 const rendererLifecycle=ts.transpile([
     'let map=new SchematicMap(document.querySelector("#map")),preferredBasemapLoaded=false,selectedStationId=layout.stations[0]?.id??null,selectedLineId=layout.lines[0]?.id??null;',
-    'let mapRidership=false,panelOpen=true,leftPanelMode="journey-planner",cohortOverlayActive=false,mode="none",layerOpener;',
+    'let mapQueueSignature="";let mapRidership=false,panelOpen=true,leftPanelMode="journey-planner",cohortOverlayActive=false,mode="none",layerOpener;',
     'const tracksToggle={checked:!NYC_MODE},stationsToggle={checked:false},depthToggle={checked:true},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:NYC_MODE};',
     'let stations={features:layout.stations},lines={features:layout.lines},trains={features:[]};',
     part('function updateDataSource(', '// --- LOGIC ---'),
