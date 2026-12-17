@@ -19,7 +19,7 @@ const file=name=>new URL('../'+name,import.meta.url);
 const source=readFileSync(file('index.tsx'),'utf8');
 const part=(a,b,after=0)=>{const i=source.indexOf(a,after),j=source.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return source.slice(i,j);};
 const app=ts.transpile([
-   'let suppressSave=false;let buildMethod="cut-and-cover",elevation=0,trackCount="parallel",mode="draw-track",leftPanelMode="construction",panelOpen=false,simulationRevision=4;',
+   'let suppressSave=false,ordinaryResetComplete=false;let buildMethod="cut-and-cover",elevation=0,trackCount="parallel",mode="draw-track",leftPanelMode="construction",panelOpen=false,simulationRevision=4;',
    'let mapActions,mapHint,mapPrice,quickFinish,quickUndo,costDisplay,moveDraftHandle=-1,hoveredStationId=null,drawingLinePoints=[],draftUndo=[],draftRedo=[];',
    'let selectedLineId=null,mapRidership=false,cohortOverlayActive=false,tracksToggle,stationsToggle,trainsToggle,depthToggle,speedToggle,demandToggle,buildingsToggle;',
    part('function turfDistance(', '// --- LOGIC ---'),

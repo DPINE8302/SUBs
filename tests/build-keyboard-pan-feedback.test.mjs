@@ -19,7 +19,7 @@ const named=(nodes,name)=>{const node=nodes.find(n=>n.name?.getText()===name);as
 const part=(s,from,to)=>{const start=s.indexOf(from),end=s.indexOf(to,start+from.length);assert.ok(start>=0&&end>start);return s.slice(start,end);};
 const code=ts.transpile([
     'const HOME=CITY.center,clamp=(v,min,max)=>Math.min(max,Math.max(min,v));',
-    'let mode="draw-track",hoveredStationId=null,drawingLinePoints=[prev],moveDraftHandle=-1,draftUndo=[],draftRedo=[];',
+    'let ordinaryResetComplete=false,mode="draw-track",hoveredStationId=null,drawingLinePoints=[prev],moveDraftHandle=-1,draftUndo=[],draftRedo=[];',
     'class Simple{camera=new CityCamera();sources=new Map();states=new Map();center=[...start];scale=startScale;pitch=startPitch;bearing=-28;',
     'scaleMin=1700;scaleMax=370000;routeFitTerminals=null;stationLabelTargets=[];listeners=new Map();gesture=new Map();',
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}}; constructor(surface){this.canvas=surface;this.syncCamera();',
@@ -29,7 +29,7 @@ const code=ts.transpile([
     cls.members.find(n=>n.name?.getText()==='stationaryPointerForKeyboard')?.getText()??'',
     '} let map;function setup(surface){map=new Simple(surface);',
     'map.addSource("stations",{data:stations});map.addSource("drawing-guide",{data:empty()});',
-    part(app,"        map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);","        uiContainer.dataset.mapMode='simple';"),
+    part(app,"        map.on('click',event=>{if(!ordinaryResetComplete)onMapClick(event);});map.on('mousemove',onMapMouseMove);","        uiContainer.dataset.mapMode='simple';"),
     'return map;}',
     ...['turfDistance','updateDataSource','clearStationHover','nearestBuildStation','onMapMouseMove','onMapClick'].map(n=>named(a.statements,n)),
     'function refreshDraftEditor(){refresh();}',

@@ -70,7 +70,7 @@ function launch(city,{variant='owned',running=false,width=390,height=740,career=
     return fields.get(k);
  }};
  const stage={dataset:{panel:'open',mapReady:'true'},querySelector:()=>null};
- const view={document,Element:Button,manualSaveKey,suppressSave:false,uiContainer:stage,HTMLButtonElement:Button,missionMarkup:mission,demoButton:{disabled:false,textContent:'Play demo route'},expressDemoButton:null,blueCorridorCard:null,
+ const view={document,Element:Button,manualSaveKey,suppressSave:false,ordinaryResetComplete:false,uiContainer:stage,HTMLButtonElement:Button,missionMarkup:mission,demoButton:{disabled:false,textContent:'Play demo route'},expressDemoButton:null,blueCorridorCard:null,
   map:{getSource:()=>({}),resize:noop},leftPanelContainer:sheet,panelOpen:true,leftPanelMode:'construction',playBtn:run,pauseBtn:pause,
   constructionBtn:null,practiceButton:{},practiceMarkers:[],isPlaying:running,dispatchGuide:null,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:career,NYC_MODE:city==='new-york',
   simulationRevision:1,nycDemandState:'ready',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,catchmentDemand:{source:'ready'},completedSessionTrips:0,mode:'none',missionSignature:'',connectedTrackCount,serviceObjective,firstDispatchStep,

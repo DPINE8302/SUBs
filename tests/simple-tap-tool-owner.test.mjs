@@ -71,7 +71,7 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse',showS
         CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,buildTrackBtn:new El(),buildStationBtn:new El(),deleteBtn:new El(),
         draftOptionsOpen:()=>false,showPanel:noop,setLeftPanelMode:noop,dismissInspector:noop,renderJourneyPlannerPanel:noop,planJourney:()=>plans.push(1),
         startNycConstructionSurvey:noop,inspectMapHit:()=>null,nearestBuildStation:()=>undefined,stationsToggle:{checked:true},demandToggle:{checked:false},
-        updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationHover:noop,suppressSave:false,manualSaveKey:()=>false,matchMedia:()=>({matches:false}),
+        updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationHover:noop,suppressSave:false,ordinaryResetComplete:false,manualSaveKey:()=>false,matchMedia:()=>({matches:false}),
         refreshDraftEditor:noop,updateProgressDisplay:noop,simulationWorker:{postMessage:m=>packets.push(copy(m))},updateSimulationNetwork:(...args)=>writes.push(args),
         document:{getElementById:()=>options,querySelector:()=>null,activeElement:canvas,createElement:()=>new El(),addEventListener:(n,f)=>shortcuts.set(n,f)}};
     vm.runInNewContext(code,ctx);const p=ctx.p;

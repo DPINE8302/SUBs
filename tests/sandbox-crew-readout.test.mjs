@@ -127,7 +127,7 @@ function renderCosts(board,tick,id,{
     const context={
         CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:confirmedRevision,
-        indexTrackStops,routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
+        indexTrackStops,routePanelSignature:'',servicePanelRender:0,renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
         operatingSpend:tick.operatingSpend,stationOverhead:tick.stationOverhead,lineAccounts:tick.lineAccounts,
         transfersDelivered:tick.transfersDelivered,serviceCounts:services,lineRidership:tick.dailyLineRidership,

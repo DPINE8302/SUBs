@@ -612,3 +612,36 @@ test('Bangkok Sandbox opening exit leaves pristine, preview-only, peer-owned, un
         assert.deepEqual(out.worker,[]);
     }
 });
+
+
+test('a completed ordinary reset locks old input and exposes a labelled nonmodal Reload outside both inert surfaces',()=>{
+    for(const [route,key] of [['?city=bangkok&rules=career',BKK_C],['?city=new-york',NYC]]){
+        for(const closeTerminal of ['escape','external','close']){
+            const out=play(route,'reset',{choice:'confirm',running:true,denyReload:true,closeTerminal,retryReload:closeTerminal==='close',keyboard:true,pagehide:true});
+            assert.equal(out.reset.open,false);
+            assert.equal(out.terminal.hidden,false);
+            assert.equal(out.terminal.title,'Game progress was erased.');
+            assert.equal(out.terminal.reloadLabel,'Reload Metro Atlas');
+            assert.ok(out.terminal.noticeOutside&&out.terminal.dialogOutside&&out.terminal.uiInert&&out.terminal.mapInert);
+            assert.equal(out.terminal.focus,closeTerminal!=='external');
+            if(closeTerminal==='external')assert.equal(out.focused,'external');
+            assert.equal(out.registeredMapInputs,2,'both actual native map registrations');
+            assert.deepEqual(out.inputWrites,[],'do not admit old canvas or gameplay, or intercept Enter/Escape/Tab');
+            assert.equal(out.reloads.length,closeTerminal==='close'?2:1);
+            assert.equal(out.phases.filter(p=>p==='paused').length,1);
+            assert.deepEqual(JSON.parse(out.after[key]).layout,{lines:[],stations:[]});
+            assert.equal(effects(out).filter(([op,k])=>op==='set'&&k===key).length,1);
+        }
+    }
+});
+
+test('Cancel and a denied reset transaction never create terminal recovery',()=>{
+    for(const options of [{choice:'cancel'},{choice:'confirm',fault:{op:'set',key:RUSH}}]){
+        const out=play('?city=bangkok&rules=career','reset',{...options,running:true,closeTerminal:'close'});
+        assert.equal(out.suppress,false);
+        assert.equal(out.terminal,null);
+        assert.equal(out.reloads.length,0);
+        assert.ok(!out.phases.includes('paused'));
+        assert.deepEqual(out.after,out.prior);
+    }
+});

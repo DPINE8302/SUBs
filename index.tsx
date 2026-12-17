@@ -140,6 +140,7 @@ const serviceScheduleFeedback=createServiceScheduleFeedback();
 // Crew rates continue to use a layout already seen in a real simulation tick.
 let confirmedServiceRevision=-1;
 let routePanelSignature = '';
+let servicePanelRender=0;
 let pendingServiceStopFit:object|null=null;
 let renderedServiceId:number|string|null=null;
 let mapQueueSignature = '';
@@ -192,6 +193,7 @@ let rushFirstStudy:ReturnType<typeof previewRushSetup>=null;
 let rushPreparedReplay:PreparedRushReplay|undefined;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
+let ordinaryResetComplete=false;
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
@@ -1335,9 +1337,12 @@ function renderLiveInspector(){
     }else if(leftPanelMode==='route-details'){
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
         const currentObservation=inspectorTelemetry?.revision===simulationRevision;
-        if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels,
-            ARL_MODE&&currentObservation,
-            panelOpen&&currentObservation&&!ARL_MODE&&!RUSH_MODE&&!isPlaying);
+        if(target){
+            serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels,
+                ARL_MODE&&currentObservation,
+                panelOpen&&currentObservation&&!ARL_MODE&&!RUSH_MODE&&!isPlaying);
+            return target;
+        }
     }
 }
 function draftOptionsOpen(){
@@ -3413,6 +3418,7 @@ function renderFareComparison(container:HTMLElement){
     if(sample&&sample.textContent!==note)sample.textContent=note;
 }
 function renderRouteDetailsPanel() {
+    servicePanelRender++;
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
     const stopPattern=line?serviceStopPattern(line):null;
@@ -3608,7 +3614,7 @@ function renderRouteDetailsPanel() {
             btn.onclick=()=>{const current=currentService();if(current&&!btn.disabled)changeFleet(current,Number(btn.dataset.fleet));};
         }
     }
-    renderLiveInspector();
+    const liveReadout=renderLiveInspector();
     const setAccountText=(selector:string,value:string)=>{
         const target=container.querySelector(selector);
         if(target&&target.textContent!==value)target.textContent=value;
@@ -3736,6 +3742,7 @@ function renderRouteDetailsPanel() {
     container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
     renderServiceQueues(container,stationsOnLine);
     restoreServiceFocus();
+    return liveReadout;
 }
 function serviceStopIndex(){
     // Imported layouts can contain co-located platforms. Use the Worker's
@@ -4207,7 +4214,7 @@ function renderUI() {
     uiContainer.appendChild(masthead);
     finder=createStationFinder({host:masthead,
         stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
-        canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]')&&
+        canOpen:()=>!ordinaryResetComplete&&!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]')&&
             !document.querySelector('dialog.ac-city-dialog[open]')&&!document.querySelector('dialog.sandbox-save-dialog[open]'),
         cancel:(purpose,dialog)=>{
             if(purpose==='inspect'||leftPanelMode!=='journey-planner'||!panelOpen)return;
@@ -4625,7 +4632,7 @@ function renderUI() {
     });
     layersTrigger.addEventListener(DISMISS_LAYERS,()=>dismissLayer(false));
     document.addEventListener('keydown', event => {
-        if(event.defaultPrevented||event.key!=='Escape'||!rightPanel.classList.contains('open')||
+        if(ordinaryResetComplete||event.defaultPrevented||event.key!=='Escape'||!rightPanel.classList.contains('open')||
            document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
         event.preventDefault();event.stopPropagation();dismissLayer(true);
     });
@@ -4820,7 +4827,7 @@ function renderUI() {
     renderJourneyPlannerPanel(); // Initial render
     renderFirstService();
     document.addEventListener('keydown', event => {
-        if(event.defaultPrevented)return;
+        if(ordinaryResetComplete||event.defaultPrevented)return;
         const target = event.target instanceof Element?event.target:null;
         const modalOpen=!!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
         if(manualSaveKey(event,!!map?.getSource('lines')&&!suppressSave,
@@ -5277,7 +5284,7 @@ function startSchematic(failedStreet?:maplibregl.Map) {
         map=new SchematicMap(document.querySelector<HTMLElement>('#map')!);
         document.getElementById('map-unavailable')?.remove();
         for (const surface of Array.from(uiContainer.children)) (surface as HTMLElement).inert=false;
-        map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);
+        map.on('click',event=>{if(!ordinaryResetComplete)onMapClick(event);});map.on('mousemove',onMapMouseMove);
         const renderer:SchematicMap=map;
         const clearBuildPointerFeedback=()=>{
             if(map!==renderer||mode!=='draw-track')return;
@@ -5479,7 +5486,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
         if(current()&&fitCheckReady&&pendingFittedService&&!sameHandoffCamera(pendingFittedService.view,captureMapView(instance)))
             pendingFittedService=null;
     });
-    instance.on('click',onMapClick);instance.on('mousemove',onMapMouseMove);
+    instance.on('click',event=>{if(!ordinaryResetComplete)onMapClick(event);});instance.on('mousemove',onMapMouseMove);
     instance.on('webglcontextlost',()=>{if(current())startSchematic(instance);});
     let labelsDisabled=false, tileErrors=0, sourceLoaded=false;
     instance.on('sourcedata',(e:any)=>{
@@ -5517,8 +5524,22 @@ function initSimulationWorker() {
     if(CAREER_MODE)simulationWorker.postMessage({type:'SET_CAREER'});
     simulationWorker.postMessage({type:'SET_CITY',payload:{city:ACTIVE_CITY}});
     if(!CAREER_MODE&&NYC_MODE)simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
+    type ServiceRenderScope={
+        lineId:number|string;revision:number;observation:InspectorTelemetry;context:typeof stationService;
+        panel:HTMLDivElement;scene:typeof map;source:unknown;
+    };
+    const canPairServiceRender=()=>panelOpen&&leftPanelMode==='route-details'&&isPlaying&&!mapRidership&&
+        !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+    const sameServiceRenderScope=(p:ServiceRenderScope)=>canPairServiceRender()&&
+        selectedLineId===p.lineId&&simulationRevision===p.revision&&inspectorTelemetry===p.observation&&
+        stationService===p.context&&routeDetailsPanel===p.panel&&p.panel.isConnected&&map===p.scene&&
+        p.scene.getSource('lines')===p.source;
+    let pairedServiceTick:{at:number;render:number;target:HTMLElement;scope:ServiceRenderScope}|undefined;
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
+        // Only the next message can own this already-rendered Service frame.
+        const previousServiceTick=pairedServiceTick;
+        pairedServiceTick=undefined;
         if (type === 'CHECKPOINT') {
             if (payload.revision !== simulationRevision) return;
             if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
@@ -5538,8 +5559,12 @@ function initSimulationWorker() {
             if(payload.revision!==simulationRevision)return;
             // A watch for the previous tab may finish after selection changes.
             if(panelOpen&&leftPanelMode==='station-details'&&payload.station?.id!==selectedStationId)return;
+            const rerenderLiveOnly=leftPanelMode==='route-details'&&previousServiceTick&&previousServiceTick.at===payload.at&&
+                previousServiceTick.at===simulationProgress.simTime&&previousServiceTick.render===servicePanelRender&&
+                payload.line?.id===previousServiceTick.scope.lineId&&sameServiceRenderScope(previousServiceTick.scope)&&
+                previousServiceTick.target.isConnected&&routeDetailsPanel.querySelector('[data-observed-route]')===previousServiceTick.target;
             inspectorTelemetry=payload as InspectorTelemetry;
-            if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();else renderLiveInspector();
+            if(panelOpen&&leftPanelMode==='route-details'&&!rerenderLiveOnly)renderRouteDetailsPanel();else renderLiveInspector();
         } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
             const status=document.querySelector('[data-nyc-jobs]');
             if(status&&nycDemandState==='ready')status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
@@ -5684,7 +5709,16 @@ function initSimulationWorker() {
             
             replaceStationQueueObservation({revision:payload.revision,counts:stationQueues});
             if(panelOpen&&leftPanelMode==='station-details')renderStationDetails();
-            if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
+            if(leftPanelMode==='route-details'){
+                const scene=map,observation=inspectorTelemetry,lineId=selectedLineId;
+                const source=canPairServiceRender()?scene?.getSource('lines'):undefined;
+                const scope:ServiceRenderScope|undefined=source&&observation?.revision===payload.revision&&lineId!==null&&
+                    observation?.line?.id===lineId?{lineId,revision:payload.revision,observation,context:stationService,
+                        scene,source,panel:routeDetailsPanel}:undefined;
+                const before=scope?servicePanelRender:-1,target=renderRouteDetailsPanel();
+                if(scope&&target?.isConnected&&servicePanelRender===before+1&&sameServiceRenderScope(scope))
+                    pairedServiceTick={at:simTime,render:servicePanelRender,target,scope};
+            }
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
         } else if(type==='PLACEMAP_UNAVAILABLE'){
@@ -5811,6 +5845,7 @@ function addProgressReset(){
     const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
     const errorBox=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
     let erased=false;
+    let recovery:HTMLElement|undefined,reload:HTMLButtonElement|undefined,mapSurface:HTMLElement|null=null;
     let confirmed:ReturnType<typeof captureGameReset>|undefined;
     function requireNewConfirmation(message:string){
         confirmed=undefined;
@@ -5835,7 +5870,15 @@ function addProgressReset(){
     }
     open.onclick=ask;
     cancel.onclick=()=>{confirmed=undefined;dialog.close();};
-    dialog.onclose=()=>{if(!dialog.open)confirmed=undefined;};
+    dialog.onclose=()=>{
+        if(dialog.open)return;
+        confirmed=undefined;
+        if(!recovery||!reload)return;
+        recovery.hidden=false;
+        const active=document.activeElement;
+        if(!active||active===document.body||dialog.contains(active)||uiContainer.contains(active)||mapSurface?.contains(active))
+            reload.focus({preventScroll:true});
+    };
     confirm.onclick=()=>{
         if(erased||!confirmed||!dialog.open)return;
         const activeStatus=draftWriteGuard?.revisionStatus();
@@ -5866,7 +5909,25 @@ function addProgressReset(){
         }
         const ownedFocus=document.activeElement===confirm;
         erased=true;
+        ordinaryResetComplete=true;
+        pendingDemandTap=null;
         confirmed=undefined;
+        // Both renderers use a separate map host. Keep the confirmation and its
+        // nonmodal recovery outside the two obsolete, now inert app surfaces.
+        uiContainer.inert=true;
+        mapSurface=document.getElementById('map');
+        if(mapSurface)mapSurface.inert=true;
+        recovery=document.createElement('section');
+        recovery.id='ordinary-reset-recovery';recovery.hidden=true;
+        recovery.setAttribute('aria-labelledby','ordinary-reset-recovery-title');
+        const content=document.createElement('div');
+        const title=document.createElement('h2');title.id='ordinary-reset-recovery-title';title.textContent='Game progress was erased.';
+        const instruction=document.createElement('p');instruction.setAttribute('role','status');instruction.textContent='Reload the page to start fresh.';
+        reload=document.createElement('button');reload.type='button';reload.textContent='Reload Metro Atlas';
+        reload.onclick=()=>{
+            try{location.reload();}catch{instruction.textContent='Reload was blocked. Reload this tab using your browser.';}
+        };
+        content.append(title,instruction,reload);recovery.append(content);document.body.append(recovery);
         confirm.disabled=true;
         cancel.textContent='Close';
         errorBox.textContent='Game progress was erased. Reload the page to start fresh.';

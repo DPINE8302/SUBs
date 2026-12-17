@@ -44,7 +44,7 @@ function fixture(city,layout,width,{opening=25200,nycUnavailable=false}={}){
     const target={dataset:{},set innerHTML(v){writes++;lastHtml=v;},get innerHTML(){return lastHtml;}, ownerDocument:{activeElement:button}};
     const ctx={RUSH_MODE:false,ARL_MODE:false,connectedTrackCount,lines:{features:layout.lines},stations:{features:layout.stations},
         leftPanelMode:'route-details',panelOpen:true,selectedLineId:layout.lines[0].id,selectedStationId:null,simulationRevision:1,
-        inspectorWatch:'',inspectorTelemetry:null,simulationProgress:{simTime:opening},isPlaying:false,
+        inspectorWatch:'',inspectorTelemetry:null,previousServiceTick:undefined,simulationProgress:{simTime:opening},isPlaying:false,
         routeDetailsPanel:{querySelector:s=>s==='[data-observed-route]'?target:null},stationDetailsPanel:null,
         leftPanelContainer:{querySelector:()=>null},constructionBtn:null,uiContainer:null,
         playBtn:{style:{}},pauseBtn:{style:{}},

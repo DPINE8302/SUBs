@@ -13,7 +13,7 @@ function part(start,end,after=0){
 const shortcuts=part("    document.addEventListener('keydown', event => {","\n}\n\nfunction setupMapLayers",src.indexOf('    renderJourneyPlannerPanel(); // Initial render'));
 const source=ts.transpile([
     "let mode='draw-track',leftPanelMode='construction',panelOpen=true,stationService=null,selectedStationId=null;",
-    "let suppressSave=false,drawingLinePoints=[1,2];",
+    "let suppressSave=false,ordinaryResetComplete=false,drawingLinePoints=[1,2];",
     part('function draftOptionsOpen(', 'function showPanel('),
     part('function dismissInspector(', 'function renderStationDetails('),
     "function showPanel(next){panelOpen=next;}",
