@@ -8,6 +8,7 @@ import {serviceObjective,firstDispatchStep} from '../first-service.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {FARE_PLANS,emptyFareComparison} from '../fare-policy.ts';
+import {normalizeLayout} from '../scenario-storage.ts';
 
 const index=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const renderStart=index.indexOf('function renderFirstService('),renderEnd=index.indexOf('function paintStationQueueHalos(',renderStart);
@@ -18,9 +19,15 @@ const syncStart=index.indexOf('function syncBangkokDemandSource(');
 assert.ok(placeStart>=0&&placeEnd>placeStart&&syncStart>=0&&syncStart<renderStart);
 const fareStart=index.indexOf('function renderFareComparison('),fareEnd=index.indexOf('function renderRouteDetailsPanel(',fareStart);
 assert.ok(fareStart>=0&&fareEnd>fareStart);
+const tickStart=index.indexOf("        } else if (type === 'TICK') {");
+const coverageStart=index.indexOf('            if(payload.catchmentDemand){',tickStart);
+const coverageEnd=index.indexOf('            // Earlier same-revision ticks',coverageStart);
+const tickGuard=index.slice(tickStart,coverageStart).match(/if \(payload\.revision !== simulationRevision\) return;/)?.[0];
+assert.ok(tickGuard&&coverageStart>tickStart&&coverageEnd>coverageStart);
 const code=ts.transpile(index.slice(syncStart,renderEnd)+index.slice(fareStart,fareEnd)+'\nfunction receive(type,payload){if(false){'+
     index.slice(eventStart,eventEnd)+'}}\nfunction receivePlaces(type,payload){if(false){'+index.slice(placeStart,placeEnd)+
-    '}}\nglobalThis.probe={renderFirstService,renderFareComparison,receive,receivePlaces};',{target:ts.ScriptTarget.ES2022});
+    '}}\nfunction observeCoverage(payload){'+tickGuard+index.slice(coverageStart,coverageEnd)+'renderFirstService();}'+
+    '\nglobalThis.probe={renderFirstService,renderFareComparison,receive,receivePlaces,observeCoverage};',{target:ts.ScriptTarget.ES2022});
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),worker=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(worker).importedFiles){
@@ -51,7 +58,7 @@ function view(city='new-york',hasFarePanel=false){
     const nodes=new Map(),key=s=>{if(!nodes.has(s))nodes.set(s,{});return nodes.get(s);};
     const notices=[],actions=[],survey=[],updates=[];
     const ctx={CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',catchmentDemand:{source:'loading'},mode:'none',serviceObjective,firstDispatchStep,
-        completedSessionTrips:0,isPlaying:true,lines:{features:network.lines},stations:{features:network.stations},
+        completedSessionTrips:0,isPlaying:true,simulationRevision:1,lines:{features:network.lines},stations:{features:network.stations},
         missionMarkup:{querySelector:key,dataset:{}},demoButton:{disabled:true},expressDemoButton:null,blueCorridorCard:null,
         uiContainer:{dataset:{mapReady:'true'}},dispatchGuide:{update:x=>notices.push(x)},missionSignature:'',practiceButton:{},
         nycDemandState:'loading',routeDetailsPanel:hasFarePanel?{querySelector:selector=>selector==='[data-fare-samples]'?key(selector):null}:null,
@@ -139,6 +146,74 @@ test('Bangkok Sandbox guides players honestly only when mapped passenger data is
     }
     app.ctx.lines={features:[]};app.ctx.stations={features:[]};app.renderFirstService();
     assert.equal(app.key('.mission-title').textContent,'Place two stations');
+});
+
+test('Bangkok first-service coverage waits for genuine ready observations on the current layout',async()=>{
+    let timer,seed=627;
+    const packets=[],pending=new Map();
+    const math=Object.create(Math);math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+    const self={postMessage(m){packets.push(structuredClone(m));},setInterval(f){timer=f;return 1;},clearInterval(){timer=undefined;},
+        fetch(url){return new Promise(resolve=>pending.set(url.pathname.split('/').at(-1),
+            ()=>resolve(new Response(gunzipSync(readFileSync(url))))));}};
+    vm.runInNewContext(workerCode,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const send=(type,payload)=>self.onmessage({data:{type,payload}});
+    const frame=()=>{
+        assert.equal(timer,undefined);send('START');timer();send('PAUSE');
+        return packets.findLast(p=>p.type==='TICK').payload;
+    };
+    const local=(a,b)=>normalizeLayout({
+        stations:[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},
+            properties:{id:i+1,name:i?'East stop':'West stop',cost:25e6}})),
+        lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},
+            properties:{id:1,fleet:2,interval:240,color:'#2255BB'}}],
+    });
+    const sparse=local([100.7294,13.7381],[100.7572,13.7381]),blue=blueCorridorLayout();
+    const one=local([100.517433,13.73686],[100.7572,13.7381]);
+    const app=view('bangkok');
+    const title=()=>app.key('.mission-title').textContent,detail=()=>app.key('.mission-detail').textContent;
+    function adopt(layout,revision){
+        send('UPDATE_NETWORK',{...layout,revision,persist:true,additive:false});
+        app.ctx.lines={features:layout.lines};app.ctx.stations={features:layout.stations};
+        app.ctx.simulationRevision=revision;
+        app.ctx.catchmentDemand={stops:0,attempts:0,rail:0,source:app.ctx.catchmentDemand.source};
+        app.renderFirstService();
+    }
+    send('SET_CITY',{city:'bangkok'});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:60});
+    adopt(sparse,1);send('GET_DEMAND_GRID');
+    const loading=frame();assert.deepEqual([loading.catchmentDemand.source,loading.catchmentDemand.stops],['loading',2]);
+    app.observeCoverage(loading);assert.equal(title(),'Deliver your first riders');
+    assert.equal(pending.size,2);for(const release of pending.values())release();
+    for(let i=0;i<30&&!packets.some(p=>p.type==='PLACEMAP_DATA');i++)await new Promise(resolve=>setImmediate(resolve));
+    const ready=packets.find(p=>p.type==='PLACEMAP_DATA');assert.ok(ready);
+    app.receivePlaces(ready.type,ready.payload);assert.equal(app.ctx.catchmentDemand.source,'ready');
+    assert.equal(title(),'Deliver your first riders','the loaded pack is not a measured current layout');
+    const empty=frame();assert.deepEqual([empty.catchmentDemand.stops,empty.catchmentDemand.source,empty.totalRidership],[0,'ready',0]);
+    app.observeCoverage(empty);assert.equal(title(),'Too few covered stops');
+    assert.match(detail(),/^No served stops have mapped passenger access/);
+    assert.match(detail(),/Trains can still run/);
+    app.key('[data-first-step]').onclick();assert.equal(app.actions.at(-1),'pause');
+    const notices=app.notices.length;app.observeCoverage(empty);
+    assert.equal(app.notices.length,notices,'do not announce the same shortage each tick');
+    app.ctx.isPlaying=false;app.renderFirstService();
+    assert.equal(title(),'Too few covered stops');app.key('[data-first-step]').onclick();assert.equal(app.actions.at(-1),'run');
+    app.ctx.isPlaying=true;
+    adopt(blue,2);app.observeCoverage(empty);
+    assert.equal(title(),'Deliver your first riders','an old sparse TICK cannot describe the new ready-but-unobserved route');
+    const valid=frame();
+    assert.deepEqual([valid.catchmentDemand.stops,valid.catchmentDemand.attempts,valid.catchmentDemand.rail,valid.totalRidership],[5,50,11,0]);
+    app.observeCoverage(valid);assert.equal(title(),'Deliver your first riders','zero arrivals is not lack of coverage');
+    adopt(one,3);app.observeCoverage(valid);
+    assert.equal(title(),'Deliver your first riders');
+    const oneStop=frame();assert.deepEqual([oneStop.catchmentDemand.stops,oneStop.catchmentDemand.source,oneStop.totalRidership],[1,'ready',0]);
+    app.observeCoverage(oneStop);assert.equal(title(),'Too few covered stops');
+    assert.match(detail(),/^Only one served stop has mapped passenger access/);
+    for(const flag of ['CAREER_MODE','RUSH_MODE','ARL_MODE','NYC_MODE']){
+        app.ctx[flag]=true;app.renderFirstService();
+        assert.equal(title(),'Deliver your first riders',flag);
+        app.ctx[flag]=false;app.renderFirstService();
+    }
+    app.ctx.completedSessionTrips=10;app.renderFirstService();
+    assert.equal(title(),'First service complete','do not relabel an already completed first service');
 });
 
 const basePacks=['nyc-corridor-job-pairs-2024.json.gz','nyc-ground-alternatives.json.gz'];

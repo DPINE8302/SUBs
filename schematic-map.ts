@@ -253,15 +253,20 @@ export class SchematicMap {
             if(e.key==='+'||e.key==='='||e.key==='-'){
                 e.preventDefault();const scale=this.scale;
                 if(e.key==='-')this.zoomOut();else this.zoomIn();
-                if(this.scale!==scale)this.onKeyboardOrbitOrZoom?.();
+                if(this.scale!==scale){
+                    this.invalidateCapturedTap();
+                    this.onKeyboardOrbitOrZoom?.();
+                }
                 return;
             }
             if(e.key==='Home'){
                 e.preventDefault();
                 const [lng,lat]=this.center,{scale,bearing,pitch}=this;
                 this.resetView();
-                if(this.center[0]!==lng||this.center[1]!==lat||this.scale!==scale||this.bearing!==bearing||this.pitch!==pitch)
+                if(this.center[0]!==lng||this.center[1]!==lat||this.scale!==scale||this.bearing!==bearing||this.pitch!==pitch){
+                    this.invalidateCapturedTap();
                     this.onKeyboardOrbitOrZoom?.();
+                }
                 return;
             }
             const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
@@ -272,13 +277,19 @@ export class SchematicMap {
                 if(e.shiftKey){
                     const {bearing,pitch}=this;
                     this.setSceneView({bearing:bearing+delta[0]/4,pitch:pitch-delta[1]/4});
-                    if(this.bearing!==bearing||this.pitch!==pitch)this.onKeyboardOrbitOrZoom?.();
+                    if(this.bearing!==bearing||this.pitch!==pitch){
+                        this.invalidateCapturedTap();
+                        this.onKeyboardOrbitOrZoom?.();
+                    }
                     return;
                 }
                 const [lng,lat]=this.center;
                 const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});
                 this.setSceneView({center:g});
-                if(this.center[0]!==lng||this.center[1]!==lat)this.onKeyboardPan?.();
+                if(this.center[0]!==lng||this.center[1]!==lat){
+                    this.invalidateCapturedTap();
+                    this.onKeyboardPan?.();
+                }
             }
         });
         this.canvas.addEventListener('pointerup',end);
@@ -303,7 +314,8 @@ export class SchematicMap {
     }
     off(event:string,callback:(event:any)=>void){this.listeners.get(event)?.delete(callback);}
     invalidateCapturedTap(){
-        // Only the old click intent is invalid. Captured pointers still own pan/orbit/pinch.
+        // A changed tool or keyboard camera no longer owns the old click intent.
+        // Its captured pointers still own pan/orbit/pinch.
         this.tapFrame=undefined;
     }
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}

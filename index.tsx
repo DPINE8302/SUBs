@@ -199,7 +199,8 @@ type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'
 let pendingFareReset:FareResetReceipt|undefined;
 let pendingRetainedFare:{revision:number;stationId:number}|undefined;
 let mappedBuildings:unknown;
-let catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
+let catchmentDemand:{stops:number;attempts:number;rail:number;source:string;readyCoverage?:{revision:number;mappedStops:0|1}}=
+    {stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
 let stationOverhead=0;
 let lineAccounts:Record<string,LineAccount>={};
@@ -1027,6 +1028,7 @@ function dispatchAction(action:DispatchAction){
 function syncBangkokDemandSource(source:'ready'|'unavailable'){
     if(NYC_MODE||CAREER_MODE||RUSH_MODE||ARL_MODE||catchmentDemand.source===source)return;
     catchmentDemand={...catchmentDemand,source};
+    delete catchmentDemand.readyCoverage;
     renderFirstService();
     if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
@@ -1042,10 +1044,14 @@ function renderFirstService(topologyChanged=false) {
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     if(topologyChanged&&mode==='delete')updateDrawingUIState(true);
-    const bangkokUnavailable=goal.stage==='service'&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&catchmentDemand.source==='unavailable';
-    const passengerDataUnavailable=bangkokUnavailable?'bangkok':NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
-    const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerDataUnavailable]);
-    const step=firstDispatchStep(goal,isPlaying,passengerDataUnavailable);
+    const bangkokFirstService=goal.stage==='service'&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+    const bangkokDemand=bangkokFirstService?catchmentDemand:undefined;
+    const atReadyCoverage=bangkokDemand?.source==='ready'?bangkokDemand.readyCoverage:undefined;
+    const limited=atReadyCoverage&&atReadyCoverage.revision===simulationRevision?{mappedStops:atReadyCoverage.mappedStops}:undefined;
+    const passengerAccess=bangkokDemand?.source==='unavailable'?'bangkok':
+        limited??(NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service');
+    const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerAccess]);
+    const step=firstDispatchStep(goal,isPlaying,passengerAccess);
     if (signature === missionSignature) return;
     missionSignature = signature;
     missionMarkup.dataset.stage = goal.stage;
@@ -1057,8 +1063,8 @@ function renderFirstService(topologyChanged=false) {
     control.onclick=()=>dispatchAction(step.action);
     missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE'
         : goal.stage === 'complete' ? (CAREER_MODE?'SERVICE MILESTONE':'CHALLENGE COMPLETE') : 'FIRST SERVICE';
-    missionMarkup.querySelector('.mission-title').textContent = passengerDataUnavailable?step.status:goal.title;
-    missionMarkup.querySelector('.mission-detail').textContent = passengerDataUnavailable?step.detail:goal.detail;
+    missionMarkup.querySelector('.mission-title').textContent = passengerAccess?step.status:goal.title;
+    missionMarkup.querySelector('.mission-detail').textContent = passengerAccess?step.detail:goal.detail;
     const progress = missionMarkup.querySelector('progress');
     progress.value = goal.percent;
     practiceButton.hidden = NYC_MODE || goal.stage === 'service' || goal.stage === 'commuter' || goal.stage === 'complete';
@@ -1278,7 +1284,10 @@ function draftOptionsOpen(){
 }
 
 function updateDraftOptionsToggle(){
-    mapActions?.querySelector('[data-map-options]')?.setAttribute('aria-expanded',String(draftOptionsOpen()));
+    const open=draftOptionsOpen();
+    mapActions?.querySelector('[data-map-options]')?.setAttribute('aria-expanded',String(open));
+    const remove=document.querySelector<HTMLButtonElement>('[data-draft-remove-handle]');
+    if(remove)remove.hidden=!open||!Number.isInteger(moveDraftHandle)||moveDraftHandle<=0||moveDraftHandle>=drawingLinePoints.length-1;
 }
 
 function showPanel(open:boolean){
@@ -1624,6 +1633,8 @@ function refreshDraftEditor(){
     moveDraftHandle=-1;
     const picker=document.querySelector<HTMLSelectElement>('[data-draft-handle]');
     if(picker)picker.value='-1';
+    const remove=document.querySelector<HTMLButtonElement>('[data-draft-remove-handle]');
+    if(remove)remove.hidden=true;
     updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
     updateDrawingUIState();
 }
@@ -4256,7 +4267,7 @@ function renderUI() {
     drawingControls.appendChild(finishBtn);
     constructionOptions.appendChild(drawingControls);
     const handleControls=document.createElement('div');handleControls.className='ai-blueprint-edit';
-    handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button>';
+    handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button><button type="button" data-draft-remove-handle hidden>Remove selected handle</button>';
     const handlePicker=handleControls.querySelector<HTMLSelectElement>('select')!;
     handlePicker.onchange=()=>{
         const next=Number(handlePicker.value);
@@ -4265,9 +4276,26 @@ function renderUI() {
         moveDraftHandle=next;
         // The last-point guide previews appending, not relocating an existing point.
         if(moveDraftHandle>=0)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+        updateDraftOptionsToggle();
         updateCostDisplay();
     };
-    handleControls.querySelector<HTMLButtonElement>('button')!.onclick=handleRedoPointClick;
+    handleControls.querySelector<HTMLButtonElement>('[data-draft-redo]')!.onclick=handleRedoPointClick;
+    const removeDraftHandle=handleControls.querySelector<HTMLButtonElement>('[data-draft-remove-handle]')!;
+    removeDraftHandle.onclick=event=>{
+        const index=moveDraftHandle;
+        if(event.currentTarget!==removeDraftHandle||!removeDraftHandle.isConnected||removeDraftHandle.hidden||
+            !draftOptionsOpen()||!map?.getSource('drawing-line')||Number(handlePicker.value)!==index||
+            !Number.isInteger(index)||index<=0||index>=drawingLinePoints.length-1)return;
+        const owned=event.isTrusted&&document.activeElement===removeDraftHandle;
+        const next=editTrackDraft(drawingLinePoints,{kind:'remove',index});
+        map.invalidateCapturedTap?.();
+        draftUndo.push(drawingLinePoints);if(draftUndo.length>32)draftUndo.shift();
+        draftRedo=[];drawingLinePoints=next;refreshDraftEditor();
+        const active=document.activeElement;
+        if(owned&&draftOptionsOpen()&&(active===removeDraftHandle||active===document.body||active===null)&&
+            visibleLayerControl(handlePicker)&&getComputedStyle(handlePicker).visibility==='visible')
+            handlePicker.focus({preventScroll:true});
+    };
     constructionOptions.append(handleControls);
 
     const costContainer = document.createElement('div');
@@ -5293,7 +5321,13 @@ function initSimulationWorker() {
             servicePayments=payload.servicePayments??0;
             if(payload.nycDemand)nycConnectedChoices=payload.nycDemand.mappedAlternatives===true;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
-            if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
+            if(payload.catchmentDemand){
+                const {stops,attempts,rail,source}=payload.catchmentDemand;
+                // A ready-pack message or a topology's cleared counters do not measure current stop access.
+                const readyCoverage=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&source==='ready'&&(stops===0||stops===1)?
+                    {revision:payload.revision,mappedStops:stops as 0|1}:undefined;
+                catchmentDemand={stops,attempts,rail,source,...(readyCoverage?{readyCoverage}:{})};
+            }
             // Earlier same-revision ticks can still be queued when service is paused.
             if(payload.fareComparison&&!pendingFareReset){
                 pendingRetainedFare=undefined;

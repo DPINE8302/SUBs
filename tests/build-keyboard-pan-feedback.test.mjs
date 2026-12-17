@@ -25,7 +25,7 @@ const code=ts.transpile([
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}}; constructor(surface){this.canvas=surface;this.syncCamera();',
     part(renderer,"        this.canvas.addEventListener('wheel'","    onKeyboardPan?:()=>void;"),
     'moving(){motion();} draw(){} getLayer(){return {};} getCanvas(){return this.canvas;} rebuildHeadings(){}',
-...['on','resetView','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
+...['on','resetView','syncCamera','setSceneView','project','unproject','getSource','getFeatureState','addSource','setFeatureState','invalidateCapturedTap','relative','emit','zoomIn','zoomOut','changeZoom'].map(n=>named(cls.members,n)),
     cls.members.find(n=>n.name?.getText()==='stationaryPointerForKeyboard')?.getText()??'',
     '} let map;function setup(surface){map=new Simple(surface);',
     'map.addSource("stations",{data:stations});map.addSource("drawing-guide",{data:empty()});',

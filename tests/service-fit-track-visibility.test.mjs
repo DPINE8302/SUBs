@@ -27,7 +27,7 @@ part(renderer,"        this.credit=document.createElement('a');","        if(ACT
 part(renderer,"        this.canvas.addEventListener('wheel'","        this.canvas.addEventListener('pointerdown'"),
 part(renderer,"        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'"),
 '}',part(renderer,'    private moving(){','    private observer:ResizeObserver'),
-part(renderer,'    private relative(e:MouseEvent)','    private emit(event:'),
+part(renderer,'    invalidateCapturedTap(){','    private emit(event:'),
 part(renderer,'    private resetView(){','    setCityBuildings(data:'),
 part(renderer,'    private changeZoom(','    focusJourney():'),
 part(renderer,'    private paddedFitRect(','    fitBounds('),

@@ -57,3 +57,4 @@ button[data-map-ridership][aria-pressed=true] { outline:1px solid currentColor; 
 .ai-blueprint-edit { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px; width:100%; }
 .ai-blueprint-edit label { grid-column:1/-1; font-size:.76rem; }
 .ai-blueprint-edit select,.ai-blueprint-edit button { min-width:0; min-height:33px; }
+.ai-blueprint-edit [data-draft-remove-handle] { grid-column:1/-1; }

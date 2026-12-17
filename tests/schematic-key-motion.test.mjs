@@ -7,8 +7,9 @@ import ts from 'typescript';
 const source=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
 const part=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+a.length);assert.ok(start>=0&&end>start);return source.slice(start,end);};
 const moving=part('    private moving(){','    private observer').replace('private moving','moving');
+const invalidate=part('    invalidateCapturedTap(){','    private relative(');
 const keyListener=part("        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'");
-const code=ts.transpile(`Object.assign(map,{ ${moving} });(function(){${keyListener}}).call(map);`,{target:ts.ScriptTarget.ES2022});
+const code=ts.transpile(`Object.assign(map,{ ${moving}, ${invalidate} });(function(){${keyListener}}).call(map);`,{target:ts.ScriptTarget.ES2022});
 
 test('arrow pan and orbit share the motion cache, keep independent camera math, and settle once after the last key',()=>{
  const callbacks=new Map(),events=[];

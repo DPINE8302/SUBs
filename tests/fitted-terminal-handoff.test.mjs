@@ -37,6 +37,7 @@ const code=ts.transpile([
     'this.canvas.tabIndex=0;',
     schema("        this.canvas.addEventListener('keydown',e=>{","        this.canvas.addEventListener('pointerup',end);"),
     'this.syncCamera();} moving(){}',
+    schema('    invalidateCapturedTap(){','    private relative('),
     schema('    private resetView(){','    setCityBuildings(data:'),
     schema('    private changeZoom(','    focusJourney():'),
     schema('    private consoleObstacles(','    addMarker('),

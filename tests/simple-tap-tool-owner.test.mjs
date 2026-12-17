@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {CityCamera} from '../city-camera.ts';
+import {CityCamera,DEG_M} from '../city-camera.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
@@ -28,6 +28,7 @@ const code=ts.transpile([
     part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
     part(renderer,'    getCanvas(){','    getBounds(){'),
     part(renderer,'    zoomIn(){','    setCityBuildings(data:'),
+    part(renderer,'    private changeZoom(','    focusJourney():'),
     part(renderer,'    private draw(){','    private paintAtlas('),
     part(renderer,'    private paint(){','    private paintLabels('),
     'paintLabels(){} drawCityVolumes(){} moving(){} getLayer(id){return id==="lines-main"?{}:undefined;} getSource(){return {setData(){}};} }',
@@ -68,7 +69,11 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse'}={}){
     const key=key=>shortcuts.get('keydown')({key,isTrusted:true,target:canvas,preventDefault(){this.defaultPrevented=true;}});
     const pointer=(type,x=frame.width/2,y=frame.height/2,pointerId=3)=>mapEvents.get(type)({type,button:0,pointerType,pointerId,clientX:x,clientY:y});
     const resize=(w,h)=>{Object.assign(frame,{width:w,height:h});Object.assign(canvas,{clientWidth:w,clientHeight:h});resizeObserver();};
-    return {p,key,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame};
+    const cameraKey=(key,attrs={})=>{
+        const event={key,isTrusted:true,target:canvas,preventDefault(){this.defaultPrevented=true;},...attrs};
+        mapEvents.get('keydown')(event);return event.defaultPrevented;
+    };
+    return {p,key,cameraKey,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame};
 }
 const expectedCharge={type:'BUILD_INFRASTRUCTURE',payload:{cost:25e6}};
 function unchanged(f){
@@ -182,4 +187,78 @@ test('a subpixel rect change that crosses an actual client-width boundary is che
     f.resize(391,740);f.frame.width=390.55;
     f.pointer('pointerup',195,370);unchanged(f);
     f.flush();f.pointer('pointerdown',195.5,370);f.pointer('pointerup',195.5,370);oneStation(f);
+});
+
+
+const cameraPose=map=>[...map.center,map.scale,map.pitch,map.bearing];
+const tapPosition=(f,x,y)=>copy(f.p.map.unproject({x,y}));
+const metroDistance=(f,a,b)=>Math.hypot((a[0]-b[0])*f.ctx.CITY.longitudeScale,a[1]-b[1])*DEG_M;
+
+for(const [city,width,pointerType] of [['bangkok',390,'touch'],['new-york',1120,'mouse']]){
+    for(const [key,options] of [['ArrowRight',{}],['ArrowUp',{shiftKey:true}],['ArrowLeft',{shiftKey:true}],['+',{}],['=',{}],['-',{}],['Home',{}]]){
+        test(city+' effective '+(options.shiftKey?'Shift+':'')+key+' cannot turn a held press into a paid Stop at new map coordinates',()=>{
+            const f=fixture(city,{width,height:740,pointerType}),control=fixture(city,{width,height:740,pointerType});
+            const x=width*.67,y=740*.34;
+            f.key('s');control.key('s');
+            const before=tapPosition(f,x,y),pose=cameraPose(f.p.map);
+            f.pointer('pointerdown',x,y);assert.equal(f.cameraKey(key,options),true);control.cameraKey(key,options);
+            const after=tapPosition(f,x,y);
+            assert.notDeepEqual(cameraPose(f.p.map),pose);assert.deepEqual(cameraPose(f.p.map),cameraPose(control.p.map));
+            assert.ok(metroDistance(f,before,after)>20,'the canonical inverse at the held pixel actually changed');
+            f.pointer('pointerup',x,y);
+            unchanged(f);
+            assert.equal(f.p.mode(),'place-station');assert.strictEqual(f.ctx.document.activeElement,f.canvas);
+            f.flush();
+            f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
+            assert.equal(f.stations.features.length,7);assert.equal(f.p.budget(),4_975_000_000);
+            assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),after);
+            assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        });
+    }
+}
+
+test('no effective keyboard movement keeps the original press valid, including repeated Home and camera clamps',()=>{
+    for(const [setup,key,options,intercepted] of [
+        [map=>map.setSceneView({zoomScale:370000}),'+',{},true],
+        [map=>map.setSceneView({zoomScale:1700}),'-',{},true],
+        [map=>map.setSceneView({pitch:59}),'ArrowUp',{shiftKey:true},true],
+        [map=>map.setSceneView({pitch:0}),'ArrowDown',{shiftKey:true},true],
+        [map=>map.setSceneView({center:[100.5018,13.7563],zoomScale:6300,bearing:0,pitch:0}),'Home',{},true],
+        [()=>{},'Home',{ctrlKey:true},undefined],[()=>{},'ArrowLeft',{altKey:true},undefined],
+        [()=>{},'+',{metaKey:true},undefined],[()=>{},'q',{},undefined],
+    ]){
+        const f=fixture(),x=635,y=279;f.key('s');setup(f.p.map);f.flush();
+        const p=tapPosition(f,x,y);
+        f.pointer('pointerdown',x,y);assert.equal(f.cameraKey(key,options),intercepted);
+        f.pointer('pointerup',x,y);
+        assert.ok(metroDistance(f,f.stations.features.at(-1).geometry.coordinates,p)<.001);
+        assert.equal(f.stations.features.length,7);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    }
+});
+
+test('effective keyboard movement does not cancel an existing pan or two-finger pinch',()=>{
+    for(const pinch of [false,true]){
+        const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+        f.key('s');f.pointer('pointerdown',195,390,3);
+        if(pinch)f.pointer('pointerdown',235,390,4);
+        f.pointer('pointermove',pinch?265:211,398,pinch?4:3);
+        f.cameraKey('ArrowLeft');const before=cameraPose(f.p.map);
+        assert.equal(f.p.map.gesture.size,pinch?2:1);
+        f.pointer('pointermove',pinch?287:239,410,pinch?4:3);
+        assert.notDeepEqual(cameraPose(f.p.map),before);
+        if(pinch)f.pointer('pointerup',287,410,4);
+        f.pointer('pointerup',pinch?195:239,pinch?390:410,3);
+        unchanged(f);assert.equal(f.p.map.gesture.size,0);
+    }
+});
+
+test('the old tap does not consume the chosen Journey endpoint after a real keyboard pan',()=>{
+    const f=fixture(),x=639,y=226;f.p.setMode('set-destination');
+    f.pointer('pointerdown',x,y);f.cameraKey('ArrowDown');const current=tapPosition(f,x,y);
+    f.pointer('pointerup',x,y);
+    assert.equal(f.p.mode(),'set-destination');assert.deepEqual(copy(f.p.pins()),[null,null]);assert.deepEqual(f.plans,[]);
+    f.flush();f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
+    assert.deepEqual(copy(f.p.pins()),[null,{type:'Point',coordinates:current}]);
+    assert.deepEqual(f.plans,[1]);unchanged(f);
 });
