@@ -25,3 +25,14 @@
 @media(min-width:1100px){
  body:has(#ui-container[data-panel="open"]:not([data-inspector="route-details"])) .schematic-zoom{left:auto;right:14px}
 }
+
+@media (max-width:1099px){
+ .station-finder{width:min(440px,calc(100vw - 20px));max-height:min(520px,78dvh);padding:12px 15px}
+ .station-finder .sf-close{width:44px;height:44px;flex:none}
+ .station-finder #station-finder-list{max-height:min(33dvh,290px)}
+ .station-finder #station-finder-list [role=option]{box-sizing:border-box;display:flex;align-items:center;min-height:44px}
+ .station-finder footer{display:none}
+ #map-inspector .sf-pick,#map-inspector #station-details-panel .sf-plan{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font:650 .8rem system-ui}
+ #map-inspector .sf-pick{width:auto;flex:none}
+ #map-inspector #station-details-panel .sf-plan{margin-top:8px}
+}

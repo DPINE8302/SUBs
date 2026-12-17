@@ -1,0 +1,9 @@
+.first-dispatch [hidden]{display:none!important}
+.first-dispatch [data-dispatch] h2{font:750 24px/1.06 var(--ac-font);letter-spacing:-.045em;margin:1px 0 7px}
+.first-dispatch progress{display:block;width:100%;height:7px;margin:10px 0 13px;accent-color:var(--ac-bright)}
+.first-dispatch #first-briefing-status{margin-top:8px;font-size:11px;line-height:1.4}
+.first-dispatch .ac-start-actions{flex-wrap:wrap}
+.first-dispatch [data-next]{background:var(--ac-bright);border-color:var(--ac-bright);color:#1b3022}
+.first-dispatch .ac-start-head button{font-size:23px;line-height:1}
+.first-step-action{min-height:36px;margin-top:7px}
+@media(max-width:700px){.first-dispatch [data-dispatch] h2{font-size:21px}.first-step-action{min-height:44px}}
