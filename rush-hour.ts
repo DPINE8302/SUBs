@@ -67,6 +67,14 @@ export function rushReport(score:RushScore,budget:number){
         passed:checks.arrivals&&checks.railShare&&checks.budget};
 }
 
+// Only diagnose the uncommon case where service met both ridership targets
+// but the actual run started with no operating reserve and ended in debt.
+export function rushEmptyReserveGap(score:RushScore,plan:RushPlan|undefined,closing:number){
+    if(!score.done||score.passed||plan?.opening!==0||!Number.isFinite(closing)||closing>=0)return null;
+    const {checks}=rushReport(score,closing);
+    return checks.arrivals&&checks.railShare?-closing:null;
+}
+
 // Read final worker counters for line 1, not an estimate of how many trains were ready.
 export function rushObservedOperations(interval:number,missed:unknown,fares:unknown,spend:unknown){
     const money=(n:unknown)=>typeof n==='number'&&n>=0&&Number.isSafeInteger(Math.round(n*100))?Math.round(n*100):null;
