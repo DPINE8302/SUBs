@@ -45,7 +45,7 @@ const code=ts.transpile([
     'let map=new SchematicMap(document.querySelector("#map")),preferredBasemapLoaded=false,selectedStationId=null,selectedLineId=null,stationService=null;',
     'let panelOpen=true,leftPanelMode=drafting?"construction":"route-details",mode=drafting?"draw-track":"none",mapRidership=false,cohortOverlayActive=false;',
     'let lines={features:layout.lines},stations={features:layout.stations},trains={features:[]};',
-    'let simulationRevision=1,elevation=-12,buildMethod="tbm",trackCount="parallel",drawingLinePoints=draftPoints,moveDraftHandle=-1,draftUndo=[],draftRedo=[],fleetChangeMessage="",mapQueueSignature="";',
+    'let simulationRevision=1,elevation=-12,buildMethod="tbm",trackCount="parallel",drawingLinePoints=draftPoints,moveDraftHandle=initialArmedHandle,draftUndo=[],draftRedo=[],fleetChangeMessage="",mapQueueSignature="";',
     'const tracksToggle={checked:true},stationsToggle={checked:true},depthToggle={checked:false},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:false};',
     part('function updateDataSource(','// --- LOGIC ---'),
     part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
@@ -59,7 +59,7 @@ const code=ts.transpile([
     'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
-function fixture(city='new-york'){
+function fixture(city='new-york',initialArmedHandle=-1){
  const ny=city==='new-york',layout=structuredClone(ny?NYC:blueCorridorLayout());
  const noop=()=>{},frame=box(296.6,0,640,288),dock=box(0,288,640,390),inspector=box(0,0,290,288),cameraUi=box(588,57,633,149),credit=box(304,57,379,73.4);
  const native=[],calls=[],styleReleases=[];
@@ -93,7 +93,8 @@ function fixture(city='new-york'){
  root.ownerDocument=document;
  const ctx={Renderer,maplibregl:{Map:Street},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,
    ...elevation,...speed,frame,localAtlas:async()=>({}),CityCamera,fitGroundBox,fitGroundPoints,serviceFitGeometry,serviceFitInsets,...handoff,mapLabels,fittedTerminalBottom,
-   nycCorridorLayout,blueCorridorLayout,layout,drafting:false,draftPoints:[],
+   nycCorridorLayout,blueCorridorLayout,layout,initialArmedHandle,drafting:initialArmedHandle>=0,
+   draftPoints:initialArmedHandle>=0?[[-74.003,40.713],[-73.991,40.701],[-73.988,40.702]]:[],
    prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),trackGuidance,surveyCaption,QUOTE_FORMATTER,
    constructionSurvey:{set:noop,get:()=> 'unavailable'},costDisplay:new Node(),mapHint:new Node(),modeHint:new Node(),mapPrice:null,finishLineBtn:new Node(),quickFinish:new Node(),undoPointBtn:null,quickUndo:null,blueCorridorCard:null,finder:null,mapActions:null,blueprintMemory:{summary:null},
    simulationProgress:{budget:5e9},simulationWorker:{postMessage:m=>calls.push(m.type)},renderBlueprintMemory:noop,stationPlacementHint:()=>'',
@@ -181,4 +182,34 @@ test('a fresh fit expires on an actual Simple camera change before leaving its r
     const street=await toStreet(f);street.fire('webglcontextlost');
     assert.deepEqual(f.p.view,view);
     assert.equal(f.p.current.fittedTerminalPoints(id),null);
+});
+
+
+test('one passive raw handle marker is rehydrated once on each renderer, not a rounded speed dot or focus target',async()=>{
+    const f=fixture('new-york',1),initial=f.p.current;
+    const marker='blueprint-armed-handle',raw=f.ctx.draftPoints[1];
+    const read=m=>m.getSource(marker).data.features;
+    const check=m=>{
+        const markers=read(m);assert.equal(markers.length,1);
+        assert.deepEqual([...markers[0].geometry.coordinates],raw);
+        assert.notDeepEqual([...m.getSource('blueprint-speeds').data.features[0].geometry.coordinates],raw);
+        const layer=m.getLayer(marker);assert.equal(layer.type,'circle');
+        assert.equal(layer.paint['circle-radius'],7);assert.equal(layer.paint['circle-stroke-width'],2);
+        assert.equal(layer.paint['circle-pitch-alignment'],'viewport');assert.equal(layer.paint['circle-pitch-scale'],'viewport');
+        assert.equal([...m.layers.keys()].filter(id=>id===marker).length,1);
+        assert.equal(JSON.stringify(m.getSource('drawing-line').data.features[0].geometry),geometry);
+        assert.equal(f.ctx.costDisplay.dataset.quoteTotal,quote);
+    };
+    const geometry=JSON.stringify(initial.getSource('drawing-line').data.features[0].geometry),quote=f.ctx.costDisplay.dataset.quoteTotal;
+    assert.ok(Number(quote)>0);check(initial);
+    const view=f.p.view,street=await toStreet(f);check(street);assert.equal(initial.surface.parent.children.includes(initial.surface),false);
+    street.fire('webglcontextlost');const simple=f.p.current;check(simple);
+    assert.notStrictEqual(simple,initial);assert.equal(street.surface.parent.children.includes(street.surface),false);
+    assert.deepEqual(f.p.view,view);
+    const painted=[];const ctx={beginPath(){},arc(x,y,r){painted.push({x,y,r});},fill(){painted.at(-1).fill=this.fillStyle;},stroke(){painted.at(-1).rim=this.strokeStyle;}};
+    const parts=schema("                if(l.id==='blueprint-armed-handle'){", "                if(l.id==='starter-preview-rail'){");
+    const painter={ctx,protectedSpeedRects:[],w:640,h:390};vm.runInNewContext('function paint(layer,source){for(const l of [layer])for(const f of source){'+parts+'}}',painter);
+    painter.paint.call(simple,simple.getLayer(marker),read(simple));
+    const point=simple.project(raw);assert.deepEqual(painted,[{...point,r:7,fill:'#19332e',rim:'#ffe581'}]);
+    assert.deepEqual(f.calls,['GET_DEMAND_GRID','GET_DEMAND_GRID','GET_DEMAND_GRID']);
 });

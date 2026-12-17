@@ -548,11 +548,39 @@ export class SchematicMap {
         const journeyData=this.getSource('journey-points')?.data;
         const journeySelected=!!(journeyData&&('features' in journeyData?journeyData.features.length:1))||this.host.ownerDocument.querySelector('#ui-container[data-inspector="demand-details"][data-panel="open"]');
         const annotationRects:number[][]=[];
-        const chip=(x:number,y:number,label:string,background:string,ink:string)=>{
+        const armedLayer=this.getLayer('blueprint-armed-handle');
+        const armedPoint=armedLayer&&armedLayer.layout?.visibility!=='none'?this.features(armedLayer)[0]:undefined;
+        const armedAt=armedPoint?.geometry.type==='Point'?this.project(armedPoint.geometry.coordinates):null;
+        const ordinaryRects:number[][]=armedAt?[]:annotationRects,protectedSpeedRects:number[][]=[];
+        const chipOverlap=(a:number[],b:number[])=>a[0]<=b[2]+3&&a[2]>=b[0]-3&&a[1]<=b[3]+2&&a[3]>=b[1]-2;
+        const chip=(x:number,y:number,label:string,background:string,ink:string,speedMark?:Feature)=>{
             ctx.save();ctx.font='600 10px system-ui,sans-serif';
-            const ww=ctx.measureText(label).width+10,h=17,b=[x-ww/2,y-h*.5,x+ww/2,y+h*.5];
-            if(b[0]<1||b[2]>w-1||b[1]<1||b[3]>this.canvas.clientHeight-1||annotationRects.some(r=>b[0]<=r[2]+3&&b[2]>=r[0]-3&&b[1]<=r[3]+2&&b[3]>=r[1]-2)){ctx.restore();return;}
-            annotationRects.push(b);ctx.beginPath();ctx.roundRect(b[0],b[1],ww,h,3.5);ctx.fillStyle=background;ctx.fill();ctx.fillStyle=ink;
+            const halfWidth=(ctx.measureText(label).width+10)/2,halfHeight=8.5;
+            const bounds=(cx:number,cy:number,hw=halfWidth)=>[cx-hw,cy-halfHeight,cx+hw,cy+halfHeight];
+            const fits=(b:number[],rects:number[][])=>b[0]>=1&&b[2]<=w-1&&b[1]>=1&&b[3]<=h-1&&!rects.some(r=>chipOverlap(b,r));
+            let b=bounds(x,y);
+            if(!fits(b,ordinaryRects)){ctx.restore();return;}
+            ordinaryRects.push(b);
+            if(armedAt&&speedMark&&Math.hypot(Math.max(b[0]-armedAt.x,0,armedAt.x-b[2]),Math.max(b[1]-armedAt.y,0,armedAt.y-b[3]))<10){
+                // Shift only a colliding chip; don't take a neighbor's normal label position.
+                const speedLayer=this.getLayer('blueprint-speed-dots'),siblings=speedLayer?this.features(speedLayer):[];
+                const reserved=siblings.flatMap(other=>{
+                    if(other===speedMark||other.geometry.type!=='Point'||!Number.isFinite(Number(other.properties?.speed)))return [];
+                    const p=this.project(other.geometry.coordinates);
+                    if(Math.abs(p.x-armedAt.x)>105||Math.abs(p.y-armedAt.y)>80)return [];
+                    const text=String(other.properties?.label??(Number(other.properties?.speed)+' km/h'));
+                    return [bounds(p.x,p.y-13,(ctx.measureText(text).width+10)/2)];
+                });
+                const gap=11; // 8px marker radius including rim, plus 3px of air.
+                const slots=[[x,armedAt.y-gap-halfHeight],[x,armedAt.y+gap+halfHeight],
+                    [armedAt.x-gap-halfWidth,y],[armedAt.x+gap+halfWidth,y]];
+                slots.sort((a,b)=>Math.hypot(a[0]-x,a[1]-y)-Math.hypot(b[0]-x,b[1]-y));
+                const slot=slots.find(([cx,cy])=>fits(bounds(cx,cy),annotationRects)&&!reserved.some(r=>chipOverlap(bounds(cx,cy),r)));
+                if(slot){[x,y]=slot;b=bounds(x,y);}
+                else protectedSpeedRects.push(b); // Crowded edge: don't paint a marker over readable text.
+            }
+            if(armedAt)annotationRects.push(b);
+            ctx.beginPath();ctx.roundRect(b[0],b[1],halfWidth*2,halfHeight*2,3.5);ctx.fillStyle=background;ctx.fill();ctx.fillStyle=ink;
             ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,x,y+.3);ctx.restore();
         };
         for(const l of this.layers){
@@ -600,7 +628,20 @@ export class SchematicMap {
                     const color=modeled?prop.modeledColor:speed>=80?'#2ab859':speed>=50?'#a4c848':speed>=30?'#eab736':'#dc5847';
                     ctx.beginPath();ctx.arc(p.x,p.y,4.1,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1;
                     ctx.strokeStyle=modeled?DRAFT_SPEED_DOT_OUTLINE:night?'#17191c':'#fff';ctx.stroke();
-                    chip(p.x,p.y-13,String(prop.label??(speed+' km/h')),night?'#13221beb':'#fffef1ee',night?'#e6f3db':'#1d382a');continue;
+                    chip(p.x,p.y-13,String(prop.label??(speed+' km/h')),night?'#13221beb':'#fffef1ee',night?'#e6f3db':'#1d382a',f);continue;
+                }
+                if(l.id==='blueprint-armed-handle'){
+                    if(f.geometry.type!=='Point')continue;
+                    const p=this.project(f.geometry.coordinates);
+                    if(protectedSpeedRects.length){
+                        ctx.save();ctx.beginPath();ctx.rect(0,0,w,h);
+                        for(const [left,top,right,bottom] of protectedSpeedRects)ctx.rect(left,top,right-left,bottom-top);
+                        ctx.clip('evenodd');
+                    }
+                    ctx.beginPath();ctx.arc(p.x,p.y,7,0,Math.PI*2);
+                    ctx.fillStyle='#19332e';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#ffe581';ctx.stroke();
+                    if(protectedSpeedRects.length)ctx.restore();
+                    continue;
                 }
                 if(l.id==='starter-preview-rail'){
                     if(f.geometry.type==='LineString')line(f.geometry.coordinates,night?'#a2d9b1':'#34725e',2.8,[6,6]);continue;
