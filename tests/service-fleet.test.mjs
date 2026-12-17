@@ -782,3 +782,24 @@ test('Brooklyn Q commuters really ride both trains and pay one fare after a publ
     assert.equal(w.last('TICK').transfersDelivered,1);
     assert.equal(w.last('TICK').fareReceipts,2.9);
 });
+
+test('accepted duplicate terminal vertices keep staged train markers and bearings finite',()=>{
+    const w=harness();
+    const layout=normalizeLayout({stations,lines:[{...lines[0],geometry:{...lines[0].geometry,coordinates:[a,a,b,b]},
+        properties:{...lines[0].properties,interval:120,fleet:2}}]});
+    assert.equal(layout.lines[0].geometry.coordinates.length,4,'preserve saved geometry and vertex indices');
+    w.send('UPDATE_NETWORK',{...layout,revision:81});
+    w.send('START');w.tick();
+    const packet=w.last('TICK'),markers=packet.trains.features;
+    assert.equal(packet.simTime,12);
+    assert.equal(markers.length,2);
+    assert.deepEqual(Array.from(markers[0].geometry.coordinates),a);
+    assert.deepEqual(Array.from(markers[1].geometry.coordinates),b);
+    assert.ok(markers.every(f=>Number.isFinite(f.properties.bearing)),'both train markers need a usable bearing');
+    const ids=Array.from(markers,f=>f.properties.id);
+    for(let i=0;i<11;i++)w.tick();
+    const moved=w.last('TICK');
+    assert.deepEqual(Array.from(moved.trains.features,f=>f.properties.id),ids);
+    assert.ok(moved.trains.features.every(f=>f.geometry.coordinates.every(Number.isFinite)&&Number.isFinite(f.properties.bearing)));
+    assert.deepEqual(Array.from(moved.services[1].recent,d=>d.at),[120,120]);
+});

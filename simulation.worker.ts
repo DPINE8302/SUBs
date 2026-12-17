@@ -1,4 +1,4 @@
-import {indexTrackStops,walkTrackChainage} from './rail-stop-index';
+import {indexTrackStops,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
 import {nycInterchanges} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
 import {InspectorTelemetry,estimateDepartures,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
@@ -43,6 +43,7 @@ interface SimStation {
 interface SimLine {
     id: number | string;
     coords: number[][];
+    chainage: readonly number[];
     length: number;
     runningLimited?:number;
     speedSpans:SpeedSpan[];
@@ -323,27 +324,6 @@ function turfDistance(from: number[], to: number[]): number {
     return R * c * 1000; // distance in meters
 }
 
-function getPointAlongLine(line: SimLine, distance: number): number[] | null {
-    if (distance < 0) return line.coords[0];
-    let distanceTraveled = 0;
-    for (let i = 0; i < line.coords.length - 1; i++) {
-        const start = line.coords[i];
-        const end = line.coords[i+1];
-        const segmentLength = turfDistance(start, end);
-        if (distanceTraveled + segmentLength >= distance) {
-            const remainingDist = distance - distanceTraveled;
-            const ratio = remainingDist / segmentLength;
-            return [
-                start[0] + (end[0] - start[0]) * ratio,
-                start[1] + (end[1] - start[1]) * ratio,
-            ];
-        }
-        distanceTraveled += segmentLength;
-    }
-    return line.coords[line.coords.length - 1];
-}
-
-
 function sendCheckpoint(reason: 'pause' | 'build' | 'restored' | 'fare') {
     self.postMessage({ type: 'CHECKPOINT', payload: { revision, reason, progress: { simTime, budget, careerClock:careerClock??undefined, funding: rushEnabled||arlEnabled||careerClock?undefined:funding, fareCents:rushEnabled||arlEnabled||careerClock?undefined:sandboxFare } } });
 }
@@ -534,7 +514,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
             makeSpeedSpans(normalizeSpeedZones(f.properties.speedZones,lineCoords.length),chainage):[];
         const stops=servedStops(stationDistances,Number.isInteger(f.properties.sharedWith));
         stops.forEach(stop=>simStations[stop.id].lines.add(id));
-        simLines[id] = { id, coords: lineCoords, length: traveled, speedSpans, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
+        simLines[id] = { id, coords: lineCoords, chainage, length: traveled, speedSpans, sharedWith:f.properties.sharedWith, stationDistances:stops, targetFleet: fleetSize(f.properties.fleet), interval:departureInterval(f.properties.interval),service:newService() };
     });
 
     // A shared service rides the original geometry. Do not trust any copied
@@ -654,10 +634,11 @@ function simulationTick() {
     }
     // Prepare data for main thread
     const trainFeatures = trains.map(t => {
-        const coords = getPointAlongLine(simLines[t.lineId], t.distanceAlongLine);
-        const loadFactor=t.passengers.length/t.capacity;
         const line=simLines[t.lineId],d=t.distanceAlongLine;
-        const before=getPointAlongLine(line,Math.max(0,d-14)),after=getPointAlongLine(line,Math.min(line.length,d+14));
+        const coords=sampleTrackChainage(line.coords,line.chainage,d);
+        const loadFactor=t.passengers.length/t.capacity;
+        const before=sampleTrackChainage(line.coords,line.chainage,Math.max(0,d-14));
+        const after=sampleTrackChainage(line.coords,line.chainage,Math.min(line.length,d+14));
         const bearing=before&&after?Math.atan2(before[1]-after[1],after[0]-before[0])*180/Math.PI:0;
         return {
             type: 'Feature',
