@@ -31,7 +31,7 @@ import {preparedRushReplayNote,type PreparedRushReplay} from './rush-replay-note
 
 import maplibregl from 'maplibre-gl';
 import { SchematicMap } from './schematic-map';
-import {captureMapView,type MapView} from './map-handoff';
+import {captureMapView,currentFittedTerminals,rememberFittedService,sameHandoffCamera,type FittedServiceHandoff,type MapView} from './map-handoff';
 import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
@@ -909,7 +909,9 @@ function updateDrawingUIState() {
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
         'place-station': stationPlacementHint(),
-        delete: 'Tap an existing track or station to remove it.',
+        delete: !NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
+            ? 'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.'
+            : 'Tap an existing track or station to remove it.',
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
     };
@@ -1464,7 +1466,7 @@ function setSelectedLine(lineId: number | string | null, fromStation=false) {
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
-    if (selectedLineId !== lineId) { fleetChangeMessage = ''; mapQueueSignature = ''; }
+    if (selectedLineId !== lineId) { fleetChangeMessage = ''; mapQueueSignature = ''; pendingFittedService=null; }
     selectedLineId = lineId;watchInspector();
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
@@ -2371,9 +2373,17 @@ function createArlPanel(){
       <div class="arl-links"><a href="?city=bangkok">Back to Bangkok Sandbox</a>
         <a href="https://doi.org/10.3390/su13042178" target="_blank" rel="noopener noreferrer">Observed trip source</a></div>`;
     arlCard=box;
-    box.querySelector<HTMLButtonElement>('[data-arl-run]')!.onclick=()=>{
+    const replayButton=box.querySelector<HTMLButtonElement>('[data-arl-run]')!;
+    replayButton.onclick=event=>{
+        const handoff=event?.isTrusted&&event.detail===0&&event.currentTarget===replayButton&&document.activeElement===replayButton
+            &&panelOpen&&leftPanelMode==='construction'&&!isPlaying;
         if(arlState.done)prepareArl();
         setPlaying(!isPlaying);
+        if(!handoff||!isPlaying||panelOpen||!leftPanelContainer.hidden||!leftPanelContainer.inert)return;
+        const active=document.activeElement;
+        // Compact playback closes this card. Do not reclaim focus moved elsewhere while starting.
+        if((active===replayButton||active===document.body||active===null)&&visibleLayerControl(pauseBtn)&&getComputedStyle(pauseBtn).visibility==='visible')
+            pauseBtn.focus({preventScroll:true});
     };
     constructionPanel.prepend(box);
     uiContainer.dataset.experience='arl';
@@ -3845,6 +3855,7 @@ function readMapSetting(key:string) {
 }
 let mapGeneration = 0;
 let pendingMapView: MapView|null=null;
+let pendingFittedService:FittedServiceHandoff|null=null;
 let prefetchingStreet=false;
 let streetRendererHost:HTMLElement|undefined;
 function syncRendererButton(){
@@ -3874,7 +3885,14 @@ async function switchMapRenderer(){
     }
 }
 function rememberRendererView(){
-    if(uiContainer.dataset.mapReady==='true')pendingMapView=captureMapView(map)??pendingMapView;
+    if(uiContainer.dataset.mapReady!=='true')return;
+    const view=captureMapView(map);
+    if(view)pendingMapView=view;
+    if(map instanceof SchematicMap){
+        const points=selectedLineId===null?null:map.fittedTerminalPoints?.(selectedLineId);
+        const line=points?.length?lines.features.find(f=>f.id===selectedLineId):undefined;
+        pendingFittedService=view&&line&&points?rememberFittedService(line,points,stations.features,view):null;
+    }else if(pendingFittedService&&!sameHandoffCamera(pendingFittedService.view,view))pendingFittedService=null;
 }
 function restoreRendererContext(){
     if(!map)return;
@@ -3888,6 +3906,15 @@ function restoreRendererContext(){
     }
     if(selectedLineId!==null&&lines.features.some(f=>f.id===selectedLineId)){
         map.setFeatureState({source:'lines',id:selectedLineId},{selected:true});
+    }
+    const fit=pendingFittedService;
+    if(fit){
+        const line=lines.features.find(f=>f.id===selectedLineId);
+        const terminals=currentFittedTerminals(fit,line,stations.features,captureMapView(map));
+        if(!terminals||map instanceof SchematicMap){
+            pendingFittedService=null;
+            if(terminals&&map instanceof SchematicMap)map.restoreFittedTerminalPriority(fit.lineId,terminals);
+        }
     }
     const tilt=document.getElementById('atlas-camera-mode');
     if(tilt){
@@ -4060,8 +4087,18 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
     uiContainer.dataset.mapMode='street';mapModeButton.disabled=false;syncRendererButton();
     updateApiBanner();
     const current=()=>map===instance&&generation===mapGeneration;
-    const ready=()=>{if(current())initializeLayers();};
+    let fitCheckReady=false;
+    const ready=()=>{
+        if(!current())return;
+        fitCheckReady=false;
+        initializeLayers();
+        fitCheckReady=true;
+    };
     instance.on('style.load',ready);instance.on('load',ready);
+    instance.on('moveend',()=>{
+        if(current()&&fitCheckReady&&pendingFittedService&&!sameHandoffCamera(pendingFittedService.view,captureMapView(instance)))
+            pendingFittedService=null;
+    });
     instance.on('click',onMapClick);instance.on('mousemove',onMapMouseMove);
     instance.on('webglcontextlost',()=>{if(current())startSchematic();});
     let labelsDisabled=false, tileErrors=0, sourceLoaded=false;

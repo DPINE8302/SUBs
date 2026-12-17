@@ -1,7 +1,7 @@
 import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox,type GroundRect,type LonLat} from './city-camera';
 import {fittedTerminalBottom,mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
-import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
+import {schematicScaleForZoom,streetZoomForScale,type MapView,type FittedTerminal} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
 import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
@@ -87,7 +87,9 @@ export class SchematicMap {
     private labelOffsets=new Map<string,number>();
     private labelWidths=new Map<string,number>();
     private stationLabelTargets:StationLabelTarget[]=[];
-    private routeFitTerminals:{lineId:number|string;points:readonly LonLat[]}|null=null;
+    private routeFitTerminals:{lineId:number|string;points:readonly LonLat[];camera:readonly number[];
+        restoredTerminals?:readonly FittedTerminal[];
+    }|null=null;
     private pickingPointer='';
     private frame=0;
     private moveTimer=0;
@@ -245,6 +247,9 @@ export class SchematicMap {
     }
     private resetView(){this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});}
     private syncCamera(){
+        const fitted=this.routeFitTerminals?.camera;
+        if(fitted&&(this.center[0]!==fitted[0]||this.center[1]!==fitted[1]||this.scale!==fitted[2]||this.pitch!==fitted[3]||this.bearing!==fitted[4]))
+            this.routeFitTerminals=null;
         this.camera.update(this.center,this.scale,CITY.longitudeScale,this.pitch,this.bearing,this.canvas.clientWidth,this.canvas.clientHeight);
     }
     project(c:readonly number[]):XY{return this.camera.project(c);}
@@ -364,8 +369,18 @@ export class SchematicMap {
         }
         const result=captionFit??fitGroundPoints(this.camera,points,rect,this.scaleMin,max);
         if(!result)return false;
-        this.routeFitTerminals=lineId!==null&&points.length>1?{lineId,points:[points[0],points[points.length-1]]}:null;
-        this.setSceneView(result);return true;
+        this.setSceneView(result);
+        this.routeFitTerminals=lineId!==null&&points.length>1?
+            {lineId,points:[points[0],points[points.length-1]],camera:this.fittedCameraStamp()}:null;
+        return true;
+    }
+    private fittedCameraStamp(){return [...this.center,this.scale,this.pitch,this.bearing];}
+    fittedTerminalPoints(lineId:number|string){
+        return this.routeFitTerminals?.lineId===lineId?this.routeFitTerminals.points:null;
+    }
+    restoreFittedTerminalPriority(lineId:number|string,terminals:readonly FittedTerminal[]){
+        this.routeFitTerminals={lineId,points:terminals.map(t=>t.point),camera:this.fittedCameraStamp(),restoredTerminals:terminals};
+        this.draw();
     }
     fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
         const rect=this.paddedFitRect(options.padding);
@@ -707,7 +722,9 @@ export class SchematicMap {
             if(f.geometry.type!=='Point')continue;
             const state=this.state(layer,f),coords=f.geometry.coordinates;
             // Protect only actual named stations at the ends of the fitted service.
-            const terminal=this.routeFitTerminals?.points.some(p=>p[0]===coords[0]&&p[1]===coords[1]);
+            const fit=this.routeFitTerminals;
+            const terminal=fit?.restoredTerminals?fit.restoredTerminals.some(t=>t.id===f.id&&t.point[0]===coords[0]&&t.point[1]===coords[1]):
+                fit?.points.some(p=>p[0]===coords[0]&&p[1]===coords[1]);
             collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords,terminal||state.selected?landscapeBottom:undefined);
         }
         // The first-run plan uses the already bundled starter geometry and names.
