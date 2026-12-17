@@ -237,13 +237,18 @@ export class SchematicMap {
                 // Keyboard pan/orbit keeps the same quick live backdrop and exact idle redraw as dragging.
                 this.moving();
                 if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
-                const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});this.setSceneView({center:g});}
+                const [lng,lat]=this.center;
+                const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});
+                this.setSceneView({center:g});
+                if(this.center[0]!==lng||this.center[1]!==lat)this.onKeyboardPan?.();
+            }
         });
         this.canvas.addEventListener('pointerup',end);
         this.canvas.addEventListener('pointercancel',end);
         this.canvas.addEventListener('lostpointercapture',end);
         this.syncCamera();this.draw();
     }
+    onKeyboardPan?:()=>void;
     getCanvas(){return this.canvas;}
     getStyle(){return {glyphs:'schematic'};}
     on(event:string,callback:(event:any)=>void){

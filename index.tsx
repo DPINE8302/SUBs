@@ -4538,6 +4538,16 @@ function startSchematic() {
         document.getElementById('map-unavailable')?.remove();
         for (const surface of Array.from(uiContainer.children)) (surface as HTMLElement).inert=false;
         map.on('click',onMapClick);map.on('mousemove',onMapMouseMove);
+        const renderer:SchematicMap=map;
+        renderer.onKeyboardPan=()=>{
+            if(map!==renderer||mode!=='draw-track')return;
+            // The camera moved under a stationary pointer. Don't advertise the old snap.
+            clearStationHover();
+            const cursor=renderer.getCanvas().style;
+            if(cursor.cursor==='pointer')cursor.cursor='crosshair';
+            const guide=renderer.getSource('drawing-guide');
+            if(guide&&'geometry' in guide.data)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+        };
         uiContainer.dataset.mapMode='simple';
         mapModeButton.disabled=false;
         initializeLayers();

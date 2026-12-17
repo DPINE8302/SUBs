@@ -13,10 +13,11 @@ const code=ts.transpile(`Object.assign(map,{ ${moving} });(function(){${keyListe
 test('arrow pan and orbit share the motion cache, keep independent camera math, and settle once after the last key',()=>{
  const callbacks=new Map(),events=[];
  let next=0,clock=1200;
- const map={bearing:15,pitch:49,motionTimer:0,motionUntil:0,draw(){events.push('exact repaint');},
+ const map={center:[100.49,13.685],bearing:15,pitch:49,motionTimer:0,motionUntil:0,draw(){events.push('exact repaint');},
+  onKeyboardPan(){events.push(['keyboard pan',...this.center]);},
   canvas:{clientWidth:940,clientHeight:700,addEventListener(t,f){assert.equal(t,'keydown');this.press=f;}},
   unproject(p){events.push(['pan target',p.x,p.y,this.motionUntil]);return [100.5,13.7];},
-  setSceneView(v){events.push(['scene',JSON.parse(JSON.stringify(v)),this.motionUntil]);},
+  setSceneView(v){if(v.center)this.center=v.center;events.push(['scene',JSON.parse(JSON.stringify(v)),this.motionUntil]);},
   resetView(){events.push('reset');},zoomIn(){events.push('zoom in');},zoomOut(){events.push('zoom out');}};
  const window={
   setTimeout(fn,ms){const id=++next;callbacks.set(id,{fn,ms});return id;},
@@ -29,7 +30,9 @@ test('arrow pan and orbit share the motion cache, keep independent camera math, 
   return prevented;
  }
  assert.equal(press('ArrowRight'),true);
- assert.deepEqual(events.splice(0),[['pan target',530,350,1315],['scene',{center:[100.5,13.7]},1315]]);
+ assert.deepEqual(events.splice(0),[['pan target',530,350,1315],['scene',{center:[100.5,13.7]},1315],['keyboard pan',100.5,13.7]]);
+ assert.equal(press('ArrowRight'),true,'mock position unchanged still handles the usual arrow');
+ assert.deepEqual(events.splice(0),[['pan target',530,350,1315],['scene',{center:[100.5,13.7]},1315]],'no notification without actual camera movement');
  clock+=40;
  assert.equal(press('ArrowUp',{shiftKey:true}),true);
  assert.deepEqual(events.splice(0),[['scene',{bearing:15,pitch:64},1355]]);

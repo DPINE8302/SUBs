@@ -1169,7 +1169,17 @@ function spawnNycPassengers(hour:number){
         const trip=accessibleRail(from,to,simTime-TICK_SECONDS,nycStationAccess(from,origin,false),nycStationAccess(to,destination,true));
         const salt=Math.random(),access=trip?trip.walkIn+trip.walkOut:Infinity;
         const selectedFare=careerClock?CAREER_RULES.fareCents:sandboxFare;
-        const mode=sandboxMode(distance,access,trip?.route??null,salt,hour,selectedFare,{...nycGround?.between(origin,destination),extraCarSeconds:660,extraCarDollars:toll});
+        const route=trip?.route??null;
+        const assumptions={...nycGround?.between(origin,destination),extraCarSeconds:660,extraCarDollars:toll};
+        const mode=sandboxMode(distance,access,route,salt,hour,selectedFare,assumptions);
+        if(!careerClock){
+            fareComparison.samples++;
+            // No rail route means every fare loses, but this trip still belongs in the comparison.
+            if(route?.legs.length)for(const {cents} of FARE_PLANS){
+                const choice=cents===selectedFare?mode:sandboxMode(distance,access,route,salt,hour,cents,assumptions);
+                if(choice==='rail')fareComparison.rail[cents]++;
+            }
+        }
         if('recordMode' in nycDemand&&typeof nycDemand.recordMode==='function')nycDemand.recordMode(origin,destination,hour,mode);
         sandboxModes[mode]++;
         if(mode!=='rail'||!trip||stationQueues[trip.origin].length>=1500)continue;
