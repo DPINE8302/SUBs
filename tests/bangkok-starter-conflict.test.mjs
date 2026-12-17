@@ -29,8 +29,9 @@ const code=ts.transpile([
  'globalThis.witness=variant=>{const result=variant==="blue"?startBlueCorridor():startDemo(variant==="express");return {result,lines:lines.features.length,stations:stations.features.length,progress:simulationProgress,status:draftStatus.textContent,notice:blueCorridorError.textContent};};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const initial={version:2,savedAt:1000,layout:{lines:[],stations:[]},progress:{simTime:25200,budget:5_000_000_000}};
-function setup({change=false,offline=false,unknownBaseline=false}={}){
- const noop=()=>{},worker=[],writes=[],mapUpdates=[],notices=[],records=new Map(offline||unknownBaseline?[]:[[saves.DRAFT_KEY,JSON.stringify(initial)]]);
+function setup({change=false,offline=false,unknownBaseline=false,budget=initial.progress.budget}={}){
+ const current={...initial,progress:{...initial.progress,budget}};
+ const noop=()=>{},worker=[],writes=[],mapUpdates=[],notices=[],records=new Map(offline||unknownBaseline?[]:[[saves.DRAFT_KEY,JSON.stringify(current)]]);
  const localStorage={getItem:k=>records.get(k)??null,setItem(k,v){writes.push(k);records.set(k,v);}};
  const guard=offline?undefined:saves.createDraftWriteGuard(localStorage);if(!unknownBaseline)guard?.load();
  if(change)records.set(saves.DRAFT_KEY,JSON.stringify({...initial,progress:{simTime:25320,budget:3_000_000_000}}));
@@ -38,7 +39,7 @@ function setup({change=false,offline=false,unknownBaseline=false}={}){
  const ctx={...blue,normalizeLayout:saves.normalizeLayout,STARTER_LOCAL_TRAINS,BLUE_CORRIDOR_COST:blue.BLUE_CORRIDOR_COST,blueCorridorError:{textContent:''},loadDraft:saves.loadDraft,normalizeProgress:saves.normalizeProgress,localStorage,draftWriteGuard:guard,
   map:{getSource:()=>true,setFeatureState:noop,fitBounds:()=>mapUpdates.push('fit')},removePracticeSites:noop,
   matchMedia:()=>({matches:true}),maplibregl:{LngLatBounds:class {extend(){}}},
-  simulationWorker:{postMessage:v=>worker.push(JSON.parse(JSON.stringify(v)))},simulationProgress:{...initial.progress},simulationRevision:1,
+  simulationWorker:{postMessage:v=>worker.push(JSON.parse(JSON.stringify(v)))},simulationProgress:{...current.progress},simulationRevision:1,
   lines:{features:[]},stations:{features:[]},stationQueueObservation:null,inspectorWatch:'',panelOpen:false,leftPanelMode:'construction',
   stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,nycDemandState:'ready',lastSavedTimestamp:offline?0:1000,lastProgressSave:0,savedMinute:0,suppressSave:false,
   draftStatus:{textContent:''},modeHint:{textContent:''},mode:'none',NYC_MODE:false,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,rushStarted:false,
@@ -88,3 +89,72 @@ for(const variant of ['blue','legacy','express']){
         }
     });
 }
+
+
+const viewCode=ts.transpile([
+    part('function formatLedger(', 'function formatBudget('),
+    part('const BANGKOK_STARTER_SAVE_CONFLICT=', 'function startNewYork('),
+    part('function turfDistance(', 'function updateDataSource('),
+    source.match(/const demoCoordinates=[^;]+;/)[0],
+    source.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
+    "let demoButton,expressDemoButton;let NYC_MODE=mode==='nyc',CAREER_MODE=mode==='career',RUSH_MODE=mode==='rush',ARL_MODE=mode==='arl';",
+    part('    demoButton = document.createElement', '    blueCorridorCard=document.createElement'),
+    'function visibleDemos(){',
+    part('    if (!missionMarkup) return;', '    if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();\n    const goal'),
+    '}',
+    'globalThis.witness=()=>{visibleDemos();return {budget:bangkokDemoBuildCost(),demoButton,expressDemoButton};};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+
+function quoteView(mode='sandbox'){
+    class Element{
+        constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.hidden=false;}
+        setAttribute(key,value){this.attrs[key]=value;}
+        append(...items){this.children.push(...items);}
+        appendChild(item){this.append(item);}
+        search(id){return this.id===id?this:this.children.map(c=>c.search(id)).find(Boolean);}
+    }
+    const stationRows=[],lineRows=[],constructionPanel=new Element('panel');
+    const document={createElement:tag=>new Element(tag),getElementById:id=>constructionPanel.search(id)??null};
+    const ctx={mode,constructionPanel,document,missionMarkup:{},stations:{features:stationRows},lines:{features:lineRows},
+        formatCurrency:()=>'$0',NYC_CORRIDOR_COST:0};
+    vm.runInNewContext(viewCode,ctx);
+    return {stationRows,lineRows,constructionPanel,quote:()=>document.getElementById('bangkok-demo-cost'),render:ctx.witness};
+}
+
+test('the exact shared price is visible in empty Bangkok Sandbox and describes both stock demo buttons',()=>{
+    const f=quoteView(),first=f.render(),quote=f.quote();
+    assert.equal(quote.tag,'p');assert.equal(quote.hidden,false);
+    assert.equal(quote.textContent,'Either demo costs $100,296,720.31 in-game to build.');
+    assert.equal(quote.className,'local-draft-note');
+    assert.equal(f.constructionPanel.children[0],quote,'the ordinary flow paragraph is before the two buttons');
+    assert.equal(first.demoButton.attrs['aria-describedby'],quote.id);
+    assert.equal(first.expressDemoButton.attrs['aria-describedby'],quote.id);
+    for(const rows of [f.lineRows,f.stationRows]){
+        rows.push({});
+        const next=f.render();
+        assert.equal(quote.hidden,true);assert.equal(next.demoButton.hidden,true);assert.equal(next.expressDemoButton.hidden,true);
+        rows.pop();
+        f.render();assert.equal(quote.hidden,false);
+    }
+    for(const mode of ['career','rush','arl','nyc']){
+        const other=quoteView(mode),render=other.render();
+        assert.equal(other.quote(),null);
+        assert.equal(render.demoButton.attrs['aria-describedby'],undefined);
+        assert.equal(render.expressDemoButton.attrs['aria-describedby'],undefined);
+    }
+});
+
+for(const variant of ['legacy','express'])test(variant+' upfront quote equals the debit and the existing strict cash threshold',()=>{
+    const price=quoteView().render().budget;
+    assert.equal(price,100_296_720.30799754);
+    const exact=setup({budget:price});
+    const built=exact.run(variant);
+    assert.equal(built.progress.budget,0);assert.equal(built.lines,2);assert.equal(built.stations,3);
+    assert.equal(exact.worker[1].payload.cost,price);
+    assert.equal(exact.record().progress.budget,0);
+    const short=setup({budget:price-.01});
+    const denied=short.run(variant);
+    assert.equal(denied.progress.budget,price-.01);assert.equal(denied.lines,0);assert.equal(denied.stations,0);
+    assert.deepEqual(short.worker,[]);assert.deepEqual(short.mapUpdates,[]);assert.deepEqual(short.writes,[]);
+    assert.equal(short.read(),short.before);assert.match(short.notices[0],/cannot fund/);
+});
