@@ -10,10 +10,11 @@ import {matchedRushCoverage} from '../rush-coverage.ts';
 import {MAX_FLEET,fleetSize,departureInterval} from '../service-fleet.ts';
 import {normalizeProgress} from '../scenario-storage.ts';
 import {workerFixture} from '../scripts/rush-worker-fixture.mjs';
+import {connectedStopCount} from '../shared-service.ts';
 
 const root=new URL('../',import.meta.url),file=new URL('index.tsx',root),app=readFileSync(file,'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['initSimulationWorker','updateSimulationNetwork','renderRush','prepareRush','recordRushResult','rushBaselineLabel'];
+const names=['initSimulationWorker','updateSimulationNetwork','renderRush','prepareRush','recordRushResult','rushBaselineLabel','formatLedger'];
 const functions=names.map(name=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name).getText(ast));
 const code=new vm.Script(ts.transpile(functions.join('\n').replaceAll('import.meta.url',JSON.stringify(file.href)),{target:ts.ScriptTarget.ES2022}));
 const layout=advisor.rushStarterLayout();
@@ -30,7 +31,7 @@ function screen(network=layout,{rushMode=true,playing=true}={}){
     const nodes=new Map(),saved=new Map(),commands=[];
     const node=k=>{if(!nodes.has(k))nodes.set(k,{textContent:'',dataset:{},focus:noop,querySelector:child=>node(k+' '+child)});return nodes.get(k);};
     class FakeWorker{postMessage(message){commands.push(structuredClone(message));}}
-    const ctx={...rush,...advisor,...recovery,matchedRushCoverage,MAX_FLEET,fleetSize,departureInterval,normalizeProgress,URL,Worker:FakeWorker,
+    const ctx={...rush,...advisor,...recovery,matchedRushCoverage,MAX_FLEET,fleetSize,departureInterval,normalizeProgress,URL,connectedStopCount,Worker:FakeWorker,
         RUSH_MODE:rushMode,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',map:undefined,SchematicMap:class {},
         rushState:rush.emptyRush(),rushStarted:true,rushFinalWaiting:null,rushClosingBudget:null,rushCapitalBudget:opening,rushFirstStudy:null,rushPlan:undefined,rushOperations:undefined,rushPreparedReplay:undefined,
         rushCard:rushMode?{querySelector:node,querySelectorAll:()=>[],dataset:{}}:undefined,playBtn:{},
@@ -128,4 +129,62 @@ test('a completed cash receipt is accepted once, uses raw finite cents and never
         assert.equal(tab.node('[data-rush-budget]').textContent,label);
         assert.equal(tab.node('[data-rush-goal="budget"] [data-rush-check]').textContent,check);
     }
+});
+
+test('a completed Rush report needs the tracked line’s actual closed slot tally, not another line or a default zero',()=>{
+    const primary=structuredClone(layout),base=primary.lines[0],shift=p=>[p[0]+.00005,p[1]];
+    primary.stations=primary.stations.slice(0,1).concat(layout.stations.map(s=>({...s,id:s.id+3,
+        properties:{...s.properties,id:s.id+3},geometry:{type:'Point',coordinates:shift(s.geometry.coordinates)}})));
+    primary.lines.push({...base,id:2,properties:{...base.properties,id:2,fleet:2,interval:300},
+        geometry:{type:'LineString',coordinates:base.geometry.coordinates.map(shift)}});
+    const mixed=worker(1,360,opening,0,primary).accounting.final;
+    const tracked=mixed.services[1],peer=mixed.services[2];
+    assert.equal(tracked.active,0);
+    assert.deepEqual(tracked.dispatchReliability,{onTime:0,late:0,canceled:0,lateSeconds:0,pending:0});
+    assert.equal(mixed.rush.arrived,446);assert.equal(mixed.rush.passed,true);
+    assert.equal(peer.dispatchReliability.onTime,8);assert.equal(peer.dispatchReliability.canceled,6);
+    const report=(network,fleet,interval,final)=>{
+        const tab=screen(network,{playing:false});
+        tab.ctx.rushPlan={lineId:1,fleet,interval,opening,network:rush.rushNetworkKey(network)};
+        tab.tick({...final,revision:2});
+        assert.equal(tab.node('[data-rush-slots]').textContent,'','a different iteration cannot seed this report');
+        tab.tick(final);
+        return tab;
+    };
+    const missing='Scheduled departure counts were unavailable.';
+    const observed=report(primary,1,360,mixed);
+    assert.equal(observed.node('[data-rush-slots]').textContent,missing);
+    assert.equal(observed.node('[data-rush-cashdetail]').textContent,'Fares $328.06 · Operating costs $420.31 · Net −$92.25');
+    assert.equal(observed.node('[data-rush-arrivals]').textContent,'446 / 210');
+    assert.deepEqual(JSON.parse(observed.saved.get(baselineKey)).operations,
+        {scheduled:10,missed:null,served:null,fareCents:32806,costCents:42031,netCents:-9225});
+    observed.tick({...mixed,services:{...mixed.services,1:peer}});
+    assert.equal(observed.node('[data-rush-slots]').textContent,missing,'later packets cannot rewrite the captured terminal report');
+
+    const stock=worker(1,360,opening).accounting.final;
+    assert.equal(report(layout,1,360,stock).node('[data-rush-slots]').textContent,
+        '5 of 10 scheduled terminal departures ran on the challenge line.');
+    for(const service of [undefined,{...stock.services[1],dispatchReliability:undefined},
+        {...stock.services[1],dispatchReliability:{...stock.services[1].dispatchReliability,pending:1}},
+        {...stock.services[1],dispatchReliability:{...stock.services[1].dispatchReliability,late:1,lateSeconds:12}}]){
+        const r=report(layout,1,360,{...stock,services:{1:service}});
+        assert.equal(r.node('[data-rush-slots]').textContent,missing);
+        assert.equal(r.node('[data-rush-cashdetail]').textContent,'Fares $110.47 · Operating costs $291.92 · Net −$181.45');
+    }
+    assert.equal(report(layout,1,0,auto).node('[data-rush-slots]').textContent,
+        'Automatic dispatch: no scheduled slots to compare.');
+
+    // Start with a moving Auto train on a genuine long two-stop alignment.
+    // The existing accepted pre-Run interval edit does not cause teleportation.
+    const long=structuredClone(layout);
+    long.stations=long.stations.slice(0,2);
+    long.stations[0].geometry.coordinates=[100.24,13.73];
+    long.stations[1].geometry.coordinates=[100.78,13.73];
+    long.lines[0].geometry.coordinates=long.stations.map(stop=>stop.geometry.coordinates);
+    const counted=worker(1,0,opening,0,long,{beforeStart:[['SET_INTERVAL',{id:1,revision:1,request:1,interval:360}]]}).accounting.final;
+    assert.equal(counted.services[1].active,1);
+    assert.deepEqual(counted.services[1].dispatchReliability,{onTime:0,late:0,canceled:10,lateSeconds:0,pending:0});
+    long.lines[0].properties.interval=360;
+    assert.equal(report(long,1,360,counted).node('[data-rush-slots]').textContent,
+        '0 of 10 scheduled terminal departures ran on the challenge line.');
 });

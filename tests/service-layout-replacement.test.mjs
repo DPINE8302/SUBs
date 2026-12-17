@@ -56,6 +56,7 @@ const output=ts.transpile([state,
  part('function setPlaying(', 'function setPlayingFromHud('),
  part('function changeFleet(', 'function recordRushResult('),
  part('function renderRush(', 'function prepareRush('),
+ 'function bindRushSetupBuy(){'+part("    rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=","    rushCard.querySelector<HTMLSelectElement>('[data-rush-interval]')!")+'}',
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
  part('function renderLiveInspector(', 'function draftOptionsOpen('),pairScope,
@@ -63,7 +64,7 @@ const output=ts.transpile([state,
  if(payload.revision!==simulationRevision)return;const {simTime,budget,stationQueues,dailyStationRidership,dailyLineRidership}=payload;
  simulationProgress={...simulationProgress,simTime,budget};${pairTickTail}}else if(type==='INSPECTOR_TELEMETRY'){${pairReceive}}}`,
  `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
- 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,watchInspectorOnApp,mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -449,10 +450,62 @@ function fixedRush(budget,target){
  const fx=fixture({rush:true,budget,initialLayout:old,onPost:m=>send(m.type,m.payload)});
  fx.adopt(fx.hydrated.layout);
  fx.observeCrew(results.get('SERVICE_STATE'),1);
- return {fx,tick:()=>{timer();return results.get('TICK');},get:type=>results.get(type)};
+ return {fx,send,tick:()=>{timer();return results.get('TICK');},get:type=>results.get(type)};
 }
 const minus='button[data-fleet="-1"]';
 const setupPlus='[data-rush-add]',setupInterval='[data-rush-interval]';
+test('Rush Setup never buys a train without two attached stops on its current line',()=>{
+ assert.match(src,/id="rush-buy-help" data-rush-buy-help[^>]*>[^<]+<\/small><button[^>]+data-rush-add[^>]+aria-describedby="rush-buy-help"/);
+ for(const variant of ['one stop','one attached among two','unserved primary with healthy peer','two attached']){
+  const budget=4*TRAIN_PURCHASE,{fx,send,tick,get}=fixedRush(budget,1);
+  const previous=fx.line(1);
+  const source=rushStarterLayout(),eligible=variant==='two attached';
+  source.stations=source.stations.slice(0,variant==='one stop'?1:2);
+  if(variant==='one attached among two')source.stations[1].geometry.coordinates=[100.57,13.69];
+  if(variant==='unserved primary with healthy peer'){
+   source.stations.forEach((s,i)=>{s.geometry.coordinates=[100.57+i*.02,13.69+i*.02];});
+   const peer=structuredClone(source.lines[0]);peer.id=peer.properties.id=2;
+   peer.geometry.coordinates=source.stations.map(s=>s.geometry.coordinates);
+   source.lines.push(peer);
+  }
+  fx.chooseFile(source);
+  fx.bindRushSetupBuy();
+  const current=fx.line(1),control=fx.setupNode(setupPlus);
+  assert.notEqual(current,previous,'replacement has the same ID but not the old line object');
+  assert.equal(control.disabled,!eligible);
+  assert.equal(fx.node(plus).disabled,!eligible,'existing Service and Setup agree for this line');
+  assert.equal(fx.setupNode('[data-rush-buy-help]').textContent,eligible?'Fleet · $18M per extra train':
+      'Connect two stations on this line to buy a train.');
+  assert.equal(get('SERVICE_STATE')[1].active,eligible?1:0);
+  if(variant==='unserved primary with healthy peer')assert.equal(get('SERVICE_STATE')[2].active,1);
+  const writes=fx.writes.length,posts=fx.messages.length;
+  const before=fx.stored();
+  fx.tryBuy(previous);
+  assert.equal(fx.messages.length,posts,'an obsolete object with the same line ID cannot be charged');
+  assert.equal(fx.writes.length,writes);
+  control.onclick(); // Exercise the current bound controller even when the native button is disabled.
+  if(eligible){
+   assert.deepEqual(fx.messages.slice(posts).map(v=>v.type),['BUILD_INFRASTRUCTURE','SET_FLEET']);
+   assert.equal(fx.messages[posts].payload.cost,TRAIN_PURCHASE);
+   assert.equal(fx.writes.length,writes+1);
+   assert.equal(fx.stored().progress.budget,budget-TRAIN_PURCHASE);
+   assert.equal(fx.stored().layout.lines[0].properties.fleet,2);
+   assert.equal(get('SERVICE_STATE')[1].active,2);
+   fx.setPlaying(true);const first=tick();
+   assert.equal(first.simTime,25212);assert.equal(first.trains.features.length,2);
+   assert.equal(fx.setupNode(setupPlus).disabled,true);
+  }else{
+   fx.tryBuy(current);
+   assert.equal(fx.messages.length,posts);
+   assert.equal(fx.writes.length,writes);
+   assert.deepEqual(fx.stored(),before);
+   send('PAUSE');const checkpoint=get('CHECKPOINT');
+   assert.equal(checkpoint.progress.budget,budget);assert.equal(checkpoint.progress.simTime,25200);
+   assert.equal(get('SERVICE_STATE')[1].active,0);
+  }
+ }
+});
+
 test('Rush Service and Setup agree one cent below and exactly at the extra train price',()=>{
  const low=fixedRush(TRAIN_PURCHASE-.01),f=low.fx;
  assert.equal(f.node('[data-fleet-target]').textContent,'4');
