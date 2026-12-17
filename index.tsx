@@ -2839,6 +2839,7 @@ function changeFleet(line:Feature<LineString>,delta:number){
     const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     if(sandbox&&(line.id===undefined||line.id!==selectedLineId||!lines.features.includes(line)||connectedStopCount(stations.features,line)<2))return;
     if(RUSH_MODE&&delta>0){
+        if(line.id===undefined||!lines.features.includes(line)||connectedStopCount(stations.features,line)<2)return;
         if(simulationProgress.budget<TRAIN_PURCHASE){
             showErrorBanner('Not enough money for another train in this challenge.');
             return;
@@ -3061,7 +3062,9 @@ function renderRush(){
             :'Change one thing next time. The same 500 trips make the difference easier to see.');
     }
     const plus=read('[data-rush-add]') as HTMLButtonElement;
-    plus.disabled=!line||rushStarted||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
+    const unservedSetup=!!line&&!rushStarted&&connectedStopCount(stations.features,line)<2;
+    write('[data-rush-buy-help]',unservedSetup?'Connect two stations on this line to buy a train.':'Fleet · $18M per extra train');
+    plus.disabled=!line||rushStarted||unservedSetup||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
     const button=read('[data-rush-run]') as HTMLButtonElement;
     button.disabled=!lines.features.length;
     button.textContent=rushState.done?'Set up another run':isPlaying?'Pause rush hour':rushStarted?'Resume rush hour':'Run rush hour';
@@ -3278,7 +3281,7 @@ function renderRushEntry(){
       <p>This is a fixed, fictional 500-trip morning. Choices are released until 07:25; trains run until 07:35. A retry keeps your tracks and purchased trains, but removes the last run’s fares and costs.</p>
     </details>
     <div class="rush-setup">
-      <div class="rush-setup-item"><small>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M"><span><b data-rush-fleet></b><span data-rush-fleet-unit></span></span><span aria-hidden="true">+ Buy</span></button></div>
+      <div class="rush-setup-item"><small id="rush-buy-help" data-rush-buy-help>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M" aria-describedby="rush-buy-help"><span><b data-rush-fleet></b><span data-rush-fleet-unit></span></span><span aria-hidden="true">+ Buy</span></button></div>
       <label class="rush-setup-item"><small>Terminal departures</small><select data-rush-interval aria-label="Rush hour departure interval">${INTERVAL_OPTIONS.map(n=>`<option value="${n}">${n?`Every ${n/60} min`:'Automatic'}</option>`).join('')}</select></label>
     </div>
     <section class="rush-preflight" aria-labelledby="rush-preflight-title" data-rush-preflight hidden>
@@ -3516,10 +3519,10 @@ function renderRouteDetailsPanel() {
                 <button type="button" class="express-control" data-express-action${warnExpressRemoval?' aria-describedby="express-remove-note"':describeExpressAdd?' aria-describedby="express-add-context"':''}>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
                 ${warnExpressRemoval?'<p class="mode-hint" id="express-remove-note">Removal clears waiting and onboard riders across all lines. Press Run to restart the remaining trains.</p>':''}
                 <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
-                <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
+                <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train"${RUSH_MODE?' aria-describedby="rush-fleet-help"':''}>−</button>
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
                 <p class="mode-hint" data-fleet-live></p>
-                <p class="mode-hint" role="status" data-fleet-message></p>
+                <p class="mode-hint" role="status" data-fleet-message${RUSH_MODE?' id="rush-fleet-help"':''}></p>
                 <label class="fleet-picker schedule-picker">Departures <select aria-label="Departure interval">
                 ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
                 </select></label>
@@ -3723,7 +3726,9 @@ function renderRouteDetailsPanel() {
         rushTrainShortfall>0&&count<MAX_FLEET
             ?`Another train costs ${formatCurrency(TRAIN_PURCHASE)}. ${rushTrainShortfall<.005?'Less than $0.01 short.':formatLedger(rushTrainShortfall)+' short.'}`:'';
     const fleetNotice=sandboxCrew?(activeLine?sandboxCrew.message:''):(running.retiring?fleetChangeMessage:'');
-    setText('[data-fleet-message]', [rushSetupNotice,fleetNotice].filter(Boolean).join(' '));
+    const rushRemovalNotice=RUSH_MODE&&activeLine&&!rushSetupLocked&&count>1
+        ?`Removing a train doesn’t refund its purchase. Adding one again costs ${formatCurrency(TRAIN_PURCHASE)}.`:'';
+    setText('[data-fleet-message]', [rushSetupNotice,rushRemovalNotice,fleetNotice].filter(Boolean).join(' '));
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
     servicePicker.disabled=!activeLine||rushSetupLocked;
@@ -5718,7 +5723,14 @@ function initSimulationWorker() {
                     rushClosingBudget=simTime===RUSH_END&&Number.isFinite(payload.budget)?payload.budget:null;
                     const waiting=rushFinalPlatformWaiting(rushState,simTime,totalRidership,stationQueues,stations.features);
                     rushFinalWaiting=waiting===null?null:{rail:rushState.rail,arrived:rushState.arrived,count:waiting};
-                    if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.[String(rushPlan.lineId)]?.missed,payload.fareReceipts,payload.operatingSpend);
+                    if(rushPlan){
+                        const service=payload.services?.[String(rushPlan.lineId)],dispatch=service?.dispatchReliability;
+                        const report=rushObservedOperations(rushPlan.interval,service?.missed,payload.fareReceipts,payload.operatingSpend);
+                        // An unserved line also reports zero missed slots. Require the tracked line’s closed tally.
+                        const closed=dispatch?.pending===0&&dispatch.late===0&&dispatch.lateSeconds===0&&
+                            dispatch.onTime===report.served&&dispatch.canceled===report.missed;
+                        rushOperations=closed?report:{...report,missed:null,served:null};
+                    }
                     recordRushResult(rushState);
                     if(isPlaying)setPlaying(false);
                     setLeftPanelMode('construction');

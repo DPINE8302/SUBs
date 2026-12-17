@@ -115,7 +115,7 @@ const functions=['serviceStopIndex','serviceStopPattern','publishServiceRidershi
 const appRenderer=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&functions.includes(s.name?.text))
     .map(s=>s.getText()).join('\n')+'\nrenderRouteDetailsPanel();',{target:ts.ScriptTarget.ES2022});
 function renderCosts(board,tick,id,{
-    career=true,rush=false,arl=false,nyc=false,services=tick.services,isPlaying=true,revision=1,confirmedRevision=1,
+    career=true,rush=false,rushStarted=false,arl=false,nyc=false,services=tick.services,isPlaying=true,revision=1,confirmedRevision=1,
     feedback={state:()=> 'current',hasLayoutObservation:()=>true},updates=[],
 }={}){
     const elements=new Map();
@@ -125,7 +125,7 @@ function renderCosts(board,tick,id,{
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
     const context={
-        CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
+        CAREER_MODE:career,RUSH_MODE:rush,rushStarted,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:confirmedRevision,
         indexTrackStops,routePanelSignature:'',servicePanelRender:0,renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
@@ -153,6 +153,9 @@ function renderCosts(board,tick,id,{
         expressDisabled:querySelector('button[data-express-action]').disabled,
         intervalDisabled:querySelector('select[aria-label="Departure interval"]').disabled,
         live:text('[data-fleet-live]'),crew:text('[data-line-crew]'),track:text('[data-line-movement]'),
+        fleetHelp:text('[data-fleet-message]'),fleetHelpBound:/data-fleet="-1"[^>]*aria-describedby="rush-fleet-help"/.test(panel.innerHTML)
+            && /data-fleet-message id="rush-fleet-help"/.test(panel.innerHTML),
+        minusDisabled:querySelector('button[data-fleet="-1"]').disabled,
         signal:text('[data-signal-summary]'),signalHidden:querySelector('[data-signal-summary]').hidden,
         stations:text('[data-station-overhead]'),network:panel.innerHTML.match(/<strong data-running-cost>([^<]+)/)?.[1]};
 }
@@ -405,6 +408,34 @@ test('eight staged Rush trains are present before the first departure, not eight
     assert.equal(render({},replacement,2).live,'—','a matching snapshot without the line still has no count');
 });
 
+
+test('Rush shows the nonrefundable removal cost only while the existing fleet action is eligible',()=>{
+    const run=serviceFixture({coldRush:true});
+    const services=run.latestService();
+    const tick={budget:RUSH_BUDGET,lineAccounts:{},dailyLineRidership:{}};
+    const options={career:false,rush:true,isPlaying:false,services};
+    const open=renderCosts(run.board,tick,1,options);
+    const warning='Removing a train doesn’t refund its purchase. Adding one again costs $18.0M.';
+    assert.equal(open.minusDisabled,false);
+    assert.equal(open.fleetHelpBound,true);
+    assert.equal(open.fleetHelp,warning);
+    for(const isPlaying of [false,true]){
+        const started=renderCosts(run.board,tick,1,{...options,rushStarted:true,isPlaying});
+        assert.equal(started.minusDisabled,true);
+        assert.equal(started.fleetHelp,'Train and departure settings unlock in the next Rush Hour setup.');
+    }
+    const one=structuredClone(run.board);one.lines[0].properties.fleet=1;
+    const minimum=renderCosts(one,tick,1,options);
+    assert.equal(minimum.minusDisabled,true);assert.equal(minimum.fleetHelp,'');
+    const unserved=structuredClone(run.board);unserved.stations.length=1;
+    const noService=renderCosts(unserved,tick,1,options);
+    assert.equal(noService.minusDisabled,true);assert.equal(noService.fleetHelp,'');
+    for(const scope of [{career:false},{career:true},{career:false,arl:true}]){
+        const outside=renderCosts(run.board,tick,1,{...scope,services,isPlaying:false});
+        assert.doesNotMatch(outside.fleetHelp,/refund/);
+        assert.equal(outside.fleetHelpBound,false);
+    }
+});
 
 test('both Sandbox cities explain what removing an express does before its existing action',()=>{
     const service=serviceFixture(),tick=advance(service,30);

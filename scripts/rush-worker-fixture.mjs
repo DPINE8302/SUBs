@@ -65,6 +65,7 @@ export function workerFixture({captureChoices=false,captureAccounting=false}={})
         for(const [name,payload] of extra.beforeRush??[])send(name,payload);
         send('SET_RUSH',{enabled:true});send('RESTORE_PROGRESS',{...extra.restoredFields,...rushOpeningProgress(opening)});
         send('UPDATE_NETWORK',{lines,stations,revision:1,persist:false});
+        for(const [name,payload] of extra.beforeStart??[])send(name,payload);
         send('START');
         for(let n=0;n<(RUSH_END-RUSH_START)/SIMULATION_STEP_SECONDS;n++){
             if(n===pauseAt&&pauseAt){

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as rush from '../rush-hour.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
 import {workerFixture} from '../scripts/rush-worker-fixture.mjs';
+import {connectedStopCount} from '../shared-service.ts';
 import {MAX_FLEET,fleetSize} from '../service-fleet.ts';
 import {emptyFareComparison} from '../fare-policy.ts';
 import {manualSaveMessage} from '../save-shortcut.ts';
@@ -101,7 +102,7 @@ function tab({fresh=false,deniedReload=false,withBaseline=true}={}){
         rushBaseline:null,rushResetErased:false,rushBaselineObserved:undefined,rushCompared:false,isPlaying:false,simulationProgress:{simTime:rush.RUSH_END,budget:measured.budget},
         lines:{features:fresh?[]:layout.lines},stations:{features:fresh?[]:layout.stations},currentLayout:()=>layout,draftStatus:new Element('save status'),map:undefined,
         location:{search:'?challenge=rush&map=simple'},URLSearchParams,manualSaveMessage,
-        renderUI:noop,renderFirstService:noop,initSimulationWorker:noop,startSchematic:noop,MAX_FLEET,fleetSize,
+        renderUI:noop,renderFirstService:noop,initSimulationWorker:noop,startSchematic:noop,MAX_FLEET,fleetSize,connectedStopCount,
         updateDataSource:noop,hoveredStationId:null,selectedStationId:null,selectedLineId:null,clearStationService:()=>false,stationService:null,
         stationQueueObservation:null,emptyFareComparison,catchmentDemand:{},invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,
         leftPanelMode:'construction',panelOpen:true,serviceCounts:{},fleetChangeMessage:'',rushStarterLayout,
