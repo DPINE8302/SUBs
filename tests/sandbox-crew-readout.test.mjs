@@ -107,11 +107,11 @@ test('Sandbox distinguishes planned crew reductions from actual billed withdrawa
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const functions=['renderRouteDetailsPanel','formatBudget','formatCurrency','formatLedger','formatNumber','formatJourneyTime','escapeHtml','serviceName','turfDistance'];
+const functions=['serviceStopPattern','publishServiceRidership','renderRouteDetailsPanel','formatBudget','formatCurrency','formatLedger','formatNumber','formatJourneyTime','escapeHtml','serviceName','turfDistance'];
 const appRenderer=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&functions.includes(s.name?.text))
     .map(s=>s.getText()).join('\n')+'\nrenderRouteDetailsPanel();',{target:ts.ScriptTarget.ES2022});
 function renderCosts(board,tick,id,{
-    career=true,rush=false,arl=false,services=tick.services,isPlaying=true,revision=1,
+    career=true,rush=false,arl=false,nyc=false,services=tick.services,isPlaying=true,revision=1,
     feedback={state:()=> 'current',hasLayoutObservation:()=>true},
 }={}){
     const elements=new Map();
@@ -121,13 +121,13 @@ function renderCosts(board,tick,id,{
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
     vm.runInNewContext(appRenderer,{
-        CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:false,routeDetailsPanel:panel,
+        CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:1,
         routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
         operatingSpend:tick.operatingSpend,stationOverhead:tick.stationOverhead,lineAccounts:tick.lineAccounts,
         transfersDelivered:tick.transfersDelivered,serviceCounts:services,lineRidership:tick.dailyLineRidership,
-        sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{},isPlaying,transitSections:[],mapRidership:false,mapQueueSignature:'',
+        sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{},nycConnectedChoices:nyc,isPlaying,transitSections:[],mapRidership:false,mapQueueSignature:'',
         fleetChangeMessage:'Withdrawing at terminal.',serviceScheduleFeedback:feedback,inspectorTelemetry:null,
         updateDataSource(){},renderServiceQueues(){},renderLiveInspector(){},renderFareComparison(){},updateFundingDisplay(){},attachLineWorkspaces(){},
         mappedRouteBadge:()=>null,CAREER_RULES,departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR,
@@ -136,6 +136,8 @@ function renderCosts(board,tick,id,{
     const text=selector=>querySelector(selector).textContent;
     const match=panel.innerHTML.match(/<dt([^>]*)>([^<]*)<\/dt><dd data-fleet-cost>/);
     return {label:match?.[2],title:match?.[1].match(/title="([^"]+)"/)?.[1],rate:text('[data-fleet-cost]'),
+        expressWarning:panel.innerHTML.match(/id="express-remove-note">([^<]+)/)?.[1],
+        expressButton:panel.innerHTML.match(/<button[^>]+data-express-action[^>]*>[^<]+/)?.[0],
         pattern:text('[data-service-pattern]'),expressHidden:querySelector('button[data-express-action]').hidden,
         expressDisabled:querySelector('button[data-express-action]').disabled,
         intervalDisabled:querySelector('select[aria-label="Departure interval"]').disabled,
@@ -358,4 +360,24 @@ test('eight staged Rush trains are present before the first departure, not eight
     assert.equal(feedback.state(2,1),'schedule-pending');
     assert.equal(render(newer,replacement,2).live,'1 train present · paused');
     assert.equal(render({},replacement,2).live,'—','a matching snapshot without the line still has no count');
+});
+
+
+test('both Sandbox cities explain what removing an express does before its existing action',()=>{
+    const service=serviceFixture(),tick=advance(service,30);
+    for(const nyc of [false,true])for(const isPlaying of [false,true]){
+        const options={career:false,nyc,isPlaying};
+        const express=renderCosts(service.board,tick,2,options);
+        assert.equal(express.expressHidden,false);assert.equal(express.expressDisabled,false);
+        assert.match(express.expressButton,/aria-describedby="express-remove-note">Remove express service$/);
+        assert.equal(express.pattern,'Nonstop · bypasses 1 · shares Line 1 rails');
+        assert.equal(express.expressWarning,'Removal clears waiting and onboard riders across all lines. Press Run to restart the remaining trains.');
+        const local=renderCosts(service.board,tick,1,options);
+        assert.doesNotMatch(local.expressButton,/aria-describedby/);assert.equal(local.expressWarning,undefined);
+    }
+    for(const options of [{career:true},{career:false,rush:true},{career:false,arl:true}]){
+        const controlled=renderCosts(service.board,tick,2,options);
+        assert.doesNotMatch(controlled.expressButton,/aria-describedby/);
+        assert.equal(controlled.expressWarning,undefined);
+    }
 });

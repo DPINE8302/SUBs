@@ -2311,7 +2311,21 @@ function showBanner(message: string, id: string, className: string, timeout: num
     closeBtn.onclick = removeBanner;
     
     if (timeout > 0) {
-      setTimeout(removeBanner, timeout);
+        if(id!=='metro-manual-save')setTimeout(removeBanner,timeout);
+        else{
+            const isCurrent=()=>banner.isConnected&&document.getElementById(id)===banner;
+            const removeAfterBlur=()=>{
+                if(document.activeElement===closeBtn)return;
+                closeBtn.removeEventListener('blur',removeAfterBlur);
+                if(isCurrent())removeBanner();
+            };
+            setTimeout(()=>{
+                if(!isCurrent())return;
+                // Do not remove the control while the player is on it.
+                if(document.activeElement===closeBtn)closeBtn.addEventListener('blur',removeAfterBlur);
+                else removeBanner();
+            },timeout);
+        }
     }
 }
 
@@ -3038,6 +3052,7 @@ function renderRouteDetailsPanel() {
         ].find(selector=>focused.matches(selector))??'select[aria-label="Choose a line"]';
         const historyWasOpen=renderedServiceId===selectedLineId&&container.querySelector<HTMLDetailsElement>('.departure-log')?.open;
         renderedServiceId=selectedLineId;
+        const warnExpressRemoval=Boolean(line?.properties.sharedWith)&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
             <div class="operations-heading"><small>DISPATCH DESK</small><h3 tabindex="-1">Service control</h3></div>
@@ -3084,7 +3099,8 @@ function renderRouteDetailsPanel() {
             <div class="list-item"><span title="Completed rail trips that made at least one transfer.">Trips with transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${line ? `<div class="fleet-card">
                 <p class="mode-hint" data-service-pattern></p>
-                <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
+                <button type="button" class="express-control" data-express-action${warnExpressRemoval?' aria-describedby="express-remove-note"':''}>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
+                ${warnExpressRemoval?'<p class="mode-hint" id="express-remove-note">Removal clears waiting and onboard riders across all lines. Press Run to restart the remaining trains.</p>':''}
                 <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
                 <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
@@ -3249,9 +3265,7 @@ function renderRouteDetailsPanel() {
     };
     updateFundingDisplay();
     if (!line) {restoreServiceFocus();return;}
-    const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
-    const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
-    const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
+    const {localStops,stationsOnLine}=serviceStopPattern(line);
     const count = fleetSize(line.properties.fleet);
     const observedService=serviceCounts[String(line.id)];
     const running=observedService??{active:0,retiring:0};
@@ -3309,6 +3323,19 @@ function renderRouteDetailsPanel() {
     const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
     setText('[data-fleet-cost]', !activeLine?'—':sandboxCrew?.rate??('$'+formatNumber(count*plannedCrewRate)));
     setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
+    publishServiceRidership(line,stationsOnLine);
+    container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || rushSetupLocked || count <= 1;
+    container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
+    renderServiceQueues(container,stationsOnLine);
+    restoreServiceFocus();
+}
+function serviceStopPattern(line:Feature<LineString>){
+    const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
+    const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
+    const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
+    return {localStops,stationsOnLine};
+}
+function publishServiceRidership(line:Feature<LineString>,stationsOnLine:Feature<Point>[]){
     const counts=inspectorTelemetry?.line?.id===line.id?inspectorTelemetry.line.byStation:{};
     const countAt=(id:string|number)=>{const c=counts[String(id)];return c?c.boarded+c.alighted:0;};
     const mapQueues = stationsOnLine.map(s => [s.id,countAt(s.id!)]);
@@ -3321,10 +3348,6 @@ function renderRouteDetailsPanel() {
                 properties:{riders:countAt(s.id!),ridership:new Intl.NumberFormat('en-US',{notation:'compact'}).format(countAt(s.id!))}}))
         });
     }
-    container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || rushSetupLocked || count <= 1;
-    container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
-    renderServiceQueues(container,stationsOnLine);
-    restoreServiceFocus();
 }
 function renderServiceQueues(container:HTMLElement,stops:Feature<Point>[]){
     const queues=container.querySelector('[data-queues]')!;
@@ -4620,9 +4643,12 @@ function restoreRendererContext(){
 }
 function initializeLayers() {
     if (!map || map.getSource('lines')) return;
+    const scene=map;
     // Source replacement during a style reload must not recenter the current viewport either.
     rememberRendererView();
     setupMapLayers();
+    const readyRidershipSource=scene.getSource('station-ridership-labels');
+    mapQueueSignature=''; // A new source has not seen the last Service observation.
     refreshSix();
     handleLayerToggle();
     paintStationQueueHalos({},currentStationQueues()??{});
@@ -4658,6 +4684,13 @@ function initializeLayers() {
     if(leftPanelMode==='demand-details'&&panelOpen)restoreDrawnCohortMap();
     syncRendererButton();
     restoreReadyCanvasFocus(map);
+    if(map===scene&&readyRidershipSource&&scene.getSource('station-ridership-labels')===readyRidershipSource&&
+        panelOpen&&leftPanelMode==='route-details'&&mapRidership&&mode==='none'&&selectedLineId!==null&&
+        inspectorTelemetry?.revision===simulationRevision&&inspectorTelemetry.line?.id===selectedLineId&&
+        !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')){
+        const line=lines.features.find(feature=>feature.id===selectedLineId);
+        if(line)publishServiceRidership(line,serviceStopPattern(line).stationsOnLine);
+    }
 }
 function removeActiveRenderer(){
     const previous=map,host=streetRendererHost;
