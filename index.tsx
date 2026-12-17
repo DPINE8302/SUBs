@@ -548,6 +548,10 @@ function togglePracticeSites() {
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
 }
 const BANGKOK_STARTER_SAVE_CONFLICT='This Bangkok save changed in another tab. Nothing was built or charged. Reload to open it.';
+function bangkokDemoBuildCost(){
+    return demoCoordinates.length*STATION_BUILD_COST+
+        demoCoordinates.slice(1).reduce((sum,point,i)=>sum+turfDistance(demoCoordinates[i],point)*5000,0);
+}
 function startDemo(express=false) {
     if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
@@ -560,7 +564,7 @@ function startDemo(express=false) {
         {name:'Lumphini',center:demoCoordinates[2]},
     ];
     const coordinates = sites.map(site=>site.center);
-    const cost=3*STATION_BUILD_COST + coordinates.slice(1).reduce((sum,p,i)=>sum+turfDistance(coordinates[i],p)*5000,0);
+    const cost=bangkokDemoBuildCost();
     if (cost>simulationProgress.budget) { showErrorBanner('This budget cannot fund the starter line. Use a smaller design.'); return; }
     setPlaying(false);
     payForConstruction(cost);
@@ -827,6 +831,10 @@ function renderFirstService() {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
     if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
+    if(demoButton&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE){
+        const quote=document.getElementById('bangkok-demo-cost');
+        if(quote)quote.hidden=demoButton.hidden;
+    }
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
     const passengerDataUnavailable=NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
@@ -1640,6 +1648,7 @@ function renderJourneyRailReply(){
         journeyPlannerPanel.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
 }
 function hideTripMap(){
+    pendingJourneyMap=null;
     for(const source of ['journey-points','journey-walk','journey-route','journey-road','journey-full-walk'])
         updateDataSource(source,{type:'FeatureCollection',features:[]});
 }
@@ -3346,7 +3355,17 @@ function renderUI() {
     closePanel.onpointerdown=()=>{closePressed=true;};
     closePanel.onpointercancel=()=>{closePressed=false;};
     closePanel.onclick=event=>{
-        if(event.detail===0||closePressed)dismissInspector();
+        if(event.detail===0||closePressed){
+            const ownedService=event.isTrusted&&event.detail===0&&event.currentTarget===closePanel&&
+                panelOpen&&leftPanelMode==='route-details'&&!stationService&&document.activeElement===closePanel&&
+                matchMedia('(max-width:700px)').matches&&visibleLayerControl(closePanel)&&getComputedStyle(closePanel).visibility==='visible';
+            dismissInspector();
+            const active=document.activeElement;
+            if(ownedService&&!panelOpen&&(active===closePanel||active===document.body||active===null)){
+                const dock=uiContainer.querySelector<HTMLButtonElement>('#service-dock');
+                if(dock&&visibleLayerControl(dock)&&getComputedStyle(dock).visibility==='visible')dock.focus({preventScroll:true});
+            }
+        }
         closePressed=false;
     };
     leftPanelContainer.appendChild(closePanel);
@@ -3380,7 +3399,17 @@ function renderUI() {
     expressDemoButton.onclick=()=>startDemo(true);
     const demoActions=document.createElement('div');
     demoActions.className='demo-actions';demoActions.append(demoButton);if(!NYC_MODE)demoActions.append(expressDemoButton);
-    if(!RUSH_MODE&&!NYC_MODE)constructionPanel.appendChild(demoActions);
+    if(!RUSH_MODE&&!NYC_MODE){
+        if(!CAREER_MODE&&!ARL_MODE){
+            const quote=document.createElement('p');
+            quote.id='bangkok-demo-cost';quote.className='local-draft-note';
+            quote.textContent='Either demo costs '+formatLedger(bangkokDemoBuildCost())+' in-game to build.';
+            demoButton.setAttribute('aria-describedby',quote.id);
+            expressDemoButton.setAttribute('aria-describedby',quote.id);
+            constructionPanel.appendChild(quote);
+        }
+        constructionPanel.appendChild(demoActions);
+    }
     blueCorridorCard=document.createElement('div');
     blueCorridorCard.className='blue-corridor-card';
     blueCorridorCard.innerHTML=`<button type="button" class="demo-button" aria-describedby="blue-corridor-note" disabled>Play MRT Blue Line corridor</button>
@@ -3998,6 +4027,47 @@ function readMapSetting(key:string) {
 let mapGeneration = 0;
 let pendingMapView: MapView|null=null;
 let pendingFittedService:FittedServiceHandoff|null=null;
+const journeyMapSourceIds=['journey-points','journey-walk','journey-route','journey-road','journey-full-walk'] as const;
+type DrawnJourneyLayers=[typeof journeyMapSourceIds[number],FeatureCollection<Point|LineString>][];
+let pendingJourneyMap:{owner:NonNullable<ReturnType<typeof settledJourneyMapOwner>>;sources:DrawnJourneyLayers}|null=null;
+function settledJourneyMapOwner(){
+    if(leftPanelMode!=='journey-planner'||mode!=='none'||cohortOverlayActive||!journeyResult||!journeyOrigin||!journeyDestination||
+        tripChecking||tripNeedsRefresh)return null;
+    return [ACTIVE_CITY,journeyRequest,journeyOrigin,journeyDestination,...journeyOrigin.coordinates,...journeyDestination.coordinates,
+        journeyResult,driveVisible,driveResult,fullWalkVisible,fullWalk] as const;
+}
+function rememberDrawnJourneyMap(){
+    pendingJourneyMap=null;
+    const owner=settledJourneyMapOwner();
+    if(!owner)return;
+    const sources:DrawnJourneyLayers=[];
+    try{
+        for(const id of journeyMapSourceIds){
+            if(id==='journey-road'&&(!driveVisible||driveResult?.state!=='routed')||
+                id==='journey-full-walk'&&(!fullWalkVisible||fullWalk?.state!=='routed')||
+                (id==='journey-route'||id==='journey-walk')&&!journeyResult?.route)continue;
+            const layer=map?.getLayer(id);
+            if(!layer)return;
+            const simple=map instanceof SchematicMap;
+            if((simple?layer.layout?.visibility:map.getLayoutProperty(id,'visibility'))==='none')continue;
+            const source=map.getSource(id);
+            // Native's public serialization exposes its in-memory GeoJSON without fetching it.
+            const data=simple?source?.data:source?.serialize?.()?.data;
+            if(data?.type!=='FeatureCollection'||!Array.isArray(data.features)||
+                data.features.some(f=>f?.geometry?.type!==(id==='journey-points'?'Point':'LineString')||
+                    !Array.isArray(f.geometry.coordinates)||f.geometry.coordinates.length<2))return;
+            if(data.features.length)sources.push([id,data]);
+        }
+    }catch{return;}
+    if(sources.some(([id])=>id!=='journey-points'))pendingJourneyMap={owner,sources};
+}
+function restoreDrawnJourneyMap(){
+    const pending=pendingJourneyMap;pendingJourneyMap=null;
+    if(!pending||panelOpen)return;
+    const owner=settledJourneyMapOwner();
+    if(!owner||owner.length!==pending.owner.length||owner.some((part,i)=>part!==pending.owner[i]))return;
+    for(const [id,data] of pending.sources)updateDataSource(id,data);
+}
 let prefetchingStreet=false;
 let streetRendererHost:HTMLElement|undefined;
 function syncRendererButton(){
@@ -4028,6 +4098,7 @@ async function switchMapRenderer(){
 }
 function rememberRendererView(){
     if(uiContainer.dataset.mapReady!=='true')return;
+    rememberDrawnJourneyMap();
     const view=captureMapView(map);
     if(view)pendingMapView=view;
     if(map instanceof SchematicMap){
@@ -4099,6 +4170,7 @@ function initializeLayers() {
         mapCurrentJourneyPaths();
         mapJourneyPoints();
     }
+    restoreDrawnJourneyMap();
     syncRendererButton();
 }
 function removeActiveRenderer(){
