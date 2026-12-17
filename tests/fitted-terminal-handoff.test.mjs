@@ -58,7 +58,8 @@ const code=ts.transpile([
     part('function setSelectedLine(', 'let driveResult:'),
     part('function fitServiceOnMap(', 'function setStarterPreview('),
     part('function selectStationForInspection(', 'function stationServiceStop('),
-    'function attachPickerWitness(container){',
+    'function attachPickerWitness(chooser){const container=routeDetailsPanel,query=container.querySelector.bind(container);',
+    'container.querySelector=key=>key.includes("Choose a line")||key===".route-chooser select"?chooser:query(key);',
     part("        const picker = container.querySelector<HTMLSelectElement>('select[aria-label=\"Choose a line\"]');","        const expressAction=container.querySelector"),
     '}',
     'function attachFitWitness(container){',
@@ -395,8 +396,8 @@ test('a queued named Q Fit cannot fit a newly selected L (or All routes) before 
         f.p.setSelectedLine(3);
         const initial=f.p.view;
         f.fitButton.onclick();assert.equal(f.frames.length,1);
-        const chooser={value:select,focus(){}};
-        f.p.attachPickerWitness({querySelector:()=>chooser});chooser.onchange();
+        const chooser={value:select,isConnected:true,focus(){}};
+        f.p.attachPickerWitness(chooser);chooser.onchange();
         assert.deepEqual(f.p.view,initial,'the actual picker only changes the route before the queued frame');
         f.frames.shift()();assert.deepEqual(f.p.view,initial,'the stale named Q action owns no route');
         assert.equal(canvas.fittedTerminalPoints(1),null);assert.equal(canvas.fittedTerminalPoints(3),null);

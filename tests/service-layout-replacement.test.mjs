@@ -11,6 +11,7 @@ import {connectedStopCount} from '../shared-service.ts';
 import {manualSaveMessage} from '../save-shortcut.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import ts from 'typescript';
+import maplibregl from 'maplibre-gl';
 import {stationServiceContext,activeStationService} from '../station-service-context.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
@@ -47,6 +48,8 @@ const output=ts.transpile([state,
  part('function payForConstruction(', 'function removePracticeSites('),
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
  part('function selectStationForInspection(', 'function focusStationServiceReturn('),
+ part('function watchInspector(', 'function renderLiveInspector(').replace('function watchInspector(', 'function watchInspectorOnApp('),
+ part('function restoreRendererContext(', 'function initializeLayers('),
  part('let latestImportSelection=', '// --- UI RENDERING'),
  part('function setSelectedLine(', 'let driveResult').replace('function setSelectedLine(', 'function selectLineOnMap('),
  part('function createExpress(', 'function removeExpress(').replace('function createExpress(', 'function addExpressFromService('),
@@ -60,7 +63,7 @@ const output=ts.transpile([state,
  if(payload.revision!==simulationRevision)return;const {simTime,budget,stationQueues,dailyStationRidership,dailyLineRidership}=payload;
  simulationProgress={...simulationProgress,simTime,budget};${pairTickTail}}else if(type==='INSPECTOR_TELEMETRY'){${pairReceive}}}`,
  `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
- 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,watchInspectorOnApp,mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -70,9 +73,9 @@ function sample(fleet,depart,tag,ids=[1]){
   lines:ids.map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[coordA,coordB,coordC]},properties:{id,fleet,interval:depart,cost:0}}))
  });
 }
-function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false}={}){
+function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false,renderer}={}){
  const chooserInputs=[],reads=[];
- const document={activeElement:null,createElement(tag){assert.equal(tag,'input');return {click(){chooserInputs.push(this);}};}};
+ const document={activeElement:null,getElementById:()=>null,createElement(tag){assert.equal(tag,'input');return {click(){chooserInputs.push(this);}};}};
  const writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
  let ridership;
  const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push([key,raw]);records.set(key,raw);}};
@@ -102,8 +105,8 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
  };
  const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,MAX_IMPORT_BYTES,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
   simulationWorker:{postMessage:m=>{const packet=JSON.parse(JSON.stringify(m));messages.push(packet);onPost?.(packet);}},
-  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:expressControls?{getLayer:()=>true,getSource:()=>true,setFeatureState:noop}:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
-  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,serviceLive,atlasLabels:{station:String},mode:'none',stationRidership:null,
+  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:renderer??(expressControls?{getLayer:()=>true,getSource:()=>true,setFeatureState:noop}:null),uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
+  inspectorWatch:'',inspectorTelemetry:null,watchInspector(){if(renderer)ctx.probe.watchInspectorOnApp();},serviceLive,atlasLabels:{station:String},mode:'none',pendingMapView:null,stationRidership:null,
   pendingRetainedFare:undefined,pendingImportedLineRidership:undefined,pendingFittedService:null,
   document,FileReader:class{readAsText(blob){reads.push(()=>this.onload({target:{result:blob.text}}));}},
   updateDataSource(id,data){if(id==="station-ridership-labels")ridership=data;},refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
@@ -359,6 +362,74 @@ test('paid Rush Add on Line 0 refuses without changing the exact available capit
  assert.equal(fx.stored().progress.budget,budget);
  assert.deepEqual(fx.stored().layout.lines.map(l=>l.id),[0]);
 });
+const simpleSource=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
+const startFeatureState=simpleSource.indexOf('    setFeatureState(target:');
+const endFeatureState=simpleSource.indexOf('    private state(',startFeatureState);
+assert.ok(startFeatureState>=0&&endFeatureState>startFeatureState);
+const SimpleSelectionMap=vm.runInNewContext(ts.transpile(
+ `class Adapter{states=new Map();normalRailRevision=0;ready=true;draw(){}getLayer(){return this.ready;}getSource(){return true;}${simpleSource.slice(startFeatureState,endFeatureState)}}
+Adapter`,
+ {target:ts.ScriptTarget.ES2022}));
+function streetSelectionMap(){
+ const values=new Map(),style=Object.create(maplibregl.Style.prototype);
+ const cache=source=>({getSource:()=>({type:'geojson'}),setFeatureState(_layer,id,state){
+    const key=source+':'+id;values.set(key,{...values.get(key),...state});
+ }});
+ style._checkLoaded=()=>{};
+ style.sourceCaches={lines:cache('lines'),stations:cache('stations')};
+ return {style,ready:true,getLayer(){return this.ready;},getSource(){return true;},_update(){return this;},
+    setFeatureState:maplibregl.Map.prototype.setFeatureState,getFeatureState:({source,id})=>values.get(source+':'+id)??{}};
+}
+for(const [name,make] of [['Simple',()=>new SimpleSelectionMap()],['Street',streetSelectionMap]]){
+ test(name+' selects imported Line 0 without keeping an absent route or transferring hover',()=>{
+    let telemetry;
+    const self={postMessage(m){if(m.type==='INSPECTOR_TELEMETRY')telemetry=structuredClone(m.payload);}};
+    vm.runInNewContext(workerCode,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>workerDeps.get(n)});
+    const send=(type,payload)=>self.onmessage({data:{type,payload:structuredClone(payload)}});
+    send('SET_CITY',{city:'bangkok'});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+    const initial=make(),fx=fixture({renderer:initial,expressControls:true,onPost:m=>send(m.type,m.payload)});
+    const layout=(line,id)=>{line.lines[0].id=line.lines[0].properties.id=id;return line;};
+    const select=id=>{const control=fx.node(chooser);control.value=id===null?'':String(id);control.onchange();};
+    const feature=(map,id,source='lines')=>map.getFeatureState({source,id});
+    const shown=()=>fx.routeDetailsPanel.markup.match(/aria-label="Choose a line">([\s\S]*?)<\/select>/)?.[1]??'';
+    fx.adopt({lines:[],stations:[]});
+    const blue=layout(blueCorridorLayout(),0),coldOther=layout(arlCorridorLayout(),3);
+    fx.chooseFile(blue);
+    initial.ready=false;select(0);assert.equal(fx.selection(),null);
+    initial.ready=true;select(0);
+    assert.equal(fx.selection(),0);assert.equal(telemetry.line.id,0);
+    assert.equal(feature(initial,0).selected,true);
+    assert.match(shown(),/<option value="0" selected>/);
+    const oldStop=blue.stations[0].id,other=make();
+    initial.setFeatureState({source:'stations',id:oldStop},{hover:true});
+    fx.mapReplaced(other);
+    assert.equal(feature(other,0).selected,true);
+    assert.equal(feature(other,oldStop,'stations').hover,undefined,'transient pointer hover is not re-created on another renderer');
+    fx.chooseFile(structuredClone(blue));
+    assert.equal(fx.selection(),0);assert.equal(telemetry.line.id,0);
+    assert.equal(feature(other,0).selected,true,'a continuous same ID is the existing selected service');
+
+    fx.chooseFile(coldOther);
+    assert.equal(fx.selection(),null);assert.equal(telemetry.line,null);
+    assert.equal(feature(other,0).selected,false);
+    assert.doesNotMatch(shown(),/ selected/);
+    const reused=layout(arlCorridorLayout(),0);fx.chooseFile(reused);
+    assert.equal(fx.selection(),null);assert.equal(telemetry.line,null);
+    assert.equal(feature(other,0).selected,false,'an unrelated replacement cannot inherit an absent selection');
+    assert.doesNotMatch(shown(),/ selected/);
+    assert.deepEqual(fx.stored().layout,normalizeLayout(reused));
+
+    const two=normalizeLayout({lines:[reused.lines[0],blueCorridorLayout().lines[0]],
+      stations:[...reused.stations,...blue.stations.map(s=>({...s,id:s.id+8,properties:{...s.properties,id:s.id+8}}))]});
+    fx.chooseFile(two);
+    const writes=fx.writes.length;
+    select(1);assert.equal(telemetry.line.id,1);assert.equal(feature(other,1).selected,true);
+    select(0);assert.equal(telemetry.line.id,0);assert.equal(feature(other,1).selected,false);assert.equal(feature(other,0).selected,true);
+    select(null);assert.equal(telemetry.line,null);assert.equal(feature(other,0).selected,false);
+    assert.equal(fx.writes.length,writes,'selection does not write settings or budget');
+ });
+}
+
 function fixedRush(budget,target){
  const old=rushStarterLayout();
  old.lines[0].properties.elevation=-4;

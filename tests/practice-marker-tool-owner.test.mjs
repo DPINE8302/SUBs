@@ -5,6 +5,8 @@ import test from 'node:test';
 import ts from 'typescript';
 import maplibregl from 'maplibre-gl';
 import vm from 'node:vm';
+import {visibleLayerControl as layerVisible} from '../layers-focus.ts';
+import {manualSaveKey} from '../save-shortcut.ts';
 
 const read=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8'),app=read('index.tsx'),renderer=read('schematic-map.ts'),css=read('index.css');
 const slots=[];
@@ -24,24 +26,33 @@ const {CITY_PROFILES}=await import('../city-profile.ts');
 const {schematicScaleForZoom}=await import('../map-handoff.ts');
 const {editTrackDraft}=await import('../track-blueprint.ts');
 const part=(s,a,b)=>{const i=s.indexOf(a),k=s.indexOf(b,i+a.length);assert.ok(i>=0&&k>i,a);return s.slice(i,k);};
+const keyStart=app.indexOf("    document.addEventListener('keydown'",app.indexOf('renderJourneyPlannerPanel(); // Initial render'));
+const keyEnd=app.indexOf('\n    });',keyStart);
+assert.ok(keyStart>0&&keyEnd>keyStart);
+const appKeyboard=app.slice(keyStart,keyEnd+'\n    });'.length);
 const src=ts.transpile([
+    'let ordinaryResetComplete=false;',
     part(app,'const PRACTICE_SITES =','let demoButton:'),
     app.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
     part(app,'function storeLayout(', 'let pendingSandboxFare'),
     part(app,'function payForConstruction(', 'const BANGKOK_STARTER_SAVE_CONFLICT='),
     part(app,'function updateSimulationNetwork(', 'function renderBlueprintMemory('),
+    part(app,'function showPanel(', 'function selectStationForInspection('),
+    part(app,'function canTransferCanvasFocus(', 'function rememberRetiringCanvasFocus('),
     part(app,'function setLeftPanelMode(', 'function handleFinishLineClick('),
     part(app,'function onMapClick(', 'function showApiConfigPanel('),
     part(app,"    document.getElementById('set-origin-btn').onclick=", '    const clear=container.querySelector'),
     part(app,"    practiceButton.addEventListener('click', togglePracticeSites);", '    if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild'),
+    layerVisible.toString(),appKeyboard,
     'const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));',
     `class SchematicMap {
       camera=new CityCamera();center=[...CITY.center];scale=CITY.scale;scaleMin=1700;scaleMax=370000;
-      pitch=0;bearing=0;routeFitTerminals=null;markers=new Map();canvas={clientWidth:width,clientHeight:height,style:{}};
+      pitch=0;bearing=0;routeFitTerminals=null;markers=new Map();canvas=makeCanvas();source={};
       host={append:el=>{el.isConnected=true;mounts.push(el)}};
-      draw(){};getCanvas(){return this.canvas;}getSource(){return true}getLayer(){return true}
-      constructor(){this.syncCamera()}
+      draw(){};getCanvas(){return this.canvas;}getSource(){return sourceReady?this.source:undefined}getLayer(){return true}
+      constructor(){this.syncCamera();
     `,
+    part(renderer,"        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'"),'}',
     part(renderer,'    private syncCamera(){','    unproject('),
     part(renderer,'    setSceneView(v:', '    setCityBuildings('),
     part(renderer,'    private paddedFitRect(', '    private compactServiceCameraBlocker('),
@@ -50,40 +61,130 @@ const src=ts.transpile([
     'globalThis.read=()=>({mode,panelOpen,leftPanelMode,progress:simulationProgress,origin:journeyOrigin,dest:journeyDestination,points:drawingLinePoints,stations:stations.features.length,revision:simulationRevision,entries:[...map.markers].map(([el,coord])=>({el,coord,point:map.project(coord)}))});',
     'globalThis.hit=onMapClick;globalThis.arm=setMode;globalThis.workspace=setLeftPanelMode;globalThis.retire=()=>{map=new SchematicMap()};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function replay(action,career,width,height,keyboard){
+function replay(action,career,width,height,keyboard,scenario={}){
+    const opening=action==='open';
     const saves=slots[Number(career)];
     assert.equal(saves.DRAFT_KEY,career?'metro-atlas.bangkok.career.v1':saves.SANDBOX_DRAFT_KEY);
-    const writes=[],debits=[],worker=[],mounts=[],sources=[],nodes=new Map(),noop=()=>{},ledger=new Map();
-    const mk=()=>({attributes:{},style:{},classList:{toggle(){},add(){}},isConnected:false,inert:false,
-        setAttribute(k,v){this.attributes[k]=v},addEventListener(k,fn){this[k]=fn},
-        querySelector:()=>null,remove(){this.isConnected=false}});
-    const element=id=>{if(!nodes.has(id))nodes.set(id,mk());return nodes.get(id);};
+    const writes=[],debits=[],worker=[],mounts=[],sources=[],nodes=new Map(),noop=()=>{},ledger=new Map(),focus=[],keys=new Map();
+    let ctx,modal=!!scenario.modal;
+    const body={label:'BODY'},doc={activeElement:body,body,hasFocus:()=>!scenario.unfocused,
+        visibilityState:scenario.unfocused?'hidden':'visible',querySelector:()=>modal?body:null,
+        addEventListener:(type,listener)=>keys.set(type,listener)};
+    function visible(el){return el.isConnected&&!el.hidden&&!el.inert&&!el.disabled&&(!el.parent||visible(el.parent));}
+    class Element{
+        attributes={};style={};dataset={};classList={toggle(){},add(){}};isConnected=true;inert=false;tabIndex=0;
+        constructor(label='practice pin'){this.label=label;}
+        setAttribute(k,v){this.attributes[k]=v;}
+        addEventListener(k,fn){this[k]=fn;}
+        querySelector(){return null;}
+        remove(){this.isConnected=false;}
+        getClientRects(){return visible(this)?[{width:44,height:44}]:[];}
+        closest(selector){return selector==='[hidden],[inert]'&&!visible(this)?this:null;}
+        focus(options){if(visible(this)){doc.activeElement=this;focus.push([this.label,options?.preventScroll??false]);}}
+    }
+    const mk=()=>new Element(),element=id=>{
+        if(!nodes.has(id))nodes.set(id,new Element(id));
+        return nodes.get(id);
+    };
+    const makeCanvas=()=>Object.assign(new Element('map canvas'),{clientWidth:width,clientHeight:height,
+        getBoundingClientRect:()=>({left:0,top:0,width,height,right:width,bottom:height})});
+    const leftPanelContainer=new Element('Build panel'),extern=new Element('Layers');
+    const uiContainer=Object.assign(new Element('game UI'),{dataset:{panel:'open',mapReady:scenario.unready?'false':'true'}});
+    Object.defineProperty(leftPanelContainer,'hidden',{
+        get(){return this.hiddenNow??false;},
+        set(yes){
+            this.hiddenNow=yes;
+            if(yes&&doc.activeElement===element('practice'))doc.activeElement=body;
+            if(yes&&scenario.afterFocus)extern.focus();
+            if(yes&&scenario.lateModal)modal=true;
+        },
+    });
+    element('practice').parent=leftPanelContainer;
+    if(scenario.hiddenSource)element('practice').hidden=true;
+    if(scenario.disabled)element('practice').disabled=true;
+    if(scenario.closed)leftPanelContainer.hidden=leftPanelContainer.inert=true;
+    doc.createElement=mk;doc.getElementById=element;
+    const city=scenario.nyc?CITY_PROFILES['new-york']:CITY_PROFILES.bangkok;
     const store={getItem:k=>ledger.get(k)??null,setItem(k,v){writes.push(k);ledger.set(k,v)}};
     const current=saves.createDraftWriteGuard(store);current.load();
-    const ctx={...saves,map:null,CityCamera,fitGroundBox,schematicScaleForZoom,CITY:CITY_PROFILES.bangkok,
-        maplibregl,matchMedia:q=>({matches:q==='(max-width:700px)'?width<=700:q==='(min-width:901px)'?width>=901:false}),
-        width,height,mounts,document:{createElement:mk,getElementById:element},draftWriteGuard:current,draftStatus:{textContent:''},
+    let canvasRef,ownerRef;
+    const adapter={...maplibregl,Marker:class{
+        constructor({element}){this.node=element;}
+        setLngLat(coord){this.coord=coord;return this;}
+        addTo(owner){return owner.markerOnFixture(this.node,this.coord);}
+    }};
+    ctx={...saves,map:null,CityCamera,fitGroundBox,schematicScaleForZoom,CITY:city,
+        maplibregl:adapter,matchMedia:q=>({matches:q==='(max-width:700px)'?width<=700:q==='(min-width:901px)'?width>=901:false}),
+        width,height,mounts,makeCanvas,sourceReady:!scenario.noSource,document:doc,Element,uiContainer,manualSaveKey,
+        requestAnimationFrame:noop,closeMapLayers:noop,eraseCohortOverlay:noop,updateRidershipVisibility:noop,draftOptionsOpen:()=>false,
+        HTMLButtonElement:Element,
+        getComputedStyle:node=>({visibility:node.style.visibility??'visible'}),
+        draftWriteGuard:current,draftStatus:{textContent:''},
         localStorage:store,suppressSave:false,lastProgressSave:0,lastSavedTimestamp:0,savedMinute:-1,
         practiceButton:element('practice'),constructionBtn:mk(),plannerBtn:mk(),analyticsBtn:mk(),buildTrackBtn:mk(),buildStationBtn:mk(),deleteBtn:mk(),
-        constructionPanel:mk(),journeyPlannerPanel:mk(),routeDetailsPanel:mk(),demandDetailsPanel:mk(),stationDetailsPanel:mk(),leftPanelContainer:mk(),
-        blueCorridorError:mk(),mapHint:mk(),modeHint:mk(),mode:'none',ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:false,
-        updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationService:()=>false,clearStationHover:noop,
+        constructionPanel:mk(),journeyPlannerPanel:mk(),routeDetailsPanel:mk(),demandDetailsPanel:mk(),stationDetailsPanel:mk(),leftPanelContainer,
+        blueCorridorError:mk(),mapHint:mk(),modeHint:mk(),mode:scenario.armed?'draw-track':'none',ARL_MODE:!!scenario.arl,RUSH_MODE:!!scenario.rush,CAREER_MODE:career,NYC_MODE:!!scenario.nyc,
+        updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationService:()=>false,clearStationHover(){
+            if(scenario.retired)ctx.retire();
+            if(scenario.canvasChanged)ownerRef.canvas=makeCanvas();
+            if(scenario.sourceChanged)ownerRef.source={};
+            if(scenario.unreadyAfter)uiContainer.dataset.mapReady='false';
+            if(scenario.hiddenCanvas)canvasRef.style.visibility='hidden';
+            if(scenario.unfocusable)canvasRef.tabIndex=-1;
+            if(scenario.cancel)for(const marker of mounts)marker.remove();
+        },
         selectStationForInspection:noop,setSelectedLine:noop,renderRouteDetailsPanel:noop,
         pendingDemandTap:null,modeHint:mk(),onPlay:noop,updateProgressDisplay:noop,formatCurrency:String,formatLedger:String,
         simulationProgress:{simTime:25200,budget:5e9,fareCents:120},simulationRevision:0,lines:{features:[]},stations:{features:[]},
         selectedLineId:null,selectedStationId:null,nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
-        panelOpen:true,leftPanelMode:'construction',costDisplay:null,blueprintMemory:{summary:null,suspend:noop,discard:noop},isPlaying:false,
+        panelOpen:!scenario.closed,leftPanelMode:'construction',costDisplay:null,
+        blueprintMemory:{summary:scenario.parked?{pointCount:2}:null,suspend:noop,discard:noop},isPlaying:false,
         emptyFareComparison:noop,estimateFare:null,pendingFareReset:undefined,pendingRetainedFare:undefined,
         invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,inspectorWatch:'',watchInspector:noop,renderFirstService:noop,
         replaceStationQueueObservation:noop,stationService:null,stationServiceStop:noop,catchmentDemand:{source:'ready'},
         editTrackDraft,nearestBuildStation:()=>undefined,turfDistance:(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*100000,refreshDraftEditor:noop,
-        showPanel:yes=>{ctx.panelOpen=yes},resumeTripView:noop,journeyOrigin:null,journeyDestination:null,tripRefreshFocus:false,hideTripMap:noop,
+        resumeTripView:noop,journeyOrigin:null,journeyDestination:null,tripRefreshFocus:false,hideTripMap:noop,
         startNycConstructionSurvey:noop,renderJourneyPlannerPanel:noop,planJourney:()=>{if(ctx.journeyOrigin&&ctx.journeyDestination)worker.push({type:'PLAN_JOURNEY'});},
         removableMapHit:()=>ctx.stations.features.length?{source:'stations',id:ctx.stations.features[0].id}:null,
         updateDataSource:(name,value)=>sources.push([name,value.features.length]),
         simulationWorker:{postMessage:m=>{worker.push(structuredClone(m));if(m.type==='BUILD_INFRASTRUCTURE')debits.push(m.payload.cost);}},
     };
     vm.createContext(ctx);vm.runInContext(src,ctx);
+    ownerRef=ctx.map;canvasRef=ownerRef.getCanvas();
+    if(scenario.street)ctx.map={
+        getSource:ownerRef.getSource.bind(ownerRef),getLayer:ownerRef.getLayer.bind(ownerRef),getCanvas:()=>canvasRef,
+        fitBounds:ownerRef.fitBounds.bind(ownerRef),project:ownerRef.project.bind(ownerRef),markers:ownerRef.markers,
+        markerOnFixture:ownerRef.addMarker.bind(ownerRef)
+    };
+    if(scenario.existing){
+        for(let i=0;i<scenario.existing;i++)ctx.stations.features.push({type:'Feature',id:i+1,
+            geometry:{type:'Point',coordinates:[100.5018+i*.01,13.745]},properties:{id:i+1}});
+    }
+    if(opening){
+        const source=ctx.practiceButton;
+        const open=()=>source.click({target:new Element('nested content'),currentTarget:scenario.mismatch?extern:source,
+            detail:keyboard?0:1,isTrusted:!scenario.synthetic});
+        if(scenario.hide)open();
+        doc.activeElement=scenario.beforeOutside?extern:source;
+        open();
+        const after=ctx.read();
+        if(doc.activeElement===canvasRef){
+            for(const [key,repeat] of [['Enter',true],['Enter',false],[' ',true],[' ',false]]){
+                const event={key,repeat,target:canvasRef,isTrusted:true,defaultPrevented:false,
+                    preventDefault(){this.defaultPrevented=true;}};
+                canvasRef.keydown(event);
+                keys.get('keydown')(event);
+                assert.equal(event.defaultPrevented,false);
+                assert.equal(doc.activeElement,canvasRef);
+            }
+        }
+        assert.equal(after.stations,scenario.existing??0);
+        assert.equal(ctx.read().stations,after.stations);
+        assert.equal(ctx.read().progress.budget,5e9);
+        assert.deepEqual([worker,debits,writes],[[],[],[]]);
+        return {focus,active:doc.activeElement?.label,entries:JSON.parse(JSON.stringify(after.entries.map(row=>[row.coord,row.point]))),
+            mode:after.mode,open:after.panelOpen,hidden:leftPanelContainer.hidden,inert:leftPanelContainer.inert,pressed:source.attributes['aria-pressed']};
+    }
     ctx.practiceButton.click();assert.equal(ctx.read().mode,'place-station');
     assert.equal(mounts.length,2);
     assert.equal(ctx.practiceButton.attributes['aria-pressed'],'true');
@@ -172,3 +273,39 @@ for(const career of [false,true])for(const [width,height] of [[390,844],[1280,90
         });
     }
 }
+
+for(const career of [false,true])for(const [width,height] of [[390,844],[1280,900]]){
+    test(`BKK ${career?'Career':'Sandbox'} ${width}px first practice handoff never activates a paid pin`,()=>{
+        const keyboard=replay('open',career,width,height,true),pointer=replay('open',career,width,height,false);
+        assert.deepEqual(keyboard.focus,[['map canvas',true]]);
+        assert.equal(keyboard.active,'map canvas');
+        assert.equal(pointer.active,'BODY');
+        assert.deepEqual(pointer.focus,[]);
+        assert.equal(keyboard.mode,'place-station');
+        assert.equal(keyboard.open,false);
+        assert.equal(keyboard.hidden,true);
+        assert.equal(keyboard.inert,true);
+        assert.equal(keyboard.pressed,'true');
+        assert.equal(keyboard.entries.length,2);
+        assert.deepEqual(keyboard.entries,pointer.entries,'existing practice fit and markers stay exactly in place');
+    });
+}
+
+test('one existing stop still yields keyboard map access with no charge, unlike two already built stops',()=>{
+    assert.deepEqual(replay('open',false,390,844,true,{existing:1}).focus,[['map canvas',true]]);
+    const full=replay('open',false,390,844,true,{existing:2});
+    assert.equal(full.active,'practice');
+    assert.equal(full.open,true);
+    assert.deepEqual(full.focus,[]);
+});
+
+test('practice focus never claims a stale, refused, non-ordinary, hidden, or outside action',()=>{
+    for(const flag of ['retired','canvasChanged','sourceChanged','unready','unreadyAfter','noSource','cancel','hiddenCanvas',
+        'unfocusable','disabled','hiddenSource','modal','lateModal','unfocused','closed','mismatch','synthetic',
+        'armed','parked','hide','street','nyc','arl','rush','beforeOutside','afterFocus']){
+        const after=replay('open',false,390,844,true,{[flag]:true});
+        assert.notEqual(after.active,'map canvas',flag);
+        assert.deepEqual(after.focus,flag==='afterFocus'?[['Layers',false]]:[],flag);
+        if(flag==='beforeOutside'||flag==='afterFocus')assert.equal(after.active,'Layers',flag);
+    }
+});
