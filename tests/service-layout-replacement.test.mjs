@@ -27,7 +27,7 @@ const serviceBranch=part("        } else if (type === 'SERVICE_STATE') {","     
 const state=[
  'let simulationRevision=1,confirmedServiceRevision=-1,selectedLineId=1,routePanelSignature="",renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
  'let lines,stations,nextLineId,nextStationId,lastProgressSave,lastSavedTimestamp,savedMinute;',
- 'let suppressSave=false,panelOpen=true,leftPanelMode="route-details",estimateFare={},fareFleetRequest=0,pendingFareFleet;',
+ 'let suppressSave=false,panelOpen=true,leftPanelMode="route-details",estimateFare={},fareFleetRequest=0,pendingFareReset;',
  'let stationQueueObservation=null,stationService=null,selectedStationId=null;',
  'const serviceScheduleFeedback=createServiceScheduleFeedback();',
 ].join('\n');

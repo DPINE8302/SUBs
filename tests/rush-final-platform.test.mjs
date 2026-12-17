@@ -43,7 +43,7 @@ function screen(network=layout,{rushMode=true,playing=true}={}){
         currentLayout:()=>network,updateProgressDisplay:noop,updateJourneyAge:noop,normalizeFunding:x=>x,fundingEarned:()=>0,
         setPlaying(v){ctx.isPlaying=v;ctx.renderRush();},setLeftPanelMode:noop,
         updateDataSource:noop,trainsCountDisplay:{},ridershipDisplay:{},waitTimeDisplay:{},cashflowDisplay:{},renderFirstService:noop,
-        serviceScheduleFeedback:{observe:noop},pendingFareFleet:undefined,renderRouteDetailsPanel:noop,
+        serviceScheduleFeedback:{observe:noop},pendingFareReset:undefined,renderRouteDetailsPanel:noop,
         storeLayout:noop,replaceStationQueueObservation:noop,emptyFareComparison:()=>({}),
         invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,
         selectedLineId:null,stationService:null,

@@ -98,7 +98,7 @@ function game({careerMode=false,forQ=false,failure='none'}={}){
         maplibregl:{LngLatBounds:class{extend(){}}},mode:'none',leftPanelMode:'construction',panelOpen:true,isPlaying:false,
         showPanel(open){view.panelOpen=open;paneStates.push(open);},matchMedia:()=>({matches:false}),playBtn:new Node(),pauseBtn:new Node(),
         lines:{features:layout.lines},stations:{features:layout.stations},nextLineId:forQ?3:2,nextStationId:forQ?17:7,
-        simulationProgress:{...packets.get('CHECKPOINT').progress},simulationRevision:1,pendingFareFleet:undefined,draftWriteGuard:guard,
+        simulationProgress:{...packets.get('CHECKPOINT').progress},simulationRevision:1,pendingFareReset:undefined,draftWriteGuard:guard,
         lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,selectedLineId:1,stationService:null,
         simulationWorker:{postMessage(m){
             commands.push(structuredClone(m));send(m.type,m.payload);

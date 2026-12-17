@@ -559,7 +559,7 @@ export class SchematicMap {
         return heading??(Number.isFinite(bearing)?Number(bearing)*Math.PI/180:undefined);
     }
     // Remove may prefer the visible platform surface, not its larger touch halo.
-    renderedStationCoreAt(point:XY){
+    renderedStationCoreAt(point:XY,unique=false){
         const layer=this.getLayer('stations-points');
         if(!layer||layer.layout?.visibility==='none')return;
         let closest=Infinity,id:number|undefined;
@@ -573,7 +573,7 @@ export class SchematicMap {
             const deck=heading===undefined?null:platformFootprint(this.camera,coord,heading,!!this.state(layer,f).selected,f.properties?.platformLengthM);
             const center=this.camera.project(coord,deck&&this.camera.sp?4:0);
             const distance=Math.hypot(point.x-center.x,point.y-center.y);
-            if(distance>closest)continue;
+            if(!unique&&distance>closest)continue;
             let inside=distance<=STATION_DOT_CORE_RADIUS;
             if(deck){
                 // Use only the actual top face, not extruded side faces or its stroke.
@@ -583,7 +583,10 @@ export class SchematicMap {
                     if((a.y>point.y)!==(b.y>point.y)&&point.x<(b.x-a.x)*(point.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
                 }
             }
-            if(inside){id=stationId;closest=distance;}
+            if(inside){
+                if(unique&&id!==undefined)return;
+                id=stationId;closest=distance;
+            }
         }
         return id;
     }
