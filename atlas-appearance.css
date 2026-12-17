@@ -1034,3 +1034,116 @@ html.atlas-console #map-inspector #journey-planner-panel .journey-result [data-j
   min-height:44px;max-width:100%;overflow-wrap:anywhere;
  }
 }
+
+/* Only a failed Bangkok demo's own receipt, on the unobstructed Simple map.
+   Leave the Street renderer and open sheets on their existing layout. */
+@media (max-width:700px) and (min-height:360px),
+       (min-width:640px) and (max-width:700px) and (min-height:280px) and (max-height:359px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]){
+  --demo-receipt-top:calc(max(7px,env(safe-area-inset-top)) + 74px);
+  --demo-receipt-left:max(8px,env(safe-area-inset-left));
+  --demo-receipt-right:calc(max(7px,env(safe-area-inset-right)) + 49px);
+  --demo-receipt-band:160px;
+  --demo-card-reserve:0px;
+  --demo-receipt-room:calc(100dvh - var(--atlas-stack) - var(--demo-receipt-top) - 13px);
+  --demo-receipt-cap:clamp(58px,calc(var(--demo-receipt-room) - var(--demo-card-reserve)),var(--demo-receipt-band));
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(.ac-start:not([hidden])){
+  --demo-card-reserve:99px;
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"] > #metro-starter-save[data-demo-save-receipt]{
+  top:var(--demo-receipt-top);left:var(--demo-receipt-left);right:var(--demo-receipt-right);max-width:none;
+  max-block-size:var(--demo-receipt-cap);overflow:auto;overscroll-behavior:contain;align-items:flex-start;
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"] > #metro-starter-save[data-demo-save-receipt] > span{
+  min-inline-size:0;overflow-wrap:anywhere;
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"] > #metro-starter-save[data-demo-save-receipt] > button{
+  flex:none;position:sticky;top:0;
+ }
+}
+@media (max-width:700px) and (max-height:500px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]){
+  --demo-receipt-right:calc(max(7px,env(safe-area-inset-right)) + 96px);
+ }
+}
+@media (max-width:539px) and (min-height:471px) and (max-height:590px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(.ac-start:not([hidden])){
+  --demo-receipt-right:calc(max(7px,env(safe-area-inset-right)) + 96px);
+  --demo-receipt-band:134px;
+ }
+}
+@media (max-width:539px) and (min-height:471px) and (max-height:530px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(.ac-start:not([hidden])){
+  --demo-receipt-top:calc(max(7px,env(safe-area-inset-top)) + 95px);
+  --demo-receipt-right:max(8px,env(safe-area-inset-right));
+  --demo-receipt-band:104px;
+ }
+}
+@media (max-width:700px) and (min-height:360px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]) .ac-start:not([hidden]){
+  max-block-size:calc(var(--demo-receipt-room) - var(--demo-receipt-cap));
+  overflow-y:auto;overscroll-behavior-y:contain;
+ }
+}
+@media (min-width:640px) and (max-width:700px) and (min-height:280px) and (max-height:359px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]){
+  --demo-receipt-left:calc(max(8px,env(safe-area-inset-left)) + 188px);
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"] > #metro-starter-save[data-demo-save-receipt]{
+  top:min(var(--demo-receipt-top),calc(100dvh - var(--atlas-stack) - var(--demo-receipt-cap) - 4px));
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(.ac-start:not([hidden])){
+  --demo-receipt-left:max(340px,env(safe-area-inset-left));--demo-card-reserve:0px;
+ }
+}
+
+/* Layers is a separate panel: opening it leaves data-panel="map". Give a
+   current demo receipt a nonoverlapping slot without dismissing or refocusing it. */
+@media (max-width:539px) and (min-height:440px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(> #network-layers.open:not([inert],[hidden])):not(:has(.ai-track-legend:not([hidden]))){
+  --demo-layers-lift:0px;
+  --demo-layers-room:calc(100dvh - var(--atlas-stack) - max(7px,env(safe-area-inset-top)) - 50px - var(--demo-layers-lift));
+  --demo-layers-shelf:clamp(58px,calc(var(--demo-layers-room) - 136px),112px);
+  --demo-layers-stock:64px;
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #network-layers.open:not([inert],[hidden])):not(:has(.ai-track-legend:not([hidden]))) > #metro-starter-save[data-demo-save-receipt]{
+  top:auto;bottom:calc(var(--atlas-stack) + 4px + var(--demo-layers-lift));max-block-size:var(--demo-layers-shelf);
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):not(:has(.ai-track-legend:not([hidden]))) > #network-layers.open:not([inert],[hidden]){
+  max-block-size:min(calc(100dvh - var(--atlas-stack) - var(--demo-layers-stock)),calc(var(--demo-layers-room) - var(--demo-layers-shelf) - 7px));
+ }
+}
+/* The portrait key has its own flexible width. Use vertical clearance on
+   taller viewports instead of covering or narrowing its actual captions. */
+@media (max-width:539px) and (min-height:640px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(> #network-layers.open:not([inert],[hidden])):has(.ai-track-legend:not([hidden])){
+  --demo-layers-lift:172px;
+  --demo-layers-room:calc(100dvh - var(--atlas-stack) - max(7px,env(safe-area-inset-top)) - 50px - var(--demo-layers-lift));
+  --demo-layers-shelf:clamp(58px,calc(var(--demo-layers-room) - 136px),112px);
+  --demo-layers-stock:203px;
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #network-layers.open:not([inert],[hidden])):has(.ai-track-legend:not([hidden])) > #metro-starter-save[data-demo-save-receipt]{
+  top:auto;bottom:calc(var(--atlas-stack) + 4px + var(--demo-layers-lift));max-block-size:var(--demo-layers-shelf);
+ }
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #metro-starter-save[data-demo-save-receipt]):has(.ai-track-legend:not([hidden])) > #network-layers.open:not([inert],[hidden]){
+  max-block-size:min(calc(100dvh - var(--atlas-stack) - var(--demo-layers-stock)),calc(var(--demo-layers-room) - var(--demo-layers-shelf) - 7px));
+ }
+}
+@media (min-width:540px) and (max-width:700px) and (min-height:501px),
+       (min-width:600px) and (max-width:700px) and (min-height:360px) and (max-height:500px),
+       (min-width:640px) and (max-width:700px) and (min-height:280px) and (max-height:359px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #network-layers.open:not([inert],[hidden])) > #metro-starter-save[data-demo-save-receipt]{
+  right:calc(max(11px,env(safe-area-inset-right)) + 274px);
+ }
+}
+@media (min-width:600px) and (max-width:700px) and (min-height:360px) and (max-height:500px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #network-layers.open:not([inert],[hidden])):has(.ai-track-legend:not([hidden])) > #metro-starter-save[data-demo-save-receipt]{
+  left:calc(max(8px,env(safe-area-inset-left)) + 171px);
+ }
+}
+@media (min-width:540px) and (max-width:599px) and (min-height:360px) and (max-height:500px){
+ html.atlas-console #ui-container[data-map-mode="simple"][data-panel="map"]:has(> #network-layers.open:not([inert],[hidden])):not(:has(.ai-track-legend:not([hidden]))) > #metro-starter-save[data-demo-save-receipt]{
+  right:calc(max(11px,env(safe-area-inset-right)) + 274px);
+ }
+}

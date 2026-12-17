@@ -11,7 +11,7 @@ globalThis.window={location:{search},localStorage:{getItem:()=>null,setItem(){}}
 const load=n=>import(pathToFileURL(root+'/'+n+'.ts').href);
 const saves=await load('scenario-storage'),city=await load('city-profile'),nyc=await load('nyc-corridor'),
     blue=await load('blue-corridor'),finance=await load('career-finance'),progress=await load('first-service'),
-    manual=await load('save-shortcut'),layer=await load('layers-focus');
+    manual=await load('save-shortcut'),layer=await load('layers-focus'),fare=await load('fare-policy');
 if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
 if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;
 const ts=createRequire(root+'/package.json')('typescript');
@@ -23,19 +23,25 @@ const storageListener=source.match(/window\.addEventListener\('storage', event =
 assert.ok(storageListener,'actual shared-save listener');
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const raw=ts.transpile([
-    ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT'].map(decl),
-    ...['main','storeLayout','runManualSave','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','canStartBlueCorridor','setPlaying','payForConstruction',
+    ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT','demoCoordinates','STATION_BUILD_COST'].map(decl),
+    ...['main','storeLayout','runManualSave','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','startDemo','bangkokDemoBuildCost','turfDistance','formatLedger','canStartBlueCorridor','setPlaying','payForConstruction',
         'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
         'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
     intro,storageListener,
+    source.match(/    demoButton\.onclick = \(\)=>startDemo\(\);/)[0],
+    source.match(/    expressDemoButton\.onclick=\(\)=>startDemo\(true\);/)[0],
+    'globalThis.openBuild=()=>showPanel(true);',
     'globalThis.startup=main();globalThis.state=()=>({progress:simulationProgress,built:lines.features.length,stops:stations.features.length,playing:isPlaying,panelOpen,revision:simulationRevision,note:draftStatus.textContent,guard:draftWriteGuard?.revisionStatus()});',
 ].filter(Boolean).join('\n').replaceAll('import.meta.url',JSON.stringify(pathToFileURL(root+'/index.tsx').href)),{target:ts.ScriptTarget.ES2022});
 async function run(mode){
-    const ledger=new Map(),writes=[],worker=[],mounts=[],focusCalls=[],storageEvents=new Map();
+    const ledger=new Map(),writes=[],worker=[],mounts=[],focusCalls=[],storageEvents=new Map(),timers=[];
     const peer=JSON.stringify({version:2,savedAt:1,layout:{lines:[],stations:[]},progress:{simTime:25240,budget:4e9}});
     const late=['late-peer','late-event','dismissed'].includes(mode);
-    let quota=['persistent','transient','focused','saved-peer'].includes(mode)||late,active=null,doc;
-    let startupDenied=mode.startsWith('startup-recovered');
+    const demo=mode.startsWith('demo-')?mode.slice(5):null;
+    if(demo==='raced')ledger.set(saves.DRAFT_KEY,JSON.stringify({version:2,savedAt:1,layout:{lines:[],stations:[]},progress:{simTime:25200,budget:5e9}}));
+    let quota=['persistent','transient','focused','saved-peer'].includes(mode)||late||
+        ['persistent','transient','focused','manual-draft','manual-later-peer'].includes(demo),active=null,doc;
+    let startupDenied=mode.startsWith('startup-recovered')||demo==='guardless';
     const reads=[];
     const store={getItem:k=>{
         reads.push(k);
@@ -55,6 +61,7 @@ async function run(mode){
             };
         }
         get ownerDocument(){return doc;}
+        get isConnected(){return !this.parent||this.parent.nodes.get(this.name)===this&&this.parent.isConnected;}
         set textContent(value){this.text=value;this.textWrites=(this.textWrites??0)+1;}
         get textContent(){return this.text;}
         setAttribute(key,val){this.attrs[key]=val;}
@@ -80,7 +87,7 @@ async function run(mode){
         postMessage(m){
             this.posts.push(structuredClone(m));
             // Simulate a peer write immediately after the legitimate starter preflight.
-            if(mode==='raced'&&m.type==='BUILD_INFRASTRUCTURE')ledger.set(saves.DRAFT_KEY,peer);
+            if((mode==='raced'||demo==='raced')&&m.type==='BUILD_INFRASTRUCTURE')ledger.set(saves.DRAFT_KEY,peer);
         }
     }
     const rootUI=new El('ui'),inspector=rootUI.child('#inspector'),footer=inspector.child('#draft-status'),
@@ -93,17 +100,18 @@ async function run(mode){
     const noop=()=>{};
     doc={createElement:tag=>new El(tag),querySelector:key=>key==='.right-panel'?inspector:null,
         getElementById:id=>rootUI.findId(id),get activeElement(){return active;}};
-    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,CAREER_RULES:finance.CAREER_RULES,
+    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,CAREER_RULES:finance.CAREER_RULES,
         ACTIVE_CITY:city.ACTIVE_CITY,Worker,URL,URLSearchParams,window:{addEventListener:(event,fn)=>storageEvents.set(event,fn)},DRAFT_KEY:saves.DRAFT_KEY,
         localStorage:store,location:{search},uiContainer:rootUI,leftPanelContainer:inspector,draftStatus:footer,
         map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},
         document:doc,MutationObserver:class{observe(){}},
         mode:'none',panelOpen:false,leftPanelMode:'construction',lines:{features:[]},stations:{features:[]},simulationRevision:0,
-        simulationWorker:null,setTimeout:()=>0,pendingSandboxFare:undefined,setLeftPanelMode:noop,drawingLinePoints:[],blueprintMemory:{summary:null},nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
+        simulationWorker:null,setTimeout:fn=>timers.push(fn),pendingSandboxFare:undefined,setLeftPanelMode:noop,drawingLinePoints:[],blueprintMemory:{summary:null},nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
         draftWriteGuard:undefined,modeHint,blueCorridorError,stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,
         stationQueueObservation:null,inspectorWatch:'',rushStarted:false,completedSessionTrips:0,missionSignature:null,isPlaying:false,
         nextLineId:1,nextStationId:1,estimateFare:null,pendingFareReset:undefined,catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,
-        demoButton:primary,blueCorridorCard:null,expressDemoButton:null,missionMarkup,practiceButton:new El('practice'),dispatchGuide:null,
+        demoButton:primary,blueCorridorCard:null,expressDemoButton:inspector.child('#express-demo'),missionMarkup,practiceButton:new El('practice'),dispatchGuide:null,
+        SchematicMap:class {},STARTER_LOCAL_TRAINS:2,setMode(next){ctx.mode=next;},
         playBtn:new El('Run'),pauseBtn:new El('Pause'),
         updateProgressDisplay:noop,updateDataSource:noop,
         clearStationService:()=>false,invalidateTrip:noop,watchInspector:noop,refreshTrackSpeeds:noop,refreshSix:noop,removePracticeSites:noop,
@@ -124,6 +132,116 @@ async function run(mode){
     const title=brief.querySelector('[data-dispatch-title]');
     const receipt=()=>doc.getElementById('metro-starter-save');
     const receiptText=()=>receipt()?.querySelector('span').textContent??null;
+    if(demo){
+        if(startupDenied){
+            assert.equal(ctx.state().guard,undefined);
+            startupDenied=false;
+        }
+        const button=search.includes('variant=express')?ctx.expressDemoButton:ctx.demoButton;
+        ctx.openBuild();
+        assert.equal(button.visible,true);
+        let old=null,oldDismiss=null,oldText='';
+        const manualNotice=()=>doc.getElementById('metro-manual-save');
+        if(demo.startsWith('older-')){
+            if(demo==='older-detail')ctx.blueprintMemory.summary={points:2};
+            if(demo==='older-two'){
+                quota=true;
+                ctx.showStarterSaveReceipt('unavailable');
+            }
+            ctx.runManualSave();
+            old=manualNotice();oldDismiss=old.querySelector('button');oldText=old.querySelector('span').textContent;
+            assert.equal(timers.length,1);
+            if(demo==='older-detail')assert.match(oldText,/Unfinished drawing was not saved/);
+            oldDismiss.focus();quota=true;
+        }else button.focus();
+        const before=ctx.state(),postedAt=worker[0].posts.length,wroteAt=writes.length;
+        button.onclick();
+        const after=ctx.state();
+        const posts=worker[0].posts.slice(postedAt).filter(m=>['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START'].includes(m.type));
+        const demoCost=100_296_720.30799754;
+        assert.equal(after.playing,true);
+        assert.equal(after.stops,3);assert.equal(after.built,2);
+        assert.equal(after.progress.simTime,before.progress.simTime);
+        assert.equal(after.progress.budget,before.progress.budget-demoCost);
+        assert.deepEqual(posts.map(m=>m.type),['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START']);
+        assert.equal(posts[1].payload.cost,demoCost);
+        assert.equal(inspector.visible,false);assert.equal(rootUI.querySelector('section').visible,false);
+        const first=receipt();
+        const text=receiptText(),mayWrite=demo!=='raced'&&demo!=='guardless';
+        assert.equal(writes.length-wroteAt,Number(mayWrite));
+        if(demo==='healthy'){
+            assert.equal(first,null);
+        }else{
+            assert.equal(first?.dataset.demoSaveReceipt,'pending');
+            assert.equal(first.attrs.role,'status');
+            assert.equal(first.visible,true);
+            assert.match(text,/built, but it was not saved/);
+            assert.equal(manualNotice(),null);
+            if(demo==='raced')assert.match(text,/Another tab changed this save/);
+            else if(demo==='guardless'){
+                assert.match(text,/This tab can’t save.*Export tracks and stations before reloading/);
+                assert.doesNotMatch(text,/Use Save now/);
+            }else assert.match(text,/Use Save now in Build/);
+        }
+        if(old){
+            assert.strictEqual(first,old);
+            assert.strictEqual(first.querySelector('button'),oldDismiss);
+            assert.strictEqual(active,oldDismiss);
+            assert.equal(text.includes('Earlier Save now: '),demo==='older-detail');
+            if(demo==='older-detail')assert.ok(text.includes(oldText));
+            timers[0]();
+            assert.strictEqual(receipt(),old,'previous manual timer cannot retire the promoted notice');
+        }
+        const checkpoint=revision=>worker[0].onmessage({data:{type:'CHECKPOINT',payload:{revision,progress:after.progress,reason:'build'}}});
+        checkpoint(after.revision-1);
+        assert.equal(receiptText(),text);
+        if(demo==='focused'||demo==='manual-draft'||demo==='manual-later-peer')first.querySelector('button').focus();
+        if(['focused','transient','manual-draft','manual-later-peer'].includes(demo))quota=false;
+        if(demo!=='healthy'){
+            if(demo==='manual-draft'){
+                ctx.blueprintMemory.summary={points:2};
+                ctx.pendingSandboxFare={revision:after.revision,choices:[60]};
+            }
+            if(!['transient','focused','manual-later-peer'].includes(demo))ctx.runManualSave();
+            assert.equal(manualNotice(),null);
+            if(demo==='manual-draft'){
+                assert.match(receiptText(),/Unfinished drawing was not saved/);
+                assert.match(receiptText(),/selected \$0\.60 fare is still pending/);
+                assert.strictEqual(active,first.querySelector('button'));
+            }else assert.equal(receiptText(),text);
+        }
+        checkpoint(after.revision);
+        if(demo==='transient'||demo==='healthy'){
+            assert.equal(receipt(),null);
+            assert.equal(JSON.parse(ledger.get(saves.DRAFT_KEY)).progress.budget,after.progress.budget);
+        }else if(demo==='focused'||demo==='manual-draft'||demo==='manual-later-peer'){
+            assert.strictEqual(receipt(),first);
+            assert.equal(first.dataset.demoSaveReceipt,'resolved');
+            assert.strictEqual(active,first.querySelector('button'));
+            assert.match(receiptText(),demo==='manual-draft'?/Unfinished drawing was not saved/:/Demo layout saved on this device/);
+            if(demo==='manual-later-peer'){
+                const saved=JSON.parse(ledger.get(saves.DRAFT_KEY));
+                const afterPeer=JSON.stringify({...saved,progress:{...saved.progress,budget:saved.progress.budget+0.01}});
+                ledger.set(saves.DRAFT_KEY,afterPeer);
+                const earlierWrites=writes.length;
+                ctx.runManualSave();
+                checkpoint(after.revision);
+                assert.equal(writes.length,earlierWrites);
+                assert.equal(ledger.get(saves.DRAFT_KEY),afterPeer);
+                assert.equal(manualNotice(),null);
+                assert.strictEqual(receipt(),first);
+                assert.strictEqual(active,first.querySelector('button'));
+                assert.match(receiptText(),/Save stopped: this mode’s save changed in another tab/);
+                assert.doesNotMatch(receiptText(),/demo was built, but it was not saved/);
+            }
+        }else if(demo==='raced'){
+            assert.equal(ledger.get(saves.DRAFT_KEY),peer);
+            assert.equal(writes.length,wroteAt);
+        }else assert.equal(receiptText(),text);
+        if(demo==='persistent'||demo==='guardless')assert.equal(ledger.has(saves.DRAFT_KEY),false);
+        assert.ok(writes.every(w=>w.key===saves.DRAFT_KEY));
+        return {mode,receipt:text,final:receiptText(),writeAttempts:writes.length-wroteAt};
+    }
     if(startupDenied){
         const initial=ctx.state();
         assert.equal(initial.guard,undefined);
@@ -262,7 +380,10 @@ async function run(mode){
         saved:expectedSaved,writeAttempts:writes.length,receipt:initialReceipt,lastReceipt:finalText,focus:active.name,mounts,commands,slot:saves.DRAFT_KEY};
 }
 const result=[];
-if(search.includes('fixture=recovered')){
+if(search.includes('fixture=demo')){
+    for(const mode of ['healthy','persistent','transient','focused','raced','guardless','older-basic','older-detail','older-two','manual-draft','manual-later-peer'])
+        result.push(await run('demo-'+mode));
+}else if(search.includes('fixture=recovered')){
     result.push(await run('startup-recovered'));
     if(saves.CAREER_MODE&&city.ACTIVE_CITY==='bangkok')result.push(await run('startup-recovered-existing'));
 }else for(const mode of ['healthy','persistent','transient','focused','raced','skipped','late-peer','late-event','dismissed','saved-peer'])result.push(await run(mode));

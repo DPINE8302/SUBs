@@ -256,7 +256,14 @@ export class SchematicMap {
                 if(this.scale!==scale)this.onKeyboardOrbitOrZoom?.();
                 return;
             }
-            if(e.key==='Home'){e.preventDefault();this.resetView();return;}
+            if(e.key==='Home'){
+                e.preventDefault();
+                const [lng,lat]=this.center,{scale,bearing,pitch}=this;
+                this.resetView();
+                if(this.center[0]!==lng||this.center[1]!==lat||this.scale!==scale||this.bearing!==bearing||this.pitch!==pitch)
+                    this.onKeyboardOrbitOrZoom?.();
+                return;
+            }
             const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
             if(delta){
                 e.preventDefault();

@@ -44,7 +44,7 @@ function setup({change=false,offline=false,unknownBaseline=false,budget=initial.
   stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,nycDemandState:'ready',lastSavedTimestamp:offline?0:1000,lastProgressSave:0,savedMinute:0,suppressSave:false,
   draftStatus:{textContent:''},modeHint:{textContent:''},mode:'none',NYC_MODE:false,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,rushStarted:false,
   catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,nextLineId:1,nextStationId:1,
-  setPlaying:x=>worker.push({type:x?'START':'PAUSE'}),setMode:noop,fitCityCorridor:()=>mapUpdates.push('fit'),clearStationService:()=>false,
+  isPlaying:false,setPlaying:x=>{ctx.isPlaying=x;worker.push({type:x?'START':'PAUSE'});},setMode:noop,fitCityCorridor:()=>mapUpdates.push('fit'),clearStationService:()=>false,
   emptyFareComparison:()=>{},invalidateTrip:noop,watchInspector:noop,renderFirstService:noop,refreshTrackSpeeds:noop,refreshSix:noop,
   updateProgressDisplay:noop,updateDataSource:id=>mapUpdates.push(id),
   showBanner:noop,

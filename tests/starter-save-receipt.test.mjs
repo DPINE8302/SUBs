@@ -22,3 +22,9 @@ for(const city of ['bangkok','new-york'])for(const career of [false,true]){
         assert.ok(proof.result.every(row=>row.writeAttempts===0));
     });
 }
+
+for(const variant of ['local','express'])test('Bangkok paid '+variant+' demo exposes one truthful save receipt after Run',()=>{
+    const query='?city=bangkok&map=simple&fixture=demo&variant='+variant;
+    const proof=JSON.parse(execFileSync(process.execPath,['--experimental-strip-types',fixture,root,query]));
+    assert.deepEqual(proof.result.map(row=>row.mode),['healthy','persistent','transient','focused','raced','guardless','older-basic','older-detail','older-two','manual-draft','manual-later-peer'].map(label=>'demo-'+label));
+});

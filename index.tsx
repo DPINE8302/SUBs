@@ -490,9 +490,14 @@ function storeLayout():SaveOutcome {
         const notice=draftStatus.ownerDocument?.getElementById('metro-starter-save');
         if(notice){
             // A save in this document's active slot succeeded. Don't detach a focused Dismiss.
-            if(notice.contains(notice.ownerDocument.activeElement)){
+            const earlier=notice.dataset?.earlierDemoSave;
+            if(notice.contains(notice.ownerDocument.activeElement)||earlier){
                 const label=notice.querySelector('span');
-                if(label&&label.textContent!=='Starter saved on this device.')label.textContent='Starter saved on this device.';
+                const message=(notice.dataset?.demoSaveReceipt?'Demo layout saved on this device.':'Starter saved on this device.')+
+                    (earlier?' Earlier Save now: '+earlier:'');
+                const detailed=notice.dataset?.demoSaveReceipt==='resolved'&&notice.classList.contains('info-banner');
+                if(label&&!detailed&&label.textContent!==message)label.textContent=message;
+                if(notice.dataset?.demoSaveReceipt)notice.dataset.demoSaveReceipt='resolved';
                 notice.classList.replace('error-banner','info-banner');
             }else notice.remove();
         }
@@ -503,20 +508,45 @@ function storeLayout():SaveOutcome {
     }
 }
 
-function showStarterSaveReceipt(outcome:SaveOutcome,mount=true){
+function showStarterSaveReceipt(outcome:SaveOutcome,mount=true,owner?:'bangkok-demo'){
     if(outcome!=='unavailable'&&outcome!=='updated-elsewhere')return;
     const recovery=outcome==='updated-elsewhere'
         ?'Another tab changed this save. Keep this tab open and export tracks and stations before reloading.'
         :draftWriteGuard
             ?'Keep this tab open. Use Save now in Build or export tracks and stations before closing.'
             :'This tab can’t save. Export tracks and stations before reloading.';
-    const message='The starter was built, but it was not saved. '+recovery;
-    const notice=draftStatus?.ownerDocument?.getElementById('metro-starter-save');
+    const doc=draftStatus?.ownerDocument;
+    let notice=doc?.getElementById('metro-starter-save');
+    if(mount&&owner==='bangkok-demo'){
+        const manual=doc?.getElementById('metro-manual-save');
+        if(manual){
+            const earlier=manual.querySelector('span')?.textContent;
+            const simple=(['saved','updated-elsewhere','unavailable','skipped'] as const).some(kind=>earlier===manualSaveMessage(kind,0));
+            if(!notice||manual.contains(doc.activeElement)){
+                notice?.remove();
+                // Retire the old manual timeout without detaching its Dismiss button.
+                manual.id='metro-starter-save';
+                notice=manual;
+            }else manual.remove();
+            if(earlier&&!simple)notice.dataset.earlierDemoSave=earlier;
+        }
+        if(notice){
+            notice.dataset.demoSaveReceipt='pending';
+            notice.classList.replace('info-banner','error-banner');
+        }
+    }
+    const earlier=notice?.dataset?.earlierDemoSave;
+    const demo=owner==='bangkok-demo'||!!notice?.dataset?.demoSaveReceipt;
+    const message=(demo?'The demo was built, but it was not saved. ':'The starter was built, but it was not saved. ')+
+        recovery+(earlier?' Earlier Save now: '+earlier:'');
     if(notice){
         // A later exact conflict changes the recovery action, not which Dismiss owns focus.
-        const label=notice.classList.contains('error-banner')?notice.querySelector('span'):null;
+        const label=notice.classList.contains('error-banner')&&notice.dataset?.demoSaveReceipt!=='resolved'?notice.querySelector('span'):null;
         if(label&&label.textContent!==message)label.textContent=message;
-    }else if(mount)showBanner(message,'metro-starter-save','error-banner',0);
+    }else if(mount){
+        const shown=showBanner(message,'metro-starter-save','error-banner',0);
+        if(shown&&owner==='bangkok-demo')shown.dataset.demoSaveReceipt='pending';
+    }
 }
 
 let pendingSandboxFare:{revision:number;choices:FareCents[]}|undefined;
@@ -533,6 +563,18 @@ function runManualSave(){
         }
     }
     draftStatus.textContent=message;
+    const demoReceipt=draftStatus.ownerDocument?.getElementById('metro-starter-save');
+    if(demoReceipt?.dataset?.demoSaveReceipt){
+        if(demoReceipt.dataset.demoSaveReceipt==='pending'&&(result==='updated-elsewhere'||result==='unavailable')){
+            showStarterSaveReceipt(result,false);
+        }else{
+            const label=demoReceipt.querySelector('span'),earlier=demoReceipt.dataset.earlierDemoSave;
+            const combined=message+(earlier?' Earlier Save now: '+earlier:'');
+            if(label&&label.textContent!==combined)label.textContent=combined;
+            demoReceipt.classList.replace(result==='saved'?'error-banner':'info-banner',result==='saved'?'info-banner':'error-banner');
+        }
+        return;
+    }
     showBanner(message,'metro-manual-save',result==='saved'?'info-banner':'error-banner',result==='saved'?6000:12000);
 }
 
@@ -662,7 +704,7 @@ function startDemo(express=false) {
             properties:{id:i+1,color:i===0?'#007B6B':'#C44E25',cost:turfDistance(coordinates[i],end)*5000,fleet:STARTER_LOCAL_TRAINS}
         }))
     });
-    loadScenario(layout);
+    const saved=loadScenario(layout);
     removePracticeSites();
     const bounds = new maplibregl.LngLatBounds();
     for(const point of coordinates)bounds.extend(point as [number,number]);
@@ -685,6 +727,7 @@ function startDemo(express=false) {
         simulationRevision===opening.revision&&lines.features===layout.lines&&stations.features===layout.stations&&
         selectedStationId===opening.selectedStop&&selectedLineId===opening.selectedRoute)
         revealCompactBangkokDemo(compactScene,coordinates,maxZoom);
+    if(isPlaying&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE)showStarterSaveReceipt(saved,true,'bangkok-demo');
     renderFirstService();
 }
 
@@ -2479,6 +2522,7 @@ function showBanner(message: string, id: string, className: string, timeout: num
             },timeout);
         }
     }
+    return banner;
 }
 
 function showErrorBanner(message: string) {
