@@ -20,14 +20,18 @@ for(const {fileName} of ts.preProcessFile(workerSource).importedFiles){
 const workerCode=new vm.Script(ts.transpile(workerSource.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
 
-async function watchedTrips(city,layout){
+async function watchedTrips(city,layout,record=false){
     let timer,observed,tick,ready,seed=627;
+    const observations=[];
     const packaged=new Promise(resolve=>ready=resolve),math=Object.create(Math);
     math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
     const self={
         setInterval(fn){timer=fn;return 1;},clearInterval(){timer=undefined;},
         postMessage({type,payload}){
-            if(type==='INSPECTOR_TELEMETRY')observed=structuredClone(payload);
+            if(type==='INSPECTOR_TELEMETRY'){
+                observed=structuredClone(payload);
+                if(record&&observed.line?.id===layout.lines[0].id)observations.push(observed);
+            }
             if(type==='TICK')tick=payload;
             if(type==='PLACEMAP_DATA'||type==='NYC_DATA_STATE'&&payload.state==='ready')ready();
         },
@@ -45,16 +49,27 @@ async function watchedTrips(city,layout){
     send('START');for(let n=0;n<110;n++)timer();
     send('PAUSE');assert.equal(timer,undefined);assert.equal(tick.simTime,26520);
     assert.equal(observed.revision,1);assert.equal(observed.line.id,layout.lines[0].id);
-    return observed;
+    return record?observations:observed;
 }
 
 const app=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['setupMapLayers','initializeLayers','restoreRendererContext','serviceStopIndex','serviceStopPattern','publishServiceRidership','updateDataSource','updateRidershipVisibility'];
+const names=['setupMapLayers','initializeLayers','restoreRendererContext','serviceStopIndex','serviceStopPattern',
+    'publishServiceRidership','updateDataSource','updateRidershipVisibility','setSelectedLine'];
 const code=new vm.Script(ts.transpile(names.map(name=>{
     const fn=app.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(fn,name);
     return fn.getText(app);
 }).join('\n'),{target:ts.ScriptTarget.ES2022}));
 const sourceId='station-ridership-labels',focus={name:'existing Service keyboard control'};
+const panel=app.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='renderRouteDetailsPanel').getText(app);
+const renderNumbers=panel.split('\n').find(row=>row.includes('publishServiceRidership(line,stationsOnLine);'));
+const toggleStart=panel.indexOf('        const ridershipToggle=');
+const toggleEnd=panel.indexOf('        const farePicker=',toggleStart);
+assert.ok(renderNumbers&&toggleStart>=0&&toggleEnd>toggleStart);
+const realToggle=new vm.Script(ts.transpile([
+    'function bindRidership(container){',panel.slice(toggleStart,toggleEnd),'}',
+    'renderRouteDetailsPanel=()=>{const line=lines.features.find(f=>f.id===selectedLineId);if(!line)return;',
+    'const {stationsOnLine}=serviceStopPattern(line);',renderNumbers,'};',
+].join('\n'),{target:ts.ScriptTarget.ES2022}));
 
 function sceneFixture(city,layout,observed){
     const camera={center:layout.stations[0].geometry.coordinates,zoom:14.5,pitch:21,bearing:19};
@@ -90,6 +105,7 @@ function sceneFixture(city,layout,observed){
         mode:'none',leftPanelMode:'route-details',panelOpen:true,mapRidership:true,mapQueueSignature:'',
         selectedLineId:layout.lines[0].id,selectedStationId:null,stations:{features:layout.stations},lines:{features:layout.lines},
         simulationRevision:observed.revision,inspectorTelemetry:observed,nycCorridorLayout,blueCorridorLayout,mappedBuildings:null,trains:{type:'FeatureCollection',features:[]},
+        clearStationService:noop,watchInspector(){ctx.inspectorTelemetry=null;},fleetChangeMessage:'',
         uiContainer:{dataset:{}},map:null,pendingMapView:null,pendingFittedService:null,
         practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},
         simulationWorker:{postMessage(message){commands.push(message);}},
@@ -113,8 +129,82 @@ function sceneFixture(city,layout,observed){
         assert.equal(document.activeElement,dialogActive?inactive:focus);
         assert.equal(ctx.uiContainer.dataset.mapReady,'true');return source;
     }
-    return {ctx,camera,sources,ready,SchematicMap,StreetReadyMock,openModal(){modal=dialogActive=true;document.activeElement=inactive;}};
+    return {ctx,camera,sources,ready,SchematicMap,StreetReadyMock,commands,
+        openModal(){modal=dialogActive=true;document.activeElement=inactive;}};
 }
+
+function mappedPanel(f){
+    const attrs={},button={textContent:'Show ridership map',setAttribute:(k,v)=>attrs[k]=v};
+    realToggle.runInContext(f.ctx);
+    f.ctx.bindRidership({querySelector:q=>q==='[data-map-ridership]'?button:null});
+    return {button,attrs,toggle(){button.onclick();},deliver(observation){
+        f.ctx.inspectorTelemetry=observation;f.ctx.renderRouteDetailsPanel();
+    }};
+}
+const seen=source=>Array.from(source.data.features,r=>r.properties.riders);
+const counts=observation=>Object.values(observation.line.byStation).map(s=>s.boarded+s.alighted).filter(Boolean).sort((a,b)=>a-b);
+const sorted=source=>seen(source).sort((a,b)=>a-b);
+const shown=map=>['station-ridership-labels','station-ridership-circles'].some(id=>map.getLayer(id)?.layout?.visibility==='visible');
+
+test('actual Service ridership writes only while requested and Show/Hide keeps the latest genuine Worker sample', {timeout:14000},async(t)=>{
+    for(const [city,layout] of [['bangkok',blueCorridorLayout()],['new-york',nycCorridorLayout()]]){
+        const history=await watchedTrips(city,layout,true),head=Math.floor(history.length*.57),tail=Math.floor(history.length*.81);
+        assert.equal(history.length,111);
+        for(const renderer of ['Simple','Street']){
+            const f=sceneFixture(city,layout,history[0]);f.ctx.mapRidership=false;
+            const map=renderer==='Simple'?new f.SchematicMap():new f.StreetReadyMock();
+            const source=f.ready(map),controls=mappedPanel(f),journey=map.getSource('journey-route');
+            const journeyBytes=JSON.stringify(journey?.data);
+            for(const packet of history.slice(0,head))controls.deliver(packet);
+            assert.ok(counts(history[head-1]).length>0);
+            assert.equal(source.writes,0,city+renderer+' hidden worker updates');assert.equal(shown(map),false);
+            controls.toggle();assert.equal(controls.button.textContent,'Hide ridership map');assert.equal(controls.attrs['aria-pressed'],'true');
+            assert.equal(shown(map),true);assert.deepEqual(sorted(source),counts(history[head-1]));
+            for(const packet of history.slice(head,tail)){
+                controls.deliver(packet);assert.deepEqual(sorted(source),counts(packet));
+            }
+            assert.equal(source.writes,city==='bangkok'?8:2,city+renderer+' unchanged visible writes');
+            const frozen=JSON.stringify(source.data),writes=source.writes;
+            controls.toggle();assert.equal(controls.button.textContent,'Show ridership map');assert.equal(controls.attrs['aria-pressed'],'false');
+            for(const packet of history.slice(tail))controls.deliver(packet);
+            assert.equal(source.writes,writes);assert.equal(JSON.stringify(source.data),frozen);assert.equal(shown(map),false);
+            controls.toggle();assert.equal(shown(map),true);assert.deepEqual(sorted(source),counts(history.at(-1)));
+            assert.notEqual(JSON.stringify(source.data),frozen,'latest owned observation appears immediately on Show');
+            assert.deepEqual(f.commands.map(message=>message.type),['GET_DEMAND_GRID']);
+            assert.equal(JSON.stringify(journey?.data),journeyBytes);assert.equal(journey?.writes,0);
+            t.diagnostic(city+' '+renderer+': 0+0 hidden; '+writes+' visible, latest '+seen(source).join('/')+' after re-show');
+        }
+    }
+});
+
+test('early toggle, ready replacement and ordinary route/other-workspace ownership stay independent', {timeout:14000},async()=>{
+    const city='bangkok',layout=blueCorridorLayout(),observed=await watchedTrips(city,layout);
+    for(const offBeforeReady of [false,true]){
+        const f=sceneFixture(city,layout,observed),controls=mappedPanel(f),initial=new f.SchematicMap();
+        f.ctx.map=initial;f.ctx.uiContainer.dataset.mapReady='false';f.ctx.mapRidership=false;
+        controls.toggle();assert.equal(initial.getSource(sourceId),undefined);
+        if(offBeforeReady)controls.toggle();
+        assert.equal(shown(initial),false);
+        const first=f.ready(initial);
+        assert.equal(first.writes,offBeforeReady?0:1);
+        if(offBeforeReady)controls.toggle();
+        assert.equal(first.writes,1);assert.deepEqual(sorted(first),counts(observed));
+        const street=new f.StreetReadyMock(),handoff=f.ready(street);
+        assert.equal(handoff.writes,1);assert.equal(JSON.stringify(handoff.data),JSON.stringify(first.data));
+        const journey=street.getSource('journey-route');
+        const untouched=JSON.stringify(journey.data);
+        f.ctx.setSelectedLine(null);
+        assert.equal(shown(street),false);assert.equal(handoff.writes,1);
+        f.ctx.setSelectedLine(layout.lines[0].id);
+        assert.equal(shown(street),true);assert.equal(handoff.data.features.length,0,'old route observations are not restored while the watch resets');
+        controls.deliver(observed);assert.equal(JSON.stringify(handoff.data),JSON.stringify(first.data));
+        f.ctx.leftPanelMode='journey-planner';f.ctx.updateRidershipVisibility();
+        assert.equal(shown(street),false);
+        f.ctx.leftPanelMode='route-details';f.ctx.panelOpen=false;f.ctx.updateRidershipVisibility();
+        assert.equal(shown(street),false);assert.equal(f.ctx.mapRidership,true,'leaving hides without opting out');
+        assert.equal(JSON.stringify(journey.data),untouched);assert.equal(journey.writes,0);
+    }
+});
 
 test('paused stock BKK and NYC Service ridership repopulates a new ready source and same-renderer style reload', {timeout:14000},async()=>{
     for(const [city,layout] of [['bangkok',blueCorridorLayout()],['new-york',nycCorridorLayout()]]){
