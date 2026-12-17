@@ -26,7 +26,7 @@ const program=ts.transpile([
  fn(consoleSrc,'attachLineWorkspaces'),
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true}={}){
+function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null}={}){
  const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
  class Node{
   constructor(tag='div',panel=null){this.tag=tag;this.ownerDocument=document;this.panel=panel;this.children=[];this.nodes=new Map();this.dataset={};this.style={setProperty:noop};this.attrs={};this.className='';this.markup='';this.presentClass=new Set();this.classList={toggle:(n,on)=>on?this.presentClass.add(n):this.presentClass.delete(n)};}
@@ -44,16 +44,31 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   before(node){this.panel?.append(node);}
   querySelector(selector){
    if(selector==='.panel-content.active')return [service,station,journey,build,demand].find(n=>n.presentClass.has('active'));
+   if(quickJump&&this.tag==='.fleet-card'&&selector==='.schedule-picker')
+    return quickJump.missing?null:this.panel.querySelector(selector);
+   if(quickJump&&this.tag==='.schedule-picker'&&selector==='select[aria-label="Departure interval"]')
+    return this.panel.querySelector(selector);
    if(selector==='[data-station-heading]'&&!this.markup.includes('data-station-heading'))return null;
    if(selector==='[data-station-return]'&&!this.markup.includes('data-station-return'))return null;
    if(!this.nodes.has(selector))this.nodes.set(selector,new Node(selector,this));
    return this.nodes.get(selector);
   }
   querySelectorAll(sel){return sel==='button[data-fleet]'?[this.querySelector('button[data-fleet="-1"]'),this.querySelector('button[data-fleet="1"]')]:[];}
+  getBoundingClientRect(){
+   const top=({'.fleet-card':400,'.schedule-picker':532,'select[aria-label="Departure interval"]':536,
+      '.line-account':820,'[data-queues]':1150})[this.tag]??0;
+   return {top:top&&(top-(service.scrollTop??0))};
+  }
   scrollTo(x,y){this.scrollTop=y;}
   get isConnected(){return true;}
-  get visible(){return !(hiddenHeading&&this.tag==='[data-station-heading]')&&(!this.panel||this.panel.presentClass.has('active'));}
-  closest(){return null;}
+  get visible(){
+   if(hiddenHeading&&this.tag==='[data-station-heading]'||
+      quickJump?.hidden&&this.tag==='select[aria-label="Departure interval"]')return false;
+   let owner=this.panel;
+   while(owner?.panel&&owner!==owner.panel)owner=owner.panel;
+   return !owner||owner.presentClass.has('active');
+  }
+  closest(){return quickJump?.inert&&this.tag==='.schedule-picker'?this:null;}
   getClientRects(){return [{}];}
   focus(options){document.activeElement=this;focus.push([this.tag,this.visible,options]);}
   contains(n){return n?.panel===this;}
@@ -98,6 +113,22 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   document.activeElement=startsFocused?chip:external;
   chip.onclick({isTrusted:trusted,detail,currentTarget:chip});
   return chip;
+ }
+ if(quickJump){
+  const {name='Timetable',locked=false,externalFocus=false,externalOnScroll=false}=quickJump;
+  const go=descendants(service).find(n=>n.textContent===name);
+  assert.ok(go);assert.match(service.markup,/<label class="fleet-picker schedule-picker">Departures <select aria-label="Departure interval">/);
+  const schedule=service.querySelector('select[aria-label="Departure interval"]');
+  assert.equal(schedule.disabled,false);schedule.disabled=locked;
+  let savedScroll=0;
+  Object.defineProperty(service,'scrollTop',{get:()=>savedScroll,set(y){
+   savedScroll=y;if(externalOnScroll)document.activeElement=external;
+  }});
+  document.activeElement=externalFocus?external:go;
+  go.onclick({isTrusted:trusted,detail,currentTarget:go});
+  assert.equal(frames.length,0);assert.equal(ctx.selectedLineId,1);assert.equal(ctx.simulationRevision,1);
+  assert.equal(ctx.panelOpen,true);assert.equal(ctx.leftPanelMode,'route-details');
+  return {schedule,go,focus,active:document.activeElement,scroll:savedScroll,external};
  }
  const target=layout.stations[2],chip=inspect(target);
  assert.equal(ctx.leftPanelMode,'station-details');assert.equal(ctx.selectedStationId,target.id);assert.equal(ctx.selectedLineId,null);
@@ -181,5 +212,51 @@ test('the latest stop alone fits, including two selections that return to the sa
   assert.equal(same.calls.length,1);
   assert.deepEqual([...same.calls[0].sw],[same.target.geometry.coordinates[0]-.01,same.target.geometry.coordinates[1]-.007]);
   assert.notDeepEqual(same.map.center,same.base);
+ }
+});
+
+test('compact Timetable aligns the actual departure picker clear of the short stock Service pane',()=>{
+ const skin=readFileSync(new URL('../atlas-appearance.css',import.meta.url),'utf8');
+ assert.match(skin,/--atlas-sheet-h:clamp\(220px,46dvh,385px\)/);
+ assert.match(skin,/--atlas-flow-sheet:min\(clamp\(190px,40dvh,340px\),var\(--atlas-sheet-cap\)\)/);
+ assert.match(skin,/html\.atlas-console\{--atlas-flow-sheet:var\(--atlas-sheet-real\)\}/);
+ assert.match(skin,/inset:56px 11px 9px/);
+ assert.match(skin,/\.fleet-card \.schedule-picker\{[\s\S]*?padding:4px 0/);
+ assert.match(css,/\.fleet-picker select \{ min-height:44px/);
+ for(const [city,layout,width,height] of [['BKK',blueCorridorLayout(),320,460],['NYC',nycCorridorLayout(),390,550]]){
+  const raw=height<=500?Math.max(220,.46*height):Math.max(190,.40*height);
+  const scrollport=Math.min(raw,height-102-58)-56-9;
+  const f=setup(layout,city,width,{quickJump:{}});
+  assert.equal(scrollport,155);assert.equal(f.scroll,528);assert.equal(f.active,f.schedule);
+  assert.equal(f.focus.length,1);assert.equal(f.focus[0][2].preventScroll,true);
+  const bottom=536+44-f.scroll;
+  assert.equal(bottom,52);assert.ok(bottom<scrollport);
+ }
+});
+
+test('the Timetable jump scrolls for pointer or locked use without taking focus, and never guesses a missing or hidden target',()=>{
+ for(const [options,scroll,active] of [
+  [{detail:1,quickJump:{}},528,'go'],
+  [{trusted:false,quickJump:{}},528,'go'],
+  [{quickJump:{locked:true}},528,'go'],
+  [{quickJump:{externalFocus:true}},528,'external'],
+  [{quickJump:{externalOnScroll:true}},528,'external'],
+  [{quickJump:{missing:true}},0,'go'],
+  [{quickJump:{hidden:true}},0,'go'],
+  [{quickJump:{inert:true}},0,'go'],
+ ]){
+  const f=setup(blueCorridorLayout(),'BKK',390,options);
+  assert.equal(f.scroll,scroll,JSON.stringify(options));
+  assert.equal(f.active,f[active],JSON.stringify(options));
+  assert.deepEqual(f.focus,[]);
+ }
+});
+
+test('desktop Timetable and the compact Accounts and Queues jumps retain their existing targets',()=>{
+ for(const [width,name,tag,scroll] of [
+  [701,'Timetable','.fleet-card',396],[390,'Accounts','.line-account',816],[390,'Queues','[data-queues]',1146],
+ ]){
+  const f=setup(nycCorridorLayout(),'NYC',width,{quickJump:{name}});
+  assert.equal(f.active.tag,tag);assert.equal(f.scroll,scroll);assert.equal(f.focus[0][2].preventScroll,true);
  }
 });

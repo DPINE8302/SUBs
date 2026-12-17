@@ -373,14 +373,14 @@ function seekAlignment(){
     }
     return draftAlignment;
 }
-function placedQuote(){
-    const alignment=seekAlignment(),coordinates=alignment.coordinates;
+function placedQuote(alignment=seekAlignment()){
+    const coordinates=alignment.coordinates;
     const signature=JSON.stringify(coordinates);
     if(signature!==waterKey){waterResult=coordinates.length>=2?surveyWater(coordinates):undefined;waterKey=signature;}
     return reviewTrackBlueprint(alignment,{method:buildMethod,elevation,tracks:trackCount},constructionSurvey.get(),waterResult,simulationProgress.budget);
 }
-function paintDraftOverlays(review:ReturnType<typeof placedQuote>){
-    const alignment=seekAlignment(),coordinates=alignment.coordinates;
+function paintDraftOverlays(review:ReturnType<typeof placedQuote>,alignment=seekAlignment()){
+    const coordinates=alignment.coordinates;
     updateDataSource('drawing-line',{type:'FeatureCollection',features:coordinates.length>1?
         [{type:'Feature',geometry:{type:'LineString',coordinates},properties:{}}]:[]});
     updateDataSource('blueprint-conflicts',{type:'FeatureCollection',features:mode==='draw-track'?
@@ -396,12 +396,14 @@ function paintDraftOverlays(review:ReturnType<typeof placedQuote>){
 }
 function updateCostDisplay() {
     if(!costDisplay)return;
-    constructionSurvey.set(seekAlignment().coordinates);
-    const review=placedQuote(),q=review.quote, hasLine=drawingLinePoints.length>=2, pending=hasLine&&q.coverage==='pending', blocked=hasLine&&q.crossing.blocked;
-    paintDraftOverlays(review);
+    // Share the current alignment for this synchronous review, not across editor events.
+    const alignment=seekAlignment();
+    constructionSurvey.set(alignment.coordinates);
+    const review=placedQuote(alignment),q=review.quote, hasLine=drawingLinePoints.length>=2, pending=hasLine&&q.coverage==='pending', blocked=hasLine&&q.crossing.blocked;
+    paintDraftOverlays(review,alignment);
     const amount=review.breakdown.total===null?'':QUOTE_FORMATTER.format(review.breakdown.total);
     const over=hasLine&&!pending&&!blocked&&q.total>simulationProgress.budget;
-    costDisplay.textContent=hasLine&&seekAlignment().problems.length?seekAlignment().problems[0]:blocked?'Water crossing blocked at this elevation':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
+    costDisplay.textContent=hasLine&&alignment.problems.length?alignment.problems[0]:blocked?'Water crossing blocked at this elevation':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
     costDisplay.dataset.quoteTotal=review.breakdown.total===null?'':String(review.breakdown.total);costDisplay.dataset.waterBlocked=String(blocked);
     costDisplay.dataset.surveyCoverage=q.coverage;costDisplay.dataset.overBudget=String(over);
     const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
@@ -409,14 +411,14 @@ function updateCostDisplay() {
     const notes=document.querySelector<HTMLElement>('[data-site-survey]');
     if(notes)notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+(q.crossing.coverage==='inside'?'':' Unmapped water impacts are unknown.'):
         'Only placed points are billed. The cursor is a guide.';
-    const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:seekAlignment().problems[0],
+    const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:alignment.problems[0],
         waterBlocked:blocked,surveyPending:pending,overBudget:over,ready:review.ready});
     if(mapPrice){mapPrice.textContent=guidance.reason==='budget'?guidance.priceLabel+' · '+formatCurrency(q.total):guidance.priceLabel||formatCurrency(q.total);
         mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
     const angles=document.querySelector<HTMLElement>('[data-alignment-review]');
     if(angles)angles.textContent=hasLine?[
-        ...seekAlignment().notes,...review.reasons,
-        ...seekAlignment().curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${formatDraftSpeed(c.speedKph)} modeled, radius ${Math.round(c.radiusMeters)} m.`),
+        ...alignment.notes,...review.reasons,
+        ...alignment.curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${formatDraftSpeed(c.speedKph)} modeled, radius ${Math.round(c.radiusMeters)} m.`),
         ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
     ].slice(0,7).join(' '):'';
     const blockedFinish=guidance.reason!=='ready';
@@ -1429,7 +1431,7 @@ function handleFinishLineClick(event?:MouseEvent) {
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
     const alignment=seekAlignment();
     constructionSurvey.set(alignment.coordinates);
-    const review=placedQuote(),q=review.quote;
+    const review=placedQuote(alignment),q=review.quote;
     if(!review.ready){updateCostDisplay();return;}
     const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
