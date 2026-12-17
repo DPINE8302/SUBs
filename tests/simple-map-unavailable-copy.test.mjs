@@ -15,7 +15,7 @@ const code=ts.transpile([
     cut(simple,'    constructor(private host: HTMLElement) {','        this.labelLayer=document.createElement'),
     '} on(){} getPitch(){return 0;} }',
     cut(app,'function startSchematic(','async function reloadMap('),
-    cut(app,'function showMapUnavailable() {','async function loadPublicBasemap('),
+    cut(app,'function showMapUnavailable(','async function loadPublicBasemap('),
     cut(app,'async function initMap(', 'function initSimulationWorker('),
     'globalThis.qa={initMap,showMapUnavailable,get map(){return map;}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});

@@ -32,7 +32,7 @@ function fixture(){
     let file;
     const noop=()=>{},mapUpdates=[],networkUpdates=[],context={updateDataSource:(id,d)=>mapUpdates.push({id,d}),updateSimulationNetwork:(...args)=>networkUpdates.push(args),renderRouteDetailsPanel:noop,
         matchMedia:()=>({matches:false}),SNAP_THRESHOLD:14,normalizeLayout,MAX_IMPORT_BYTES:2_000_000,
-        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:false,
+        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:false,suppressSave:false,
         document:{createElement(kind){assert.equal(kind,'input');return {click(){this.onchange({target:{files:[file]}});}};}},
         FileReader:class {readAsText(file){this.onload({target:{result:file.text}});}},
         activeStationService,uiContainer:{dataset:{}},draftStatus:{},costDisplay:null};

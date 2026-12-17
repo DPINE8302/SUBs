@@ -46,7 +46,7 @@ function fixture(city,copies,{handles,importFile=false}={}){
         stations:{features:staged.stations},lines,trains:{type:'FeatureCollection',features:[]},nextLineId:4,nextStationId:7,ROUTE_COLORS:['#11666a'],
         document:{activeElement:null,querySelector:get,createElement(tag){assert.equal(tag,'input');return {click(){input=this;}};}},
         buildMethod:'tbm',elevation:importFile?-18:-15,trackCount:importFile?'single':'parallel',
-        MAX_IMPORT_BYTES,normalizeLayout,ARL_MODE:false,CAREER_MODE:false,RUSH_MODE:false,
+        MAX_IMPORT_BYTES,normalizeLayout,ARL_MODE:false,CAREER_MODE:false,RUSH_MODE:false,suppressSave:false,
         draftStatus:{},selectedStationId:null,hoveredStationId:null,clearStationService:()=>false,
         leftPanelMode:'construction',panelOpen:true,renderRouteDetailsPanel:noop,
         FileReader:class{readAsText(file){readers.push(()=>this.onload({target:{result:file.text}}));}},

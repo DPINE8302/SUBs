@@ -2698,8 +2698,8 @@ function updateApiBanner() {
 }
 
 // --- SCENARIO MANAGEMENT ---
-function handleExportScenario() {
-    const scenario = {
+function handleExportScenario(statusNode?:HTMLElement,layoutCopy?:Layout) {
+    const scenario = layoutCopy??{
         lines: lines.features,
         stations: stations.features,
     };
@@ -2711,7 +2711,7 @@ function handleExportScenario() {
     document.body.appendChild(downloadAnchorNode);
     downloadAnchorNode.click();
     downloadAnchorNode.remove();
-    const notice=document.getElementById('layout-export-notice');
+    const notice=statusNode??document.getElementById('layout-export-notice');
     if(notice)notice.textContent=new TextEncoder().encode(json).byteLength>MAX_IMPORT_BYTES
         ?'This file is over Metro Atlas’s 2 MiB import limit. You can still keep the download.'
         :'Layout download requested. This copy includes tracks and stations, not balance or clock.';
@@ -2719,21 +2719,23 @@ function handleExportScenario() {
 
 let latestImportSelection=0;
 function handleImportScenario() {
-    if(ARL_MODE||CAREER_MODE||NYC_MODE)return;
+    if(ARL_MODE||CAREER_MODE||NYC_MODE||suppressSave)return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
     input.onchange = (e) => {
+        // A committed reset or edition switch can leave this page open if reload is blocked.
+        if(suppressSave)return;
         const file = (e.target as HTMLInputElement).files[0];
         if (!file) return;
         const attempt=++latestImportSelection;
         if (file.size > MAX_IMPORT_BYTES) { draftStatus.textContent = 'Choose a JSON layout under 2 MB.'; return; }
         const reader = new FileReader();
         reader.onerror=()=>{
-            if(attempt===latestImportSelection)draftStatus.textContent='Could not read the selected layout file. This file was not imported.';
+            if(!suppressSave&&attempt===latestImportSelection)draftStatus.textContent='Could not read the selected layout file. This file was not imported.';
         };
         reader.onload = (event) => {
-            if(attempt!==latestImportSelection)return;
+            if(suppressSave||attempt!==latestImportSelection)return;
             try {
                 const scenario = normalizeLayout(JSON.parse(event.target.result as string));
                 loadScenario(scenario,false,'file-import');
@@ -3339,6 +3341,7 @@ function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
+    if(line.id===0&&line.properties.sharedWith===undefined)return;
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
         connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
     if(RUSH_MODE&&simulationProgress.budget<2*TRAIN_PURCHASE){
@@ -3415,6 +3418,7 @@ function renderRouteDetailsPanel() {
     const stopPattern=line?serviceStopPattern(line):null;
     const returnStop=stationServiceStop();
     const ordinarySandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+    const unsupportedExpressParent=line?.id===0&&line.properties.sharedWith===undefined;
     // Imports can replace every feature without changing IDs or vertex counts.
     const lineSignature = JSON.stringify([simulationRevision, selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length]),returnStop?.id,returnStop?.properties.name]);
     let restoreSelector:string|undefined;
@@ -3437,7 +3441,7 @@ function renderRouteDetailsPanel() {
         const historyWasOpen=renderedServiceId===selectedLineId&&container.querySelector<HTMLDetailsElement>('.departure-log')?.open;
         renderedServiceId=selectedLineId;
         const warnExpressRemoval=Boolean(line?.properties.sharedWith)&&ordinarySandbox;
-        const describeExpressAdd=ordinarySandbox&&!line?.properties.sharedWith;
+        const describeExpressAdd=(ordinarySandbox&&!line?.properties.sharedWith)||(unsupportedExpressParent&&!ARL_MODE);
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
             <div class="operations-heading"><small>DISPATCH DESK</small><h3 tabindex="-1">Service control</h3></div>
@@ -3668,14 +3672,15 @@ function renderRouteDetailsPanel() {
     expressAction.hidden=ARL_MODE;
     const addUnavailable=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
     const expressAtLayoutLimit=ordinarySandbox&&!line.properties.sharedWith&&!addUnavailable&&lines.features.length+stations.features.length>=1000;
-    expressAction.disabled=addUnavailable||expressAtLayoutLimit;
+    expressAction.disabled=addUnavailable||expressAtLayoutLimit||unsupportedExpressParent;
     const warnExpressAdd=ordinarySandbox&&!line.properties.sharedWith&&!expressAction.disabled&&
         (isPlaying||(confirmedServiceRevision>=0&&serviceScheduleFeedback.hasLayoutObservation(simulationRevision)&&
             Object.values(serviceCounts).some(service=>service.active>0)));
     const addContext=expressAtLayoutLimit?' The layout has reached its 1,000-item limit. Make room to add express.':
         warnExpressAdd?' Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.':
         ordinarySandbox?'':' Adding express pauses and restarts trains.';
-    setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':line.properties.sharedWith?(localStops.length>2
+    setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':
+        unsupportedExpressParent?'Local · Express can’t be saved on Line 0.':line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
         : 'Shared rails · no intermediate stops remain')
         : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere.'+addContext);
@@ -4563,7 +4568,7 @@ function renderUI() {
     document.getElementById('save-now-btn').onclick=runManualSave;
     document.getElementById('import-btn').onclick = handleImportScenario;
     if(NYC_MODE){const imp=document.querySelector<HTMLButtonElement>('#import-btn')!;imp.disabled=true;imp.title='Cross-city imports are not supported yet.';}
-    document.getElementById('export-btn').onclick = handleExportScenario;
+    document.getElementById('export-btn').onclick = ()=>handleExportScenario();
     window.addEventListener('storage', event => {
         if((event.key===DRAFT_KEY||event.key===null)&&draftWriteGuard?.revisionStatus()==='conflict'){
             draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
@@ -5259,8 +5264,9 @@ function removeActiveRenderer(){
 function startSchematic(failedStreet?:maplibregl.Map) {
     const generation=++mapGeneration;
     if (map instanceof SchematicMap) return;
-    const pauseIfUnavailable=!!failedStreet&&map===failedStreet&&!RUSH_MODE&&!ARL_MODE&&isPlaying&&
+    const ownedStreetLoss=!!failedStreet&&map===failedStreet&&!RUSH_MODE&&!ARL_MODE&&
         uiContainer.dataset.mapReady==='true'&&!!failedStreet.getSource('lines');
+    const pauseIfUnavailable=ownedStreetLoss&&isPlaying;
     rememberRendererView();
     const continuingView=pendingMapView!==null;
     uiContainer.dataset.mapReady='false';
@@ -5319,10 +5325,11 @@ function startSchematic(failedStreet?:maplibregl.Map) {
         }
         updateApiBanner();
     } catch(error) {
-        const terminal=showMapUnavailable();
+        const terminalCanvasLoss=ownedStreetLoss&&generation===mapGeneration&&!map&&
+            error instanceof Error&&error.message==='Canvas unavailable';
+        const terminal=showMapUnavailable(terminalCanvasLoss?generation:undefined);
         // A working fallback or any newer renderer still owns its ordinary playback.
-        if(pauseIfUnavailable&&isPlaying&&generation===mapGeneration&&!map&&
-            error instanceof Error&&error.message==='Canvas unavailable'&&terminal&&
+        if(pauseIfUnavailable&&isPlaying&&terminalCanvasLoss&&generation===mapGeneration&&!map&&terminal&&
             uiContainer.dataset.mapReady==='false'&&document.getElementById('map-unavailable')===terminal)
             setPlaying(false);
     }
@@ -5341,7 +5348,7 @@ async function reloadMap(errorMessage?: string,preferStreet=false) {
     }
 }
 
-function showMapUnavailable() {
+function showMapUnavailable(recoveryGeneration?:number) {
     stopNycBuildingViewport();
     cancelPendingCanvasFocus?.();
     if (document.getElementById('map-unavailable')) return;
@@ -5350,12 +5357,38 @@ function showMapUnavailable() {
     notice.id = 'map-unavailable';
     notice.setAttribute('aria-labelledby', 'map-unavailable-title');
     notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The built-in map couldn’t start.</h1><p>Reload to try again.</p><button type="button">Reload map</button>';
-    notice.querySelector('button').onclick = () => location.reload();
+    const reload=notice.querySelector('button')!;
+    reload.onclick=()=>location.reload();
+    if(recoveryGeneration!==undefined&&(lines.features.length||stations.features.length)){
+        notice.dataset.layoutRecovery='true';
+        const exportButton=document.createElement('button');
+        exportButton.type='button';
+        exportButton.textContent='Export layout';
+        const status=document.createElement('p');
+        status.id='map-recovery-export-status';
+        status.className='local-draft-note';
+        status.setAttribute('role','status');
+        status.textContent='Export keeps built tracks and stations, not balance, clock or unfinished track.';
+        exportButton.setAttribute('aria-describedby',status.id);
+        exportButton.onclick=event=>{
+            if(!event.isTrusted||event.currentTarget!==exportButton||recoveryGeneration!==mapGeneration||map||
+                uiContainer.dataset.mapReady!=='false'||document.getElementById('map-unavailable')!==notice||
+                !exportButton.isConnected||!notice.contains(exportButton))return;
+            try{
+                const copy=currentLayout();
+                if(!copy.lines.length&&!copy.stations.length){
+                    status.textContent='There is no built layout to export.';return;
+                }
+                handleExportScenario(status,copy);
+            }catch{status.textContent='Could not request a layout download.';}
+        };
+        notice.append(' ',exportButton,status);
+    }
     uiContainer.appendChild(notice);
     for (const surface of Array.from(uiContainer.children)) {
         if (surface !== notice) (surface as HTMLElement).inert = true;
     }
-    notice.querySelector('button').focus();
+    reload.focus();
     return notice;
 }
 

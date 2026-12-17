@@ -31,7 +31,7 @@ test('a large UTF-8 layout round-trips through the app export and the unchanged 
     let download='',file,opened,reads=0;
     const ctx={
         lines:{features:layout.lines},stations:{features:layout.stations},ACTIVE_CITY:'bangkok',
-        ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,draftStatus:{textContent:''},MAX_IMPORT_BYTES,normalizeLayout,
+        ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,suppressSave:false,draftStatus:{textContent:''},MAX_IMPORT_BYTES,normalizeLayout,
         loadScenario:value=>{opened=value;},
         FileReader:class{readAsText(value){reads++;this.onload({target:{result:value.text}});}},
         document:{body:{appendChild(){}},getElementById:()=>null,createElement(tag){

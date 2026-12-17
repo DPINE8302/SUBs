@@ -73,7 +73,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
     const ctx={lines:fc(layout.lines),stations:fc(layout.stations),trains:fc([]),simulationRevision:1,map:null,
         stationService:null,selectedLineId:1,selectedStationId:stop.id,hoveredStationId:stop.id,leftPanelMode:'station-details',panelOpen:true,mode:'none',
         nextStationId:7,nextLineId:2,simulationProgress:{simTime:opening,budget:5e9,fareCents:60},draftStatus:{},
-        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:rush,isPlaying:false,rushStarted:false,rushState:{done:false},
+        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:rush,suppressSave:false,isPlaying:false,rushStarted:false,rushState:{done:false},
         Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,connectedTrackCount,
         pendingDemandTap:null,pendingRetainedFare:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},constructionPanel:{scrollTop:0},
         estimateFare:{},pendingFareReset:undefined,pendingImportedLineRidership:undefined,catchmentDemand:{source:'mapped'},inspectorWatch:'',
@@ -124,7 +124,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         inputs.at(-1).onchange({target:{files:blob?[blob]:[]}});
     };
     const replace=ready=>{const renderer=new Renderer(ready);ctx.map=renderer;return renderer;};
-    return {ctx,controls,original,workers,reads,stores,prior,select,replace,receive,send,
+    return {ctx,controls,original,workers,inputs,reads,stores,prior,select,replace,receive,send,
         removeLine(id){
             const feature=ctx.lines.features.find(l=>l.id===id),[lng,lat]=feature.geometry.coordinates[1];
             ctx.map.hit=id;ctx.mode='delete';controls.onMapClick({point:{x:100,y:100},lngLat:{lng,lat}});
@@ -399,4 +399,29 @@ test('real current fleet withdrawal and an unseen renderer preserve the correct 
     f.paintReady();
     assert.deepEqual(ids(replacement.getSource('trains').data),[]);
     assert.equal(replacement.getSource('trains').writes.length,0);
+});
+
+
+test('a terminal reload lock ignores both queued file reads and a still-open old chooser without altering map or service',async()=>{
+    for(const rush of [false,true]){
+        const f=await fixture({rush}),{ctx}=f,source=f.original.getSource('trains');
+        f.select(file(stock));f.select(file(imported));
+        f.controls.handleImportScenario(); // A third chooser is open but no file was picked yet.
+        const openChooser=f.inputs.at(-1),inputCount=f.inputs.length,previousLayout=ctx.stations.features;
+        const previousFrame=structuredClone(source.data),previousService=f.service();
+        ctx.draftStatus.textContent='Reload to start fresh.';
+        ctx.suppressSave=true;
+        f.controls.handleImportScenario();
+        assert.equal(f.inputs.length,inputCount);
+        openChooser.onchange({target:{files:[file(imported)]}});
+        assert.equal(f.reads.length,2);
+        f.reads[1]({fail:true});f.reads[0]();f.reads[1]();
+        assert.equal(ctx.draftStatus.textContent,'Reload to start fresh.');
+        assert.equal(ctx.stations.features,previousLayout);
+        assert.equal(ctx.simulationRevision,1);
+        assert.equal(f.service(),previousService);
+        assert.deepEqual(source.data,previousFrame);
+        assert.equal(source.writes.length,1);
+        assert.deepEqual(f.workers,[]);assert.deepEqual(f.stores,[]);
+    }
 });

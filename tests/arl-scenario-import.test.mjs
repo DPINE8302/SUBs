@@ -21,7 +21,7 @@ function mounted({arl=false,nyc=false,career=false}={}){
         get('import-btn').ariaDescribedBy=importAttrs.match(/aria-describedby="([^"]+)"/)?.[1];
     }};
     const context={
-        ARL_MODE:arl,NYC_MODE:nyc,CAREER_MODE:career,runManualSave:noop,handleExportScenario:noop,draftStatus:null,
+        ARL_MODE:arl,NYC_MODE:nyc,CAREER_MODE:career,suppressSave:false,runManualSave:noop,handleExportScenario:noop,draftStatus:null,
         constructionPanel:{appendChild:noop},
         document:{
             createElement(tag){
