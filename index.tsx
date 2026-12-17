@@ -24,6 +24,7 @@ import type {ModeCounts} from './sandbox-demand';
 import {CORRIDOR,emptyRush,finishedRun,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
+import {matchedRushCoverage} from './rush-coverage';
 
 
 import maplibregl from 'maplibre-gl';
@@ -776,6 +777,7 @@ function updateSimulationNetwork(persist = true, additive = false) {
     });
     invalidateTrip();
     if (persist) storeLayout();
+    if(RUSH_MODE)renderRush();
     refreshTrackSpeeds();
     refreshSix();
     inspectorWatch='';watchInspector();
@@ -1855,11 +1857,12 @@ function renderRush(){
             write('[data-rush-study-share]',(100*trial.rail/RUSH_COHORT).toFixed(1)+'% rail');
             write('[data-rush-study-cash]',formatLedger(study.closingCents/100)+' estimated closing cash');
             write('[data-rush-study-target]',study.clearsTargets?'Test met all goals':'Test missed a goal');
+            const extra=alternative.arrived-trial.arrived,net=alternative.netCents-trial.netCents;
             const example=study.capital>0?
-                `At the same interval, a second train served ${alternative.arrived-trial.arrived} more on time in testing. ${study.alternativeClosingCents>=0?'It costs $18M to add.':'At your balance the tested plan would still run out of cash.'}`:
+                `A second train at the same interval served ${extra} more on time. ${study.alternativeClosingCents>=0?'It costs $18M to add.':'Your opening cash would not cover both the purchase and the tested run.'}`:
                 trial.arrived===alternative.arrived?
-                    'One train can only do so much. Three- and six-minute slots both delivered 147 riders, even though more slots were requested at three minutes.':
-                    `Same two trains: three-minute slots delivered 10 more riders, but cost ${formatLedger(Math.abs(alternative.netCents-trial.netCents)/100)} more after fares that morning.`;
+                    'Three- and six-minute slots both delivered 147 riders with one train. Requesting more slots did not move more people on time.':
+                    `With the same fleet, ${alternative.interval/60}-minute slots served ${Math.abs(extra)} ${extra>0?'more':'fewer'} on time, with ${formatLedger(Math.abs(net)/100)} ${net>0?'less':'more'} operating loss.`;
             write('[data-rush-study-learning]',example);
         }else write('[data-rush-study-learning]','No recorded trial for this setup. Run it to measure departures, arrivals, rail share and cash.');
     }
@@ -1884,27 +1887,36 @@ function renderRush(){
     if(rushStarted)read('[data-rush-setup-note]').hidden=true;
     const target=read('[data-rush-recommended]'),tryButton=read('[data-rush-try]') as HTMLButtonElement;
     if(rushState.done){
+        const edited=!!rushPlan&&(!line||rushNetworkKey(currentLayout())!==rushPlan.network||
+            fleet!==rushPlan.fleet||departureInterval(line.properties.interval)!==rushPlan.interval||rushCapitalBudget!==rushPlan.opening);
         const coach=adviseRush(rushState,rushPlan,rushOperations);
         target.hidden=tryButton.hidden=true;
-        if(coach.kind==='fleet'||coach.kind==='economy'){
+        if(edited){
+            write('[data-rush-next]','The result is for your previous setup. Run the new layout before using any advice.');
+        }else if(coach.kind==='fleet'||coach.kind==='economy'){
             const {from,recommended:next}=coach,match=next.trial;
+            const arrivals=match.arrived-from.arrived;
             write('[data-rush-next]',coach.kind==='fleet'
-                ?`Your train covered ${from.served} of ${from.scheduled} requested slots. A second train can cover more of the same slots without shortening the schedule.`
-                :`You can still meet all three goals at six-minute slots. On this corridor that meant ${from.arrived-match.arrived} fewer arrivals than three-minute slots, but ${formatLedger((match.netCents-from.netCents)/100)} less operating loss.`);
+                ?`Your train covered ${from.served} of ${from.scheduled} requested slots. Keep your slot spacing to test what a second train changes.`
+                :`Keep two trains. Five-minute slots still met every goal in testing: ${Math.abs(arrivals)} ${arrivals>0?'more':'fewer'} on time, ${formatLedger((match.netCents-from.netCents)/100)} less operating loss.`);
             target.hidden=tryButton.hidden=false;
-            write('[data-rush-recommend-goals]',`${match.arrived}/${RUSH_RIDERS} arrivals · ${(match.rail/RUSH_COHORT*100).toFixed(0)}% rail · ${match.served}/${match.scheduled} slots run`);
-            write('[data-rush-recommend-cash]',`${formatLedger(next.nextOpeningCents/100)} opening ${formatLedger(match.netCents/100,true)} operations = ${formatLedger(next.closingCents/100)} closing.`);
-            write('[data-rush-try]',coach.kind==='fleet'?'Buy one train for $18M and set up replay':'Set up six-minute replay');
+            write('[data-rush-recommend-goals]',`${match.arrived}/${RUSH_RIDERS} arrivals · ${(match.rail/RUSH_COHORT*100).toFixed(1)}% rail · ${match.served}/${match.scheduled} slots run`);
+            write('[data-rush-recommend-cash]',`${formatLedger(next.nextOpeningCents/100)} opening ${formatLedger(match.netCents/100,true)} operations = ${formatLedger(next.closingCents/100)} estimated closing.`);
+            write('[data-rush-try]',coach.kind==='fleet'?'Buy one train for $18M and set up replay':'Set up five-minute replay');
         }else if(coach.kind==='reserve'){
-            write('[data-rush-next]',`The tested ${coach.trial.fleet}-train, ${coach.trial.interval/60}-minute plan would need ${formatLedger(coach.deficitCents/100)} more opening cash to finish at or above $0. Save the purchase for a better-funded run.`);
+            const money=formatLedger(coach.deficitCents/100);
+            write('[data-rush-next]',coach.priceShortCents>0&&coach.capital>0
+                ?`Another train is unaffordable. The tested plan needs ${money} more to buy it and cover running costs.`
+                :coach.capital>0?`You can pay for a train, but this trial would still close ${money} below $0. No purchase suggested.`
+                :`The tested service needs ${money} more at 07:00 to finish with cash at or above $0.`);
         }else if(coach.kind==='efficient'){
-            write('[data-rush-next]',`This setup cleared all three goals. Three-minute slots with the same fleet served ${coach.alternative.arrived-coach.from.arrived} more riders in testing, at ${formatLedger((coach.from.netCents-coach.alternative.netCents)/100)} more operating loss.`);
+            write('[data-rush-next]','At the default $72M start, this plan kept the most cash of the 40 tested fleet-and-slot combinations that cleared all goals.');
+        }else if(coach.kind==='unverified'&&coach.reason==='layout'){
+            write('[data-rush-next]','The starter trials do not apply to this layout. Change one setting and compare your measured results.');
+        }else if(coach.kind==='unverified'&&coach.reason==='unmatched'){
+            write('[data-rush-next]','This run did not match the recorded trial. Use the actual result; no tested setup can be suggested here.');
         }else{
-            const missed=rushOperations?.missed;
-            write('[data-rush-next]',!report.checks.budget?'Keep enough cash for operating costs after buying trains.':
-                !report.checks.railShare?`Rail fell ${report.choicesShort} choices short.${missed!==null&&missed!==undefined&&missed>0?` ${missed} terminal slots went unused. Try one fleet change, not a shorter interval and more trains at once.`:' Try one change so you can see what affects mode choice.'}`:
-                !report.checks.arrivals?`Rail drew enough riders, but ${report.journeysShort} more needed to arrive by 07:35. Test one departure change.`:
-                'All three targets met. Compare one setting at a time to see which changes the result.');
+            write('[data-rush-next]','There is no recorded trial for this plan. Use the measured departures and costs to choose one setting to change.');
         }
     }
     const interval=read('[data-rush-interval]') as HTMLSelectElement;
@@ -1914,6 +1926,7 @@ function renderRush(){
     comparison.hidden=!rushState.done;
     read('[data-rush-experiment]').hidden=true;
     read('[data-rush-two-plans]').hidden=true;
+    read('[data-rush-coverage]').hidden=true;
     if(rushState.done&&rushBaseline&&rushCompared){
         const run=finishedRun(rushState,rushPlan,rushOperations);
         if(run){
@@ -1943,6 +1956,16 @@ function renderRush(){
                 write('[data-rush-current-ops]',describe(measured.current));
                 read('[data-rush-two-plans]').hidden=false;
             }
+            const coverage=matchedRushCoverage(rushBaseline,run);
+            if(coverage){
+                const switched=coverage.toSathon.changed+coverage.fromSathon.changed;
+                const moreDepartures=coverage.noRiver.served-coverage.original.served;
+                write('[data-rush-coverage-title]',`Why ${switched} trips switched to driving`);
+                write('[data-rush-coverage-in]',`${coverage.toSathon.changed} of ${coverage.toSathon.total} switched`);
+                write('[data-rush-coverage-out]',`${coverage.fromSathon.changed} of ${coverage.fromSathon.total} switched`);
+                write('[data-rush-coverage-detail]',`${moreDepartures} more departures ran. The trips that switched still had a rail path, but reaching or leaving the remaining stops added about ${coverage.extraAccessMinutes} minutes in the model. The other ${coverage.otherTrips} trips kept the same mode.`);
+                read('[data-rush-coverage]').hidden=false;
+            }
             write('[data-rush-delta]',`${signed(delta.arrivals)} arrived · ${signed(delta.railPoints)} pp rail share · ${delta.avoidedCarTrips ? Math.abs(delta.avoidedCarTrips)+' '+(delta.avoidedCarTrips>0?'fewer':'more')+' car trips':'no change in car trips'}`);
         }
     }else if(rushState.done){
@@ -1959,7 +1982,7 @@ function renderRush(){
 }
 function prepareRush(replay=false){
     rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined; rushFirstStudy=null;
-    const disclosure=rushCard?.querySelector<HTMLDetailsElement>('[data-rush-operations]');if(disclosure)disclosure.open=false;
+    rushCard?.querySelectorAll<HTMLDetailsElement>('[data-rush-operations],[data-rush-coverage]').forEach(d=>d.open=false);
     if(!replay)rushCapitalBudget=RUSH_BUDGET;
     simulationProgress=rushOpeningProgress(rushCapitalBudget);
     updateProgressDisplay();
@@ -2085,7 +2108,13 @@ function renderRushEntry(){
     <p class="rush-study-result" data-rush-study hidden></p>
     <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p><p data-rush-experiment hidden></p><dl class="rush-two-plans" data-rush-two-plans hidden>
         <div><dt>First run</dt><dd data-rush-prior-ops></dd></div><div><dt>This run</dt><dd data-rush-current-ops></dd></div>
-      </dl></div>
+      </dl><details class="rush-rules rush-coverage" data-rush-coverage hidden><summary data-rush-coverage-title></summary>
+        <small>Mode choices · measured on the same 500 fictional trips</small>
+        <dl class="rush-two-plans">
+          <div><dt>River interchange → Sathon</dt><dd data-rush-coverage-in></dd></div>
+          <div><dt>Sathon → River interchange</dt><dd data-rush-coverage-out></dd></div>
+        </dl><p data-rush-coverage-detail></p>
+      </details></div>
     <div class="rush-rundown"><small data-rush-intake></small><p data-rush-trips></p></div>
     <p class="rush-setup-note" data-rush-setup-note role="status" hidden></p>
     <details class="rush-rules" data-rush-operations hidden><summary>Departures and operating costs</summary><p data-rush-slots></p><p data-rush-cashdetail></p></details>
@@ -2118,7 +2147,7 @@ function renderRushEntry(){
         const message=rushCard!.querySelector<HTMLElement>('[data-rush-setup-note]')!;
         message.hidden=false;
         message.textContent=coach.kind==='fleet'?'Second train purchased. Departure slots unchanged. Press Run to compare.':
-            'Six-minute slots set. Fleet unchanged. Press Run to compare.';
+            'Five-minute slots set. Fleet unchanged. Press Run to compare.';
         rushCard!.querySelector<HTMLElement>('[data-rush-run]')?.focus();
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
@@ -3757,8 +3786,14 @@ async function main() {
         }
         // Only the layout actually adopted by the UI becomes writable.
         draftWriteGuard=candidateGuard;
-    } catch {
-        draftStatus.textContent = 'The original save was kept but could not be read. Export any new work before restoring from a backup or resetting game progress.';
+    } catch (error) {
+        const blocked = error !== null && typeof error === 'object' && 'name' in error && error.name === 'SecurityError';
+        const recovery = blocked
+            ? 'Browser storage is blocked. This tab won’t save.'
+            : 'Local progress could not be read. The saved data was not replaced. This tab won’t save.';
+        const message = recovery + ' Keep this tab open. Export layout keeps tracks and stations, not balance or time.';
+        draftStatus.textContent = message;
+        showBanner(message, 'metro-save-startup', 'error-banner', 0);
     }
     if(RUSH_MODE){
         if(lines.features.length||stations.features.length)prepareRush(true);

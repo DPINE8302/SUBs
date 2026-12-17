@@ -1,54 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import ts from 'typescript';
-import {readFileSync} from 'node:fs';
 import {CORRIDOR, RUSH_COHORT, RUSH_BUDGET,RUSH_START,RUSH_END,TRAIN_PURCHASE, finishedRun,
     rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushReport,rushDifference,rushShareText,rushNetworkKey,tripFor} from '../rush-hour.ts';
-import {SIMULATION_STEP_SECONDS} from '../simulation-clock.ts';
-import {adviseRush,rushStarterLayout,previewRushSetup,RUSH_TRIALS,rushStudyMatched} from '../rush-advisor.ts';
+import {workerFixture} from '../scripts/rush-worker-fixture.mjs';
+import {runRushSweep,bentRushLayout,twoStopRushLayout} from '../scripts/benchmark-rush-boundary.mjs';
+import {adviseRush,rushStarterLayout,previewRushSetup,RUSH_TRIALS,BEST_STARTER_RUSH_TRIAL,rushStudyMatched} from '../rush-advisor.ts';
 
-const worker=new URL('../simulation.worker.ts',import.meta.url);
-const source=readFileSync(worker,'utf8');
-const deps={};
-for(const {fileName} of ts.preProcessFile(source).importedFiles){
-    if(!fileName.startsWith('.'))continue;
-    const file=new URL(fileName.endsWith('.json')?fileName:fileName+'.ts',worker);
-    deps[fileName]=await import(file.href,file.pathname.endsWith('.json')?{with:{type:'json'}}:undefined);
-}
-const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worker.href)),{
-    target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS
-});
 const coords=CORRIDOR.map(s=>s.coords);
-const stations=CORRIDOR.map(s=>({id:s.id,type:'Feature',geometry:{type:'Point',coordinates:s.coords},properties:{id:s.id,name:s.name,cost:0}}));
-function workerFixture(){
-    let tick,last,doneTick;
-    // Rush Hour must not depend on ambient stochastic demand or incidents.
-    const math=Object.create(Math);math.random=()=>{throw Error('Unexpected random draw in Rush Hour');};
-    const self={postMessage(m){if(m.type==='TICK')last=m.payload;},
-        setInterval(f){tick=f;return 1;},clearInterval(){doneTick=true;}};
-    vm.runInNewContext(code,{URL,Math:math,self,TextDecoder,exports:{},require:n=>deps[n]});
-    const send=(type,payload)=>self.onmessage({data:{type,payload}});
-    return (fleet,interval,opening,pauseAt=0)=>{
-        doneTick=false;
-        const lines=[{id:1,type:'Feature',geometry:{type:'LineString',coordinates:coords},
-            properties:{id:1,fleet,interval,cost:0,color:'#007b6b'}}];
-        send('SET_RUSH',{enabled:true});send('RESTORE_PROGRESS',rushOpeningProgress(opening));
-        send('UPDATE_NETWORK',{lines,stations,revision:1,persist:false});
-        send('START');
-        for(let n=0;n<(RUSH_END-RUSH_START)/SIMULATION_STEP_SECONDS;n++){
-            if(n===pauseAt&&pauseAt){send('PAUSE');doneTick=false;send('START');}
-            tick();
-        }
-        assert.equal(last.simTime,RUSH_END);assert.equal(doneTick,true);
-        const score={...last.rush};assert.equal(score.rail+score.car+score.walk,RUSH_COHORT);
-        const plan={fleet,interval,opening};
-        const saved=finishedRun(score,plan);
-        assert.ok(saved);
-        return {score,budget:last.budget,saved,review:rushReport(score,last.budget),
-            operations:rushObservedOperations(interval,last.services[1].missed,last.fareReceipts,last.operatingSpend)};
-    };
-}
+const stations=rushStarterLayout().stations;
+
 test('retry resets the same worker, clock, costs and 500 trips; pausing does not change the result',()=>{
     const capture=workerFixture(),opening=rushCapitalAfterBuild(RUSH_BUDGET,TRAIN_PURCHASE);
     const first=capture(2,360,opening),replay=capture(2,360,opening,30);
@@ -104,7 +64,7 @@ test('debrief only attributes a result to one changed setting when setup evidenc
     assert.deepEqual(finishedRun(JSON.parse(JSON.stringify(a))),a,'local baseline survives persistence without inventing derived totals');
     const compare=rushComparison(a,b);
     assert.equal(compare.kind,'fleet');assert.equal(compare.first.served,5);assert.equal(compare.current.served,10);
-    assert.equal(rushComparison(before.saved,b).kind,'unknown');
+    assert.equal(rushComparison({...before.saved,plan:{...before.saved.plan,network:undefined}},b).kind,'unknown');
     assert.equal(rushComparison(a,a).kind,'repeat');
     assert.equal(rushComparison(a,{...a,plan:{...a.plan,interval:180}}).kind,'slots');
     assert.equal(rushComparison(a,{...b,plan:{...b.plan,interval:180}}).kind,'mixed');
@@ -139,9 +99,9 @@ test('all displayed trial numbers match current worker, and advice respects rema
     assert.equal(can.coach.recommended.trial.fleet,2);assert.equal(can.coach.recommended.trial.interval,360);
     const more=observe(2,180,RUSH_BUDGET-TRAIN_PURCHASE);
     assert.equal(more.coach.kind,'economy');assert.equal(more.coach.recommended.trial.fleet,2);
-    assert.equal(more.coach.recommended.trial.interval,360);assert.equal(more.coach.recommended.capital,0);
-    assert.equal(more.coach.recommended.trial.netCents-more.v.operations.netCents,2008);
-    assert.equal(observe(2,360,RUSH_BUDGET-TRAIN_PURCHASE).coach.kind,'efficient');
+    assert.equal(more.coach.recommended.trial.interval,300);assert.equal(more.coach.recommended.capital,0);
+    assert.equal(more.coach.recommended.trial.netCents-more.v.operations.netCents,12860);
+    assert.equal(observe(2,300,RUSH_BUDGET-TRAIN_PURCHASE).coach.kind,'efficient');
     assert.equal(adviseRush({...more.v.score,arrived:more.v.score.arrived-1},more.plan,more.v.operations).kind,'unverified');
     assert.equal(adviseRush(more.v.score,{...more.plan,network:'v1-unmatched'},more.v.operations).kind,'unverified');
     assert.equal(adviseRush(more.v.score,more.plan,{...more.v.operations,netCents:0}).kind,'unverified');
@@ -168,4 +128,57 @@ test('first-run card changes with the operator’s choice but distinguishes requ
     assert.equal(rushStudyMatched(shorter,outcome.score,outcome.operations,outcome.budget),true);
     assert.equal(rushStudyMatched(initial,outcome.score,outcome.operations,outcome.budget),false,'same arrivals are not proof of the same trial');
     assert.equal(rushStudyMatched(shorter,{...outcome.score,done:false},outcome.operations,outcome.budget),false);
+});
+
+test('best closing cash comes from the full default sweep, never from imported geometry or unfunded reserve',()=>{
+    const {rows,passes,cheapest}=runRushSweep(),trial=BEST_STARTER_RUSH_TRIAL;
+    assert.equal(rows.length,40);
+    assert.ok(!rows.some(row=>row.fleet===1&&row.passed));
+    assert.ok(!rows.some(row=>row.fleet===5&&row.passed),'four paid upgrades leave no operating reserve');
+    assert.equal(cheapest.fleet,trial.fleet);assert.equal(cheapest.interval,trial.interval);
+    assert.equal(cheapest.arrivals,448);assert.equal(cheapest.rail,448);
+    assert.equal(cheapest.netCents,-6225);assert.equal(cheapest.closingCents,5_399_993_774);
+    assert.ok(passes[0].closingCents>passes[1].closingCents);
+    const capture=workerFixture(),edit=bentRushLayout(),opening=RUSH_BUDGET-TRAIN_PURCHASE;
+    const edited=capture(2,300,opening,0,edit);
+    assert.equal(edited.score.arrived,425);assert.equal(edited.operations.netCents,-7356);assert.equal(edited.score.passed,true);
+    assert.equal(previewRushSetup(edited.saved.plan),null);
+    assert.deepEqual(adviseRush(edited.score,edited.saved.plan,edited.operations),{kind:'unverified',reason:'layout'});
+    const twoStop=capture(2,300,opening,0,twoStopRushLayout());
+    assert.equal(twoStop.score.arrived,425);assert.equal(twoStop.operations.served,14);
+    assert.equal(twoStop.operations.netCents,-18658);assert.equal(twoStop.score.passed,true);
+    assert.deepEqual(adviseRush(twoStop.score,twoStop.saved.plan,twoStop.operations),{kind:'unverified',reason:'layout'});
+    assert.equal(previewRushSetup(twoStop.saved.plan),null);
+    const funded=capture(2,300,opening),broke=capture(2,300,0);
+    assert.equal(funded.score.arrived,broke.score.arrived);
+    assert.deepEqual(broke.review.checks,{arrivals:true,railShare:true,budget:false});
+    assert.equal(adviseRush(broke.score,broke.saved.plan,broke.operations).kind,'reserve');
+    const price=capture(1,300,TRAIN_PURCHASE-1);
+    assert.equal(adviseRush(price.score,price.saved.plan,price.operations).priceShortCents,100);
+    const reserve=capture(1,300,TRAIN_PURCHASE+60);
+    const advice=adviseRush(reserve.score,reserve.saved.plan,reserve.operations);
+    assert.equal(advice.priceShortCents,0);assert.equal(advice.deficitCents,225);
+});
+
+test('coverage trace explains the measured edit, but no other setup or aggregate gets attributed',async()=>{
+    const {benchmarkRushCoverage}=await import('../scripts/benchmark-rush-coverage.mjs');
+    const {RUSH_COVERAGE_CASE,matchedRushCoverage}=await import('../rush-coverage.ts');
+    const measured=benchmarkRushCoverage();
+    assert.deepEqual(measured.report,RUSH_COVERAGE_CASE);
+    assert.equal(measured.switched,23);
+    assert.equal(measured.retainedRailPaths,23,'less convenient access is not no rail path');
+    assert.equal(measured.otherModeSwitches,0);
+    assert.ok(measured.exactAccessSeconds>1610&&measured.exactAccessSeconds<1611);
+    assert.deepEqual(matchedRushCoverage(measured.first,measured.current),RUSH_COVERAGE_CASE);
+    assert.equal(matchedRushCoverage(measured.first,measured.first),null);
+    assert.equal(matchedRushCoverage(measured.current,measured.first),null);
+    assert.equal(matchedRushCoverage(measured.first,{...measured.current,plan:{...measured.current.plan,opening:0}}),null);
+    assert.equal(matchedRushCoverage(measured.first,{...measured.current,operations:undefined}),null);
+    assert.equal(matchedRushCoverage(measured.first,{...measured.current,arrived:426}),null);
+    assert.equal(matchedRushCoverage(measured.first,{...measured.current,plan:{...measured.current.plan,network:'v1-unrelated'}}),null);
+    const failed=workerFixture()(2,600,RUSH_BUDGET-TRAIN_PURCHASE,0,twoStopRushLayout());
+    assert.equal(failed.score.arrived,63);
+    assert.deepEqual(failed.review.checks,{arrivals:false,railShare:false,budget:true});
+    assert.equal(matchedRushCoverage(measured.first,finishedRun(failed.score,failed.saved.plan,failed.operations)),null);
+
 });

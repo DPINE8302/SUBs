@@ -53,3 +53,34 @@ The Rush panel now leads the generic construction controls. Before the player's 
 Actual Cloud Chrome, 390×844 CSS pixels, one stable document at origin 1797525385814.2: first untouched setup had one train / six-minute terminal slots, $72M opening, 5/10 departures, 147/210 target and 29.6% rail reference. Pressed ArrowUp three times in the native departures list to choose three minutes. This changed the known trial to 6/22 slots, the same 147/210 and 29.6% rail; the live clock remained at 07:00 and no train or cash was changed. Keyboard Run reached a genuine 07:35 result in the same document, posted actual 147/210 and “Your run matched the trial: 6/22 scheduled slots and 147 on-time arrivals.” Result heading regained focus; viewport card width was 336px client and 336px scroll, and preflight was hidden at result. Visually inspected the final mobile simulator capture. This was one successful uninterrupted test, not a claim that the shared edited-preview reload has been fixed.
 
 The shipped worker test verifies setup selection, calibration against the real run, subtraction of the hypothetical extra train cost exactly once, and refusing numerical results or causal claims for changed networks and untested intervals. No worker change, public deploy, or remote main update.
+
+### Cheapest valid plan and the edited/cash boundaries
+
+Reproduce with node scripts/benchmark-rush-boundary.mjs. It drives the shipped worker from 07:00 to 07:35 with no randomness across all 40 starter-budget choices: up to five affordable trains and each of eight supported terminal spacings. Excludes edited layouts, inherited funds, and future different worker rules. Highest **actual closing cash among passing choices** was $53,999,937.74 from $54M opening, after one $18M capital purchase. The UI's estimate from rounded fares and outlays is $53,999,937.75; the penny is cumulative rounding, not a separate revenue. Two trains/five minutes replaces the previously useful but costlier schedule-only suggestion. All one-train combinations missed the target. Four upgrades leave zero cash, and all five-train alternatives failed at least the cash test.
+
+| Same original budget unless noted | Arrived by 07:35 | Chose rail | Terminal departure slots | Operating net | Result |
+|---|---:|---:|---:|---:|---|
+| Original 2 trains / 5 min | 448 | 89.6% | 8/14 | −$62.25 | Pass; highest closing cash in sweep |
+| Original 2 trains / 6 min | 440 | 88.0% | 10/10 | −$170.77 | Pass |
+| Original 2 trains / 3 min | 450 | 90.0% | 12/22 | −$190.85 | Pass |
+| River interchange removed, 2 trains / 5 min | 425 | 85.0% | 14/14 | −$186.58 | Pass; no starter advice |
+| River interchange shifted with track, 2 trains / 5 min | 425 | 85.0% | 8/14 | −$73.56 | Pass; no starter advice |
+| Original 2 trains / 5 min with $0 opening | 448 | 89.6% | 8/14 | −$62.25 | Cash fails; no action |
+
+Paired **actual Cloud Chrome**: used the native fleet and spacing controls to run the original five-minute plan (448, 89.6%, 8/14, $62.25 operating loss). The fixture's Remove tool removed only synthetic **River interchange**, leaving Thon Buri, Sathon and the line. No purchase or file transfer was involved in the edit. Same 2 trains, five minutes, $54M opening reached 07:35 with 425 rail arrivals, 85.0%, 14/14 and $186.58 loss. Browser showed “The starter trials do not apply to this layout,” classified −23 arrived / −4.6 pp rail share / 23 more car choices as **overall differences after a network edit**, and hid the recommended-action control. Direct observed implication for this pair: a perfect departure tally did not replace lost stop coverage. The bent alternate and zero-cash case are worker-verified, not browser claims.
+
+No authorization prompts are needed for the finished test. An attempted local synthetic import was explicitly cancelled and did not transfer a file; the paired browser outcome used only existing map controls. No purchase with real funds, deployment, or remote main/Pages change.
+
+### Direction and access, not just how many trains left
+
+Reproduce with node scripts/benchmark-rush-coverage.mjs. The test wrapper observes calls to the shipped worker's original fixed trip generator and original mode decision, returning their values unchanged. The game worker is not modified. Fixture: original 3 stops versus removing only River interchange, both two trains/five-minute slots/$54M. Every one of the 500 input trips is checked by index, geometry and salt.
+
+| Fixed cohort direction | Did rail → drive change? |
+| --- | --- |
+| River interchange → Sathon | 20 of 22 |
+| Sathon → River interchange | 3 of 3 |
+| All other trips | None of 475 |
+
+All 23 switched trips **still had a rail path**. The two remaining terminal paths added 1,610.176 modeled seconds (~27 minutes) of access/egress. The additional six fulfilled departure slots did not prevent any of those switches. This measures mode choices, not individual real-world riders or per-direction on-time arrival counts. Only show the directional readout when both exact layout fingerprints, fleet, interval, opening cash, mode and arrival outcomes, slot counts and operating nets match the paired fixture. Old or missing saved proof, reversed baseline, edited plan, cash failure and calibration drift do not get invented route figures.
+
+Real desktop Cloud Chrome: used the saved unedited 448-arrival baseline and existing edited setup; keyboard Run finished 07:35 at 425/210, then Enter opened the native report and retained focus. Verified both directional rows, 8/14 vs 14/14 slots and the extra-access explanation, and inspected the screenshot. Keyboard retry changed only slots to ten minutes and finished again at 07:35 with 63/210 and 12.6% rail. Arrival and share goals missed; cash met. The old coverage disclosure stayed closed and hidden. Cheapest passing path (448/210) and zero-cash failure are covered by the repeatable worker benchmark; desktop original path also had paired Chrome evidence in the preceding checkpoint. No approval or spending actions, public deployment or remote main change.

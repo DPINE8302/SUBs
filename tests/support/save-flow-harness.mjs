@@ -2,9 +2,9 @@
 import vm from 'node:vm';
 
 const spec=JSON.parse(process.argv[2]),data=new Map(Object.entries(spec.values));
-const access=[];let fault=spec.fault;
+const access=[];let fault=spec.fault,opening=true;
 const store={
-    getItem(key){access.push(['get',key]);return data.get(key)??null;},
+    getItem(key){access.push(['get',key]);if(fault?.op==='get'&&key===fault.key&&(!spec.startupOnly||opening))throw new DOMException('Synthetic storage permission denied','SecurityError');return data.get(key)??null;},
     setItem(key,value){access.push(['set',key]);if(fault?.op==='set'&&key===fault.key)throw new Error('Synthetic quota failure');data.set(key,value);},
     removeItem(key){access.push(['remove',key]);if(fault?.op==='remove'&&key===fault.key)throw new Error('Synthetic blocked delete');data.delete(key);}
 };
@@ -74,12 +74,13 @@ const vars={
     prepareRush:prior=>phases.push(prior?'rush-restored':'rush-new'),prepareArl:()=>phases.push('historical'),
     setLeftPanelMode:mode=>phases.push(mode),
     initMap:async()=>phases.push('map'),
-    showBanner:(message,id,kind)=>banners.push({message,id,kind}),
+    showBanner:(message,id,kind,timeout)=>banners.push({message,id,kind,timeout}),
     setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');}
 };
 vm.createContext(vars);
 vm.runInContext(js,vars);
 await vars.main();
+opening=false;
 const dialog=body.children.find(e=>e.tag==='dialog');
 const card=draftStatus.predecessor;
 const button=card?.querySelector('button');
@@ -93,6 +94,7 @@ if(spec.operation==='fit'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
     if(manual)vars.runManualSave();else vars.storeLayout();
+    if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='pagehide'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;

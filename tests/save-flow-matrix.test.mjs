@@ -145,7 +145,9 @@ test('initial corrupt record shows recovery status and Fit neither writes nor ma
     const broken='{synthetic corrupted bytes';
     const out=play('?city=new-york','fit',{values:{...defaults(),[NYC]:broken}});
     assert.equal(out.after[NYC],broken);assert.deepEqual(out.fits,[]);assert.deepEqual(out.installed,[]);
-    assert.match(out.status,/could not be read/i);assert.deepEqual(effects(out),[]);
+    assert.match(out.status,/could not be read/i);
+    assert.doesNotMatch(out.status,/Browser storage is blocked|reset|restoring from a backup/);
+    assert.deepEqual(effects(out),[]);
 });
 
 test('Fit in a restored NYC layout uses only current route coordinates and no stored bytes',()=>{
@@ -314,4 +316,18 @@ test('Rush conflicted pagehide leaves same-timestamp setup bytes and the first r
  const conflict=play('?challenge=rush','pagehide',{attach:external,liveProgress:{simTime:25999,budget:700}});
  assert.equal(conflict.after[RUSH],external);assert.equal(conflict.after[RUSH_BASELINE_KEY],conflict.prior[RUSH_BASELINE_KEY]);
  assert.deepEqual(effects(conflict),[]);assert.match(conflict.status,/save changed in another tab/);
+});
+
+test('browser-denied startup keeps existing bytes after permission returns until explicit reload',()=>{
+    const out=play('?city=new-york','manual',{
+        fault:{op:'get',key:NYC},startupOnly:true,pagehide:true,
+        liveProgress:{simTime:25300,budget:-601}
+    });
+    const startup=out.banners.find(x=>x.id==='metro-save-startup');
+    assert.match(startup.message,/Browser storage is blocked.*not balance or time/);
+    assert.equal(startup.timeout,0);
+    assert.match(out.status,/Save failed.*not balance or time/);
+    assert.deepEqual(out.installed,[]);
+    assert.deepEqual(effects(out),[]);
+    assert.deepEqual(out.after,out.prior);
 });
