@@ -396,3 +396,29 @@ test('an explicit current Rush reset clears its own setup and comparison only',(
     assert.equal(out.reloads.length,1);
     for(const k of Object.keys(out.prior).filter(k=>k!==RUSH&&k!==RUSH_BASELINE_KEY))assert.equal(out.after[k],out.prior[k]);
 });
+
+test('Rush calls a comparison saved only after a verified local write or reload',()=>{
+    const values=defaults();delete values[RUSH_BASELINE_KEY];
+    const first={arrived:147,rail:148,car:322,walk:30,done:true,passed:false};
+    const next={arrived:440,rail:440,car:30,walk:30,done:true,passed:true};
+    const options={values,scores:[first,next]};
+    const saved=play('?challenge=rush','rush-compare',options);
+    assert.deepEqual(saved.phases.slice(-2),['First run saved for comparison','Compared with saved first run']);
+    assert.equal(JSON.parse(saved.after[RUSH_BASELINE_KEY]).arrived,147);
+    assert.deepEqual(effects(saved),[['set',RUSH_BASELINE_KEY]]);
+
+    const quota=play('?challenge=rush','rush-compare',{...options,fault:{op:'set',key:RUSH_BASELINE_KEY}});
+    assert.deepEqual(quota.phases.slice(-2),['First run kept in this tab','Compared with first run in this tab']);
+    assert.equal(quota.after[RUSH_BASELINE_KEY],undefined);
+
+    const peer=JSON.stringify(next);
+    const later=play('?challenge=rush','rush-compare',{...options,baselineAttach:peer});
+    assert.deepEqual(later.phases.slice(-2),['First run kept in this tab','Compared with first run in this tab']);
+    assert.equal(later.after[RUSH_BASELINE_KEY],peer);
+    assert.deepEqual(effects(later),[]);
+
+    const reread=play('?challenge=rush','rush-compare',{values:{...values,[RUSH_BASELINE_KEY]:peer},scores:[first]});
+    assert.equal(reread.phases.at(-1),'Compared with saved first run');
+    assert.equal(reread.after[RUSH_BASELINE_KEY],peer);
+    assert.deepEqual(effects(reread),[]);
+});

@@ -75,7 +75,7 @@ export function rushEmptyReserveGap(score:RushScore,plan:RushPlan|undefined,clos
     return checks.arrivals&&checks.railShare?-closing:null;
 }
 
-// Read final worker counters for line 1, not an estimate of how many trains were ready.
+// Read final worker counters for the tracked line, not a ready-train estimate.
 export function rushObservedOperations(interval:number,missed:unknown,fares:unknown,spend:unknown){
     const money=(n:unknown)=>typeof n==='number'&&n>=0&&Number.isSafeInteger(Math.round(n*100))?Math.round(n*100):null;
     const fareCents=money(fares),costCents=money(spend);
@@ -86,12 +86,19 @@ export function rushObservedOperations(interval:number,missed:unknown,fares:unkn
 }
 export type RushOperations=ReturnType<typeof rushObservedOperations>;
 
+// The starter keeps its established identity. After replacing the original,
+// a single remaining line is unambiguous; multiple replacements are not.
+export function rushChallengeLine<T extends {id?:number|string}>(lines:readonly T[]):T|undefined{
+    return lines.find(line=>line.id===1)??(lines.length===1&&lines[0].id!==undefined?lines[0]:undefined);
+}
+
 // Era/version prefix keeps older scores comparable without overclaiming causality.
 export function rushNetworkKey(layout:Layout){
+    const tracked=rushChallengeLine(layout.lines);
     const network=[
         layout.stations.map(s=>[s.id,s.geometry.coordinates]),
         layout.lines.map(l=>[l.id,l.geometry.coordinates,l.properties.sharedWith,l.properties.speedZones,
-            l.properties.trackCount,l.properties.elevation,l.id===1?null:[l.properties.fleet,l.properties.interval]])
+            l.properties.trackCount,l.properties.elevation,l===tracked?null:[l.properties.fleet,l.properties.interval]])
     ];
     const key=JSON.stringify(network);
     let hi=5381,lo=2166136261;

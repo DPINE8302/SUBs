@@ -68,7 +68,7 @@ export function workerFixture({captureChoices=false}={}){
         const saved=finishedRun(score,plan);
         assert.ok(saved);
         return {score,budget:last.budget,saved,review:rushReport(score,last.budget),
-            operations:rushObservedOperations(interval,last.services[1].missed,last.fareReceipts,last.operatingSpend),
+            operations:rushObservedOperations(interval,last.services[lines[0].id]?.missed,last.fareReceipts,last.operatingSpend),
             ...(captureChoices?{choices}:{})};
     };
 }

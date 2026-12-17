@@ -21,7 +21,7 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushChallengeLine,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
@@ -164,10 +164,11 @@ let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
 let rushBaselineObserved:string|null|undefined;
+let rushBaselineInThisTabOnly=false;
 let rushCompared=false;
 let rushCapitalBudget=RUSH_BUDGET;
 let rushStarted=false;
-let rushPlan:RushPlan|undefined;
+let rushPlan:(RushPlan&{lineId:number|string})|undefined;
 let rushOperations:RushOperations|undefined;
 let rushFirstStudy:ReturnType<typeof previewRushSetup>=null;
 let rushPreparedReplay:PreparedRushReplay|undefined;
@@ -1342,8 +1343,8 @@ function setPlaying(play: boolean) {
     }
     if(play&&RUSH_MODE&&!rushStarted){
         rushStarted=true;
-        const line=lines.features.find(l=>l.id===1);
-        rushPlan=line?{fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
+        const line=rushChallengeLine(lines.features);
+        rushPlan=line?.id!==undefined?{lineId:line.id,fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
         if(rushPlan&&!rushBaseline)rushFirstStudy=previewRushSetup(rushPlan);
     }
     isPlaying = play;
@@ -1923,18 +1924,26 @@ function recordRushResult(score:RushScore){
     rushCompared=!!rushBaseline;
     if(!rushBaseline){
         rushBaseline=run;
+        rushBaselineInThisTabOnly=true;
         try{
             if(draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null){
                 const raw=JSON.stringify(run);
                 localStorage.setItem(RUSH_BASELINE_KEY,raw);
                 rushBaselineObserved=raw;
+                rushBaselineInThisTabOnly=false;
             }
         }catch{/* A game result can still be shown locally without replacing another revision. */}
     }
 }
+function rushBaselineLabel(comparing:boolean){
+    if(!rushBaseline)return 'First run finished';
+    if(comparing)return rushBaselineInThisTabOnly?'Compared with first run in this tab':'Compared with saved first run';
+    return rushBaselineInThisTabOnly?'First run kept in this tab':'First run saved for comparison';
+}
+
 function renderRush(){
     if(!rushCard)return;
-    const line=lines.features.find(l=>l.id===1);
+    const line=rushChallengeLine(lines.features);
     const read=(selector:string)=>rushCard!.querySelector<HTMLElement>(selector)!;
     const write=(selector:string,value:string)=>{const el=read(selector);if(el.textContent!==value)el.textContent=value;};
     const report=rushReport(rushState,simulationProgress.budget),shown=report.total,uncleared=report.railUnfinished;
@@ -1995,7 +2004,7 @@ function renderRush(){
             'Operating totals were unavailable.');
     }
     write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.`:
-        rushStarted?'Choices are set for this run. Change them after the result.':'Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.');
+        rushStarted?'Choices are set for this run. Change them after the result.':`Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.${!line&&lines.features.length>1?' More than one replacement line is available. Set each line’s trains and departures in Service.':''}`);
     const recap=read('[data-rush-debrief]');recap.hidden=!rushState.done;
     const replayNote=read('[data-rush-setup-note]');
     const prepared=rushStarted?undefined:rushPreparedReplay;
@@ -2037,6 +2046,8 @@ function renderRush(){
         }else if(cashGap!==null){
             const closing=cashGap<.005?'Cash finished below $0 by less than one cent.':`Cash finished at ${formatLedger(-cashGap)} (goal: $0 or more).`;
             write('[data-rush-next]',`${closing} A retry keeps your trains and purchases and starts at $0 again. Reset challenge starts fresh with ${formatCurrency(RUSH_BUDGET)} and clears this setup and first-run comparison.`);
+        }else if(!rushPlan){
+            write('[data-rush-next]','No single line was tracked for this run. The result covers the whole network. Use Service to adjust each line.');
         }else if(coach.kind==='unverified'&&coach.reason==='layout'){
             write('[data-rush-next]','The starter trials do not apply to this layout. Change one setting and compare your measured results.');
         }else if(coach.kind==='unverified'&&coach.reason==='unmatched'){
@@ -2060,7 +2071,7 @@ function renderRush(){
             const signed=(x:number)=>x>0?'+'+x:x<0?'−'+Math.abs(x):'0';
             const baseline=rushBaseline.plan;
             const planName=baseline?` · ${baseline.fleet} ${baseline.fleet===1?'train':'trains'}, ${baseline.interval?`${baseline.interval/60} min slots`:'automatic departures'}`:'';
-            write('[data-rush-comparison-title]','Compared with first run'+planName);
+            write('[data-rush-comparison-title]',rushBaselineLabel(true)+planName);
             const measured=rushComparison(rushBaseline,run);
             const explainer={
                 unknown:'Earlier setup details are unavailable. These are overall differences, not the effect of one change.',
@@ -2095,8 +2106,10 @@ function renderRush(){
             write('[data-rush-delta]',`${signed(delta.arrivals)} arrived · ${signed(delta.railPoints)} pp rail share · ${delta.avoidedCarTrips ? Math.abs(delta.avoidedCarTrips)+' '+(delta.avoidedCarTrips>0?'fewer':'more')+' car trips':'no change in car trips'}`);
         }
     }else if(rushState.done){
-        write('[data-rush-comparison-title]','First run recorded');
-        write('[data-rush-delta]','Change one thing next time. The same 500 trips make the difference easier to see.');
+        write('[data-rush-comparison-title]',rushBaselineLabel(false));
+        write('[data-rush-delta]',rushBaselineInThisTabOnly
+            ?'This comparison is not saved. You can compare another run while this tab stays open.'
+            :'Change one thing next time. The same 500 trips make the difference easier to see.');
     }
     const plus=read('[data-rush-add]') as HTMLButtonElement;
     plus.disabled=!line||rushStarted||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
@@ -2175,6 +2188,7 @@ function initializeRushBaseline(){
     try{
         rushBaselineObserved=localStorage.getItem(RUSH_BASELINE_KEY);
         rushBaseline=finishedRun(JSON.parse(rushBaselineObserved??'null'));
+        rushBaselineInThisTabOnly=false;
     }catch{/* Keep the local run available, without assuming unreadable storage is empty. */}
 }
 
@@ -2273,11 +2287,11 @@ function renderRushEntry(){
     <div class="rush-links"><a href="?city=bangkok&map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
     constructionPanel.appendChild(rushCard);
     rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=()=>{
-        const line=lines.features.find(l=>l.id===1);
+        const line=rushChallengeLine(lines.features);
         if(line)changeFleet(line,1);
     };
     rushCard.querySelector<HTMLSelectElement>('[data-rush-interval]')!.onchange=e=>{
-        const line=lines.features.find(l=>l.id===1);
+        const line=rushChallengeLine(lines.features);
         if(line)changeInterval(line,Number((e.target as HTMLSelectElement).value));
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
@@ -2286,7 +2300,7 @@ function renderRushEntry(){
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-try]')!.onclick=()=>{
         const coach=adviseRush(rushState,rushPlan,rushOperations);
-        const line=lines.features.find(l=>l.id===1);
+        const line=rushChallengeLine(lines.features);
         if(coach.kind!=='fleet'&&coach.kind!=='economy')return;
         if(!line||!rushPlan||rushNetworkKey(currentLayout())!==rushPlan.network||
             fleetSize(line.properties.fleet)!==rushPlan.fleet||departureInterval(line.properties.interval)!==rushPlan.interval||
@@ -3871,7 +3885,7 @@ function initSimulationWorker() {
                 const finished=rushResultArrived(rushStarted,rushState,payload.rush);
                 rushState=payload.rush;
                 if(finished){
-                    if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.['1']?.missed,payload.fareReceipts,payload.operatingSpend);
+                    if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.[String(rushPlan.lineId)]?.missed,payload.fareReceipts,payload.operatingSpend);
                     recordRushResult(rushState);
                     if(isPlaying)setPlaying(false);
                     setLeftPanelMode('construction');

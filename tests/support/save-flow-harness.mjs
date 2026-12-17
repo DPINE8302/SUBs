@@ -55,7 +55,7 @@ const vars={
     ACTIVE_CITY,RUSH_START,
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
     formatCurrency:v=>'$'+v,
-    finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
+    finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
     draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
@@ -66,7 +66,7 @@ const vars={
     drawingLinePoints:spec.unfinished?[[-74,40.73]]:[],manualSaveMessage:helper.exports.manualSaveMessage,
     blueprintMemory:{summary:spec.suspendedDraft?{pointCount:2}:null},
     currentLayout:()=>sourceFeatures,
-    renderUI:()=>{phases.push('ui');if(spec.operation==='rush-reset')vars.initializeRushBaseline?.();},initSimulationWorker:()=>phases.push('worker'),updateProgressDisplay:()=>{},
+    renderUI:()=>{phases.push('ui');if(spec.operation==='rush-reset'||spec.operation==='rush-compare')vars.initializeRushBaseline?.();},initSimulationWorker:()=>phases.push('worker'),updateProgressDisplay:()=>{},
     simulationWorker:{postMessage:m=>worker.push(toJson(m))},
     loadScenario(layout,restoring){
         vars.lines.features=layout.lines;vars.stations.features=layout.stations;sourceFeatures=layout;
@@ -106,6 +106,14 @@ if(spec.operation==='fit'){
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
     if(spec.choice==='confirm')dialog?.querySelector('[data-reset-confirm]').onclick();
     if(spec.pagehide)listeners.pagehide?.();
+}else if(spec.operation==='rush-compare'){
+    if(spec.baselineAttach!==undefined)data.set(saves.RUSH_BASELINE_KEY,spec.baselineAttach);
+    const titles=[];
+    for(const score of spec.scores){
+        vars.recordRushResult(score);
+        titles.push(vars.rushBaselineLabel(vars.rushCompared));
+    }
+    phases.push(...titles);
 }else if(spec.operation==='rush-reset'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.baselineAttach!==undefined)data.set(saves.RUSH_BASELINE_KEY,spec.baselineAttach);
