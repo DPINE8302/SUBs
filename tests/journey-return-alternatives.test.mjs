@@ -5,6 +5,9 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {CITY_PROFILES} from '../city-profile.ts';
+import {captureMapView} from '../map-handoff.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(raw).importedFiles){
@@ -105,4 +108,104 @@ test('a real positive Manhattan L trip still redraws its rail, road and walk ind
     f.hideTripMap();f.resumeTripView();
     assert.deepEqual(f.counts(),{rail:1,road:1,walk:1});
     assert.equal(f.requests.length,0);
+});
+
+// The real renderer lifecycle creates fresh sources; only its DOM/renderer surfaces are inert.
+const rendererLifecycle=ts.transpile([
+    'let map=new SchematicMap(document.querySelector("#map")),preferredBasemapLoaded=false,selectedStationId=layout.stations[0]?.id??null,selectedLineId=layout.lines[0]?.id??null;',
+    'let mapRidership=false,panelOpen=true,leftPanelMode="journey-planner",cohortOverlayActive=false;',
+    'const tracksToggle={checked:!NYC_MODE},stationsToggle={checked:false},depthToggle={checked:true},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:NYC_MODE};',
+    'let stations={features:layout.stations},lines={features:layout.lines},trains={features:[]};',
+    app.match(/const DEPTH_COLORS=[^;]+;/)[0],
+    part('function updateDataSource(', '// --- LOGIC ---'),
+    part('function updateRidershipVisibility()','function addPlaybackControls('),
+    part('function mapFullWalk(','function requestFullWalk('),
+    part('function mapDrivingRoute(','function requestDrive('),
+    part('function hideTripMap(','function clearJourney('),
+    part('function resumeTripView(', 'type JourneyFocusMap'),
+    part('function showJourneyOnMap(', 'function nearestBuildStation('),
+    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null;',
+    app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
+    part('function setupMapLayers()', 'function initSimulationWorker()'),
+    'initializeLayers();',
+    'globalThis.p={switchMapRenderer,hideTripMap,resumeTripView,get current(){return map;},get camera(){return captureMapView(map);},leave(){hideTripMap();leftPanelMode="construction";},reenter(){leftPanelMode="journey-planner";resumeTripView();},close(){panelOpen=false;}};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+const paths=['journey-road','journey-full-walk','journey-route','journey-walk','journey-points'];
+const inactive=['mapped-buildings','lines-main','lines-glow','lines-depth','lines-speed','stations-points','station-selected','station-queues','trains-layer','demand-bubbles'];
+function fixture(city,layout,journeyResult,drive,walk,origin,destination){
+    const noop=()=>{},calls=[],native=[];
+    class Node { style={};attrs={};children=[];dataset={};className='';append(child){child.parent=this;this.children.push(child);}remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);}setAttribute(k,v){this.attrs[k]=v;}removeAttribute(k){delete this.attrs[k];}getContext(){return null;}addEventListener(){} }
+    const root=new Node(),uiContainer=new Node(),mapModeButton=new Node(),tilt=new Node();
+    class Renderer{
+        center=[...CITY_PROFILES[city].center];zoom=11;pitch=0;bearing=0;sources=new Map();layers=new Map();handlers=new Map();features={};surface=new Node();
+        constructor(host){this.host=host;host.append(this.surface);}
+        addSource(name,{data}){const source={data,setData(d){source.data=d;}};this.sources.set(name,source);}getSource(name){return this.sources.get(name);}
+        addLayer(l){this.layers.set(l.id,l);}getLayer(id){return this.layers.get(id);}getStyle(){return {};}
+        getCanvas(){return this.surface;}getCenter(){return{lng:this.center[0],lat:this.center[1]};}getZoom(){return this.zoom;}getPitch(){return this.pitch;}getBearing(){return this.bearing;}
+        jumpTo(v){this.center=[...v.center];this.zoom=v.zoom;this.pitch=v.pitch;this.bearing=v.bearing;}
+        setFeatureState(f,v){this.features[f.source+':'+f.id]={...this.features[f.source+':'+f.id],...v};}
+        setLayoutProperty(id,k,v){const layer=this.getLayer(id);assert.ok(layer,id);layer.layout={...layer.layout,[k]:v};}
+        on(k,f){this.handlers.set(k,f);}fire(k,e={}){this.handlers.get(k)?.(e);}remove(){this.surface.remove();}
+    }
+    class SchematicMap extends Renderer{}
+    class Street extends Renderer {constructor(opts){super(opts.container);native.push(this);}}
+    const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
+       captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,
+       document:{createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null},
+       localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://app.invalid/?map=simple'},URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://source.invalid/',
+       fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),setTimeout:()=>1,matchMedia:()=>({matches:false}),
+       showBanner:noop,showErrorBanner:noop,showApiConfigPanel:noop,watchNycBuildingViewport:noop,updateDrawingUIState:noop,renderFirstService:noop,
+       removePracticeSites:noop,onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,fitCityCorridor:noop,refreshSix:noop,paintStationQueueHalos:noop,currentStationQueues:()=>null,
+       mappedBuildings:null,trackLegend:null,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',journeyPlannerPanel:{},routeDetailsPanel:{querySelector:()=>null},
+       journeyResult,driveResult:drive,fullWalk:walk,journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination},
+       tripNeedsRefresh:false,tripChecking:false,tripRefreshFocus:false,driveVisible:true,fullWalkVisible:false,simulationWorker:{postMessage:m=>calls.push(m.type)}};
+    vm.runInNewContext(rendererLifecycle,ctx);return {p:ctx.p,ctx,native,calls};
+}
+const snapshot=settings=>Object.fromEntries(inactive.map((id,i)=>[id,settings[i]??null]));
+
+for(const city of ['new-york','bangkok'])test(`${city}: renderer handoff redraws only the open plan without changing camera, inactive layers or worker state`,{timeout:10000},async()=>{
+    const ny=city==='new-york',layout=ny?nycCorridorLayout():{stations:[],lines:[]};
+    const origin=ny?layout.stations[0].geometry.coordinates:[100.48708,13.7468];
+    const destination=ny?layout.stations.at(-1).geometry.coordinates:[100.501,13.7489];
+    const plan=await options(city,origin,destination,layout);
+    const f=fixture(city,layout,plan.journey,plan.drive,plan.walk,origin,destination);
+    const counts=()=>paths.map(id=>f.p.current.getSource(id).data.features.length);
+    const visibility=()=>inactive.map(id=>f.p.current.getLayer(id)?.layout?.visibility);
+    const camera={center:[...destination],zoom:15.31,pitch:48,bearing:-19};f.p.current.jumpTo(camera);
+    const settings=visibility();
+    const switchAndRecover=async expected=>{
+        await f.p.switchMapRenderer();
+        const street=f.native.at(-1);street.fire('style.load');
+        const check=()=>{
+            assert.deepEqual(counts(),expected);
+            assert.deepEqual(f.p.camera,camera);
+            assert.deepEqual(visibility(),settings);
+        };
+        check();street.fire('webglcontextlost');
+        assert.equal(f.p.current instanceof f.ctx.SchematicMap,true);check();
+    };
+    let expected=[1,0,ny?1:0,0,2];
+    f.p.resumeTripView();assert.deepEqual(counts(),expected);
+    f.p.leave();assert.deepEqual(counts(),[0,0,0,0,0]);
+    f.p.reenter();assert.deepEqual(counts(),expected);
+    await switchAndRecover(expected);
+    assert.strictEqual(f.p.current.getSource('journey-road').data.features[0].geometry.coordinates,plan.drive.coords);
+    if(ny){
+        f.ctx.fullWalkVisible=true;f.ctx.driveVisible=false;f.p.resumeTripView();
+        expected=[0,1,1,0,2];
+        await switchAndRecover(expected);
+        assert.strictEqual(f.p.current.getSource('journey-full-walk').data.features[0].geometry.coordinates,plan.walk.coords);
+        assert.strictEqual(f.p.current.getSource('journey-route').data.features[0].geometry.coordinates,plan.journey.route.legs[0].coords);
+    }
+    // A real trip invalidation has already withdrawn old results and kept the current endpoints.
+    const next=[destination[0]+.0001,destination[1]];
+    f.ctx.journeyDestination={type:'Point',coordinates:next};f.ctx.journeyResult=null;
+    f.ctx.driveResult=undefined;f.ctx.fullWalk=undefined;f.ctx.tripNeedsRefresh=true;
+    await switchAndRecover([0,0,0,0,2]);
+    const pins=f.p.current.getSource('journey-points').data.features;
+    assert.strictEqual(pins[0].geometry.coordinates,origin);
+    assert.strictEqual(pins[1].geometry.coordinates,next);
+    assert.equal(f.ctx.tripNeedsRefresh,true);
+    f.p.close();await switchAndRecover([0,0,0,0,0]);
+    assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'),'renderer hydration must not post a new trip request');
 });
