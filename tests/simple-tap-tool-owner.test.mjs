@@ -33,6 +33,8 @@ const code=ts.transpile([
     'paintLabels(){} drawCityVolumes(){} moving(){} getLayer(id){return id==="lines-main"?{}:undefined;} getSource(){return {setData(){}};} }',
     part(app,'function turfDistance(', '// --- LOGIC ---'),
     part(app,'function payForConstruction(', 'function removePracticeSites('),
+    part(app,'function practicePinsAreDecorative(', 'function togglePracticeSites('),
+    'const practiceMarkers=[];',
     part(app,'function setMode(', 'function handleFinishLineClick('),
     part(app,'function onMapClick(e: any)', '// --- INITIALIZATION ---'),
     'const map=new Simple();',

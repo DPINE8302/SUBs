@@ -79,7 +79,7 @@ const NYC='?city=new-york',CAREER='&rules=career';
 
 
 
-const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','changeFleet',
+const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','practicePinsAreDecorative','changeFleet',
     'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance'];
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -92,7 +92,7 @@ async function screen({progress,network=EMPTY,packaged=true}={}){
     const button=()=>({style:{},classList:{toggle(){}},setAttribute(){},focus(){nodes.push('unexpected focus');}});
     const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}};
     const ctx={
-        NYC_MODE:true,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
+        practiceMarkers:[],NYC_MODE:true,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
         normalizeProgress,normalizeLayout,nycCorridorLayout,NYC_CORRIDOR_COST,STATION_BUILD_COST:stationCost,
         fleetSize,MAX_FLEET,loadDraft:()=>null,localStorage:{getItem:()=>null},lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,
         lines:{features:copy(network.lines)},stations:{features:copy(network.stations)},simulationProgress:live.checkpoint(),

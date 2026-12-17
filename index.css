@@ -508,6 +508,7 @@ button,input,select { font-family: var(--font-text); }
 .mission-row .practice-button[hidden]{display:none}
 .mission-card[data-stage="commuter"],.mission-card[data-stage="complete"]{border-color:#579d84;background:#14382f}
 .practice-pin{z-index:3;min-width:44px;min-height:44px;padding:0;border:2px dashed #a8e1d6;border-radius:50%;background:#12372f;color:#e7fff9;font-size:1rem;font-weight:750;cursor:pointer;box-shadow:0 2px 16px #0c1b22}
+.practice-pin[inert]{pointer-events:none;opacity:.45}
 @media(max-width:700px){
  .left-panel{height:clamp(172px,34dvh,274px)}
  .mission-card{padding:8px}

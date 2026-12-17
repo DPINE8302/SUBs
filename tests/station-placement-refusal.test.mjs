@@ -7,7 +7,7 @@ import {blueCorridorLayout} from '../blue-corridor.ts';
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['setMode','onMapClick','showPanel','updateDrawingUIState','stationPlacementHint',
+const names=['setMode','practicePinsAreDecorative','onMapClick','showPanel','updateDrawingUIState','stationPlacementHint',
     'turfDistance','clearResolvedStationBudgetHint','formatCurrency','formatLedger'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 assert.equal(fns.length,names.length);
@@ -24,7 +24,7 @@ function placement(){
     const leftPanelContainer={hidden:false,inert:false,querySelector:()=>null};
     const status=name=>{let text='';return {dataset:{},get textContent(){return text;},
         set textContent(value){text=value;announced.push([name,value]);}};};
-    const ctx={ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,NYC_MODE:false,panelOpen:true,leftPanelMode:'construction',mode:'none',
+    const ctx={practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,NYC_MODE:false,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
         lines:{features:[]},stations:{features:[]},map:{getLayer:()=>true,getCanvas:()=>canvas},leftPanelContainer,
         buildTrackBtn:control(),buildStationBtn:control(),deleteBtn:control(),constructionBtn:null,

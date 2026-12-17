@@ -59,8 +59,8 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
         matchMedia:()=>({matches:true}),clearStationHover(){},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
         updateDataSource(name){work.push(['overlay',name]);},updateDraftOptionsToggle(){},
         updateDrawingUIState(){root.dataset.tool=context.mode;stop.setAttribute('aria-pressed',String(context.mode==='place-station'&&!unpressedStop));if(movedFocus)external.focus();},
-        preview(){},launch(){return {built:true};},focusLog,work};
-    const code=layerVisibility+'\n'+intro+'\n'+get('setMode')+'\n'+get('dispatchAction')+
+        practiceMarkers:[],preview(){},launch(){return {built:true};},focusLog,work};
+    const code=layerVisibility+'\n'+intro+'\n'+get('practicePinsAreDecorative')+'\n'+get('setMode')+'\n'+get('dispatchAction')+
         "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});";
     vm.runInNewContext(ts.transpile(code,{target:ts.ScriptTarget.ES2022}),context);
     const origin=root.querySelector(path);

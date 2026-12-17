@@ -73,7 +73,7 @@ function app(width,{historical=false}={}){
         s==='[data-draft-handle]'?handlePicker:s.includes('dialog[open]')?dialogs.find(n=>n.open)??null:null,
         getElementById:s=>s==='construction-options'?options:null,addEventListener(k,callback){if(k==='keydown')document.keys=callback;}};
     const noop=()=>{};
-    const ctx={Element:Elem,document,title,icon:()=>'',CITY:{name:'Bangkok'},ACTIVE_CITY:'bangkok',handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
+    const ctx={practiceMarkers:[],Element:Elem,document,title,icon:()=>'',CITY:{name:'Bangkok'},ACTIVE_CITY:'bangkok',handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
         map:{getLayer:()=>true,getSource:()=>true,getCanvas:()=>surface,
             setFeatureState:(key,value)=>mapSources.push([String(key.id),value.selected]),
             project:coords=>({x:coords[0]*1e5,y:coords[1]*1e5}),queryRenderedFeatures:(_point,{layers})=>
@@ -100,7 +100,7 @@ function app(width,{historical=false}={}){
         nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,buildMethod:'tbm',elevation:-21,trackCount:'single',
         simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,pendingFareReset:undefined,costDisplay:null};
     const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','updateDrawingUIState','draftOptionsOpen',
-        'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','refreshDraftEditor','handleUndoPointClick',
+        'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork',
         ...(historical?['setSelectedLine']:[])].map(get);
     const code=ts.transpile([...fn,dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
