@@ -14,7 +14,7 @@ export function captureUi(root=new URL('../..',import.meta.url).pathname){
     const modes=tree.statements.filter(n=>ts.isVariableStatement(n)&&
         n.declarationList.declarations.length===1&&modeNames.has(n.declarationList.declarations[0].name.getText(tree))).map(n=>n.getText(tree));
     if(modes.length!==modeNames.size)throw new Error('Could not locate the actual UI city and mode declarations.');
-    const functions=pick(file,['storeLayout','runManualSave','addProgressReset','offerEditionMigration','fitCityCorridor','fitJourney','canFitSchematicJourney','main']);
+    const functions=pick(file,['storeLayout','runManualSave','addProgressReset','offerEditionMigration','fitCityCorridor','fitJourney','canFitSchematicJourney','initializeRushBaseline','resetRushChallenge','recordRushResult','main']);
     const manual=functions.some(fn=>fn.startsWith('function runManualSave('));
     const rushSetupOnly=functions.some(fn=>fn.includes('RUSH_MODE?rushOpeningProgress'));
     const cold=join(root,'rush-hour.ts'),helper=join(root,'save-shortcut.ts');

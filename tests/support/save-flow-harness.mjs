@@ -18,7 +18,7 @@ const {ACTIVE_CITY}=await import('../../city-profile.ts');
 const {manual,js,helper:helperJs}=spec.ui;
 const helper={exports:{}};
 if(helperJs)vm.runInNewContext(helperJs,helper);
-const {RUSH_START}=await import('../../rush-hour.ts');
+const {RUSH_START,finishedRun}=await import('../../rush-hour.ts');
 
 const toJson=o=>JSON.parse(JSON.stringify(o));
 let focused=null;
@@ -55,6 +55,7 @@ const vars={
     ACTIVE_CITY,RUSH_START,
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
     formatCurrency:v=>'$'+v,
+    finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
     draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
@@ -65,7 +66,7 @@ const vars={
     drawingLinePoints:spec.unfinished?[[-74,40.73]]:[],manualSaveMessage:helper.exports.manualSaveMessage,
     blueprintMemory:{summary:spec.suspendedDraft?{pointCount:2}:null},
     currentLayout:()=>sourceFeatures,
-    renderUI:()=>phases.push('ui'),initSimulationWorker:()=>phases.push('worker'),updateProgressDisplay:()=>{},
+    renderUI:()=>{phases.push('ui');if(spec.operation==='rush-reset')vars.initializeRushBaseline?.();},initSimulationWorker:()=>phases.push('worker'),updateProgressDisplay:()=>{},
     simulationWorker:{postMessage:m=>worker.push(toJson(m))},
     loadScenario(layout,restoring){
         vars.lines.features=layout.lines;vars.stations.features=layout.stations;sourceFeatures=layout;
@@ -74,6 +75,7 @@ const vars={
     prepareRush:prior=>phases.push(prior?'rush-restored':'rush-new'),prepareArl:()=>phases.push('historical'),
     setLeftPanelMode:mode=>phases.push(mode),
     initMap:async()=>phases.push('map'),
+    showErrorBanner:message=>banners.push({message,kind:'error-banner'}),
     showBanner:(message,id,kind,timeout)=>banners.push({message,id,kind,timeout}),
     setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');}
 };
@@ -103,6 +105,12 @@ if(spec.operation==='fit'){
     if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
     if(spec.choice==='confirm')dialog?.querySelector('[data-reset-confirm]').onclick();
+    if(spec.pagehide)listeners.pagehide?.();
+}else if(spec.operation==='rush-reset'){
+    if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+    if(spec.baselineAttach!==undefined)data.set(saves.RUSH_BASELINE_KEY,spec.baselineAttach);
+    if(spec.score)vars.recordRushResult(spec.score);
+    vars.resetRushChallenge();
     if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='migration'){
     if(spec.unsavedLayout)vars.loadScenario(spec.unsavedLayout,false);

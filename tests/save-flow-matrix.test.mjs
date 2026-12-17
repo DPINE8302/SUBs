@@ -361,3 +361,38 @@ test('earlier edition switch asks before discarding unsaved geometry when no cur
     assert.equal(accepted.after[recoveryKey],undefined);
     assert.equal(accepted.after[SECOND_EDITION_KEY],oldEdition);
 });
+
+test('Rush reset leaves newer setup and comparison bytes in other tabs untouched',()=>{
+    const otherBaseline=JSON.stringify({arrived:256,rail:317,car:171,walk:12});
+    const otherSetup=record(RUSH,95,2000);
+    for(const [options,key,expected] of [
+        [{baselineAttach:otherBaseline},RUSH_BASELINE_KEY,otherBaseline],
+        [{attach:otherSetup},RUSH,otherSetup],
+    ]){
+        // On a baseline-only conflict the current setup remains independently saveable.
+        const out=play('?challenge=rush','rush-reset',{...options,pagehide:key===RUSH});
+        assert.equal(out.after[key],expected);
+        assert.match(out.banners.at(-1).message,/changed in another tab.*Nothing was reset/);
+        assert.deepEqual(effects(out),[]);
+        assert.deepEqual(out.reloads,[]);
+    }
+    const unknown=play('?challenge=rush','rush-reset',{
+        fault:{op:'get',key:RUSH_BASELINE_KEY},startupOnly:true
+    });
+    assert.match(unknown.banners.at(-1).message,/Could not check.*Nothing was reset/);
+    assert.deepEqual(effects(unknown),[]);
+    assert.deepEqual(unknown.reloads,[]);
+    assert.deepEqual(unknown.after,unknown.prior);
+});
+
+test('an explicit current Rush reset clears its own setup and comparison only',()=>{
+    const values=defaults();delete values[RUSH_BASELINE_KEY];
+    const out=play('?challenge=rush','rush-reset',{
+        values,score:{arrived:234,rail:302,car:185,walk:13,done:true,passed:false},pagehide:true
+    });
+    assert.deepEqual(effects(out),[['set',RUSH_BASELINE_KEY],['remove',RUSH],['remove',RUSH_BASELINE_KEY]]);
+    assert.equal(out.after[RUSH],undefined);
+    assert.equal(out.after[RUSH_BASELINE_KEY],undefined);
+    assert.equal(out.reloads.length,1);
+    for(const k of Object.keys(out.prior).filter(k=>k!==RUSH&&k!==RUSH_BASELINE_KEY))assert.equal(out.after[k],out.prior[k]);
+});

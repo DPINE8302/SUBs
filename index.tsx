@@ -163,6 +163,7 @@ let arlState:ArlScore=emptyArlScore();
 let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
+let rushBaselineObserved:string|null|undefined;
 let rushCompared=false;
 let rushCapitalBudget=RUSH_BUDGET;
 let rushStarted=false;
@@ -1166,7 +1167,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     updateDrawingUIState();
 }
 
-function handleFinishLineClick() {
+function handleFinishLineClick(event?:MouseEvent) {
     if (drawingLinePoints.length < 2) return;
     if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
     const alignment=seekAlignment();
@@ -1175,6 +1176,8 @@ function handleFinishLineClick() {
     if(!review.ready){updateCostDisplay();return;}
     const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
+    const source=event?.currentTarget;
+    const focusedFinish=source===document.activeElement&&(source===quickFinish||source===finishLineBtn);
     payForConstruction(cost);
 
     const newLine: Feature<LineString> = {
@@ -1200,6 +1203,14 @@ function handleFinishLineClick() {
     
     updateSimulationNetwork(true,true);
     setMode('none');
+    // Keyboard activation can remove its own control. Keep canvas focus and
+    // any deliberately moved focus, and never change focus after a blocked build.
+    const focused=document.activeElement;
+    if(focusedFinish&&(focused===source||focused===document.body||focused===null)){
+        const dockTrack=uiContainer.querySelector<HTMLButtonElement>('button[data-dock-tool="draw-track"]');
+        const targets=source===finishLineBtn?[buildTrackBtn,dockTrack]:[dockTrack,buildTrackBtn];
+        pickLayerFocus(visibleLayerControl,...targets,map?.getCanvas?.())?.focus({preventScroll:true});
+    }
 }
 
 function refreshDraftEditor(){
@@ -1913,8 +1924,11 @@ function recordRushResult(score:RushScore){
     if(!rushBaseline){
         rushBaseline=run;
         try{
-            if(draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null)
-                localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));
+            if(draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null){
+                const raw=JSON.stringify(run);
+                localStorage.setItem(RUSH_BASELINE_KEY,raw);
+                rushBaselineObserved=raw;
+            }
         }catch{/* A game result can still be shown locally without replacing another revision. */}
     }
 }
@@ -2157,6 +2171,31 @@ function createArlPanel(){
     constructionPanel.prepend(box);
     uiContainer.dataset.experience='arl';
 }
+function initializeRushBaseline(){
+    try{
+        rushBaselineObserved=localStorage.getItem(RUSH_BASELINE_KEY);
+        rushBaseline=finishedRun(JSON.parse(rushBaselineObserved??'null'));
+    }catch{/* Keep the local run available, without assuming unreadable storage is empty. */}
+}
+
+function resetRushChallenge(){
+    const setup=draftWriteGuard?.revisionStatus();
+    const blocked='Could not check the local challenge. Nothing was reset.';
+    const changed='Rush setup or comparison changed in another tab. Nothing was reset. Export any layout you want to keep, then reload before resetting.';
+    if(setup==='conflict'){showErrorBanner(changed);return;}
+    if(setup!=='current'||rushBaselineObserved===undefined){showErrorBanner(blocked);return;}
+    try{
+        if(localStorage.getItem(RUSH_BASELINE_KEY)!==rushBaselineObserved){showErrorBanner(changed);return;}
+    }catch{showErrorBanner(blocked);return;}
+    // Like normal Web Storage saves, this check protects observable conflicts, not an atomic transaction.
+    try{
+        suppressSave=true;
+        localStorage.removeItem(DRAFT_KEY);
+        localStorage.removeItem(RUSH_BASELINE_KEY);
+        window.location.reload();
+    }catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
+}
+
 function renderRushEntry(){
     if(NYC_MODE){
         if(!CAREER_MODE){const e=document.createElement('a');e.className='rush-entry';e.href='?city=new-york&rules=career';e.textContent='Play Career · 365× operations';constructionPanel.appendChild(e);}
@@ -2181,7 +2220,7 @@ function renderRushEntry(){
         constructionPanel.appendChild(link);return;
     }
     uiContainer.dataset.experience='rush';
-    try{rushBaseline=finishedRun(JSON.parse(localStorage.getItem(RUSH_BASELINE_KEY)??'null'));}catch{}
+    initializeRushBaseline();
     rushCard=document.createElement('section');
     rushCard.className='rush-card';
     rushCard.setAttribute('aria-labelledby','rush-heading');
@@ -2264,9 +2303,7 @@ function renderRushEntry(){
         renderRush();
         rushCard!.querySelector<HTMLElement>('[data-rush-run]')?.focus();
     };
-    rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
-        try{suppressSave=true;localStorage.removeItem(DRAFT_KEY);localStorage.removeItem(RUSH_BASELINE_KEY);window.location.reload();}catch{suppressSave=false;showErrorBanner('Could not reset the local challenge.');}
-    };
+    rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=resetRushChallenge;
     renderRush();
 }
 function serviceName(line:Feature<LineString>){
