@@ -123,7 +123,8 @@ test('seeded Career: first close after loading is partial; next close reports it
     });
     assert.equal(renderCashflow(true,partialClose.cashflowPerHour).value,'+$1.3M');
     assert.equal(renderCashflow(true,fullClose.cashflowPerHour).value,'+$2.1M');
-    assert.equal(renderCashflow(false,partialClose.cashflowPerHour).value,'+$1.3M/hr');
+    assert.equal(renderCashflow(false,partialClose.cashflowPerHour).value,'+$1.3M');
+    assert.equal(renderCashflow(false,partialClose.cashflowPerHour,'rush').value,'+$1.3M/hr');
 });
 
 test('synthetic off-grid Career clock carries first posting to the actual hour crossing, not a whole hour rate',async()=>{
@@ -151,8 +152,8 @@ const liveUpdate=app.match(/^\s*(cashflowDisplay\.textContent = .*);$/m)?.[1];
 assert.ok(initialHud&&liveUpdate,'use the production initial markup and TICK assignment');
 const render=ts.transpile(formatters.join('\n')+'\nconst markup=`'+initialHud+'`;\n'+liveUpdate+';\n({markup,value:cashflowDisplay.textContent})',
     {target:ts.ScriptTarget.ES2022});
-function renderCashflow(career,net){
-    return vm.runInNewContext(render,{CAREER_MODE:career,cashflowPerHour:net,cashflowDisplay:{}});
+function renderCashflow(career,net,challenge){
+    return vm.runInNewContext(render,{CAREER_MODE:career,RUSH_MODE:challenge==='rush',ARL_MODE:challenge==='arl',cashflowPerHour:net,cashflowDisplay:{}});
 }
 
 test('Career HUD names a posting without rate units and describes the partial first close',()=>{
@@ -161,8 +162,18 @@ test('Career HUD names a posting without rate units and describes the partial fi
     assert.match(career.markup,/first sample after loading may be shorter than an hour/);
     assert.doesNotMatch(career.markup,/\/hr/);
     assert.equal(career.value,'+$0');
-    // Mode-specific copy does not alter Sandbox/Rush/historical HUD.
-    const other=renderCashflow(false,0);
-    assert.equal(other.markup,'<span id="cashflow-display"><small>Last hour</small><span class="value">+$0/hr</span></span>');
-    assert.equal(other.value,'+$0/hr');
+    for(const challenge of ['rush','arl']){
+        const other=renderCashflow(false,0,challenge);
+        assert.equal(other.markup,'<span id="cashflow-display"><small>Last hour</small><span class="value">+$0/hr</span></span>');
+        assert.equal(other.value,'+$0/hr');
+    }
+});
+
+test('Sandbox reports the posted net, not a rate when a restored first window is partial',()=>{
+    const sandbox=renderCashflow(false,-3.50);
+    assert.match(sandbox.markup,/<small>Net at close<\/small><span class="value">\+\$0<\/span>/);
+    assert.match(sandbox.markup,/fares plus service contract payments/);
+    assert.match(sandbox.markup,/first sample after loading may be shorter than an hour/);
+    assert.equal(sandbox.value,'-$4');
+    assert.doesNotMatch(sandbox.markup,/\/hr/);
 });
