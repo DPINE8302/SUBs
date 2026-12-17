@@ -1933,7 +1933,13 @@ function onMapClick(e: any) {
     }
 
     if(mode==='none'){
-        const stop=stationsToggle?.checked?nearestBuildStation(e.point):undefined;
+        let stop=stationsToggle?.checked?nearestBuildStation(e.point):undefined;
+        // Simple can draw a platform much larger than the station anchor.
+        // Use its existing painted core, not the broader pointer hit radius.
+        if(!stop&&stationsToggle?.checked&&typeof map.renderedStationCoreAt==='function'){
+            const id=map.renderedStationCoreAt(e.point);
+            if(id!==undefined)stop=stations.features.find(s=>s.id===id);
+        }
         if(stop?.id!==undefined){
             selectStationForInspection(stop.id);
             setLeftPanelMode('station-details');renderStationDetails();return;
@@ -3130,8 +3136,10 @@ function drawCohortOverlay(data:CohortInspector,mode:'rail'|'car'|'walk'){
         {type:'Feature',geometry:{type:'Point',coordinates:origin},properties:{type:'origin',cohort:data.reverse?'Work':'Home'}},
         {type:'Feature',geometry:{type:'Point',coordinates:destination},properties:{type:'destination',cohort:data.reverse?'Home':'Work'}}
     ]});
-    if(map?.fitBounds){
-        const bounds=new maplibregl.LngLatBounds(origin as [number,number],destination as [number,number]);
+    const validFitPin=(point:number[])=>point?.length===2&&point.every(Number.isFinite)&&Math.abs(point[0])<=180&&Math.abs(point[1])<=90;
+    if(map?.fitBounds&&validFitPin(origin)&&validFitPin(destination)){
+        const bounds=new maplibregl.LngLatBounds();
+        bounds.extend(origin as [number,number]).extend(destination as [number,number]);
         const small=matchMedia('(max-width:700px)').matches;
         const padding=small?{top:55,left:23,right:55,bottom:330}:{top:70,left:(leftPanelContainer.offsetWidth||285)+42,right:65,bottom:125};
         map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:14.3});
@@ -4521,14 +4529,15 @@ function initSimulationWorker() {
             if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();else renderLiveInspector();
         } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
             const status=document.querySelector('[data-nyc-jobs]');
-            if(status)status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
+            if(status&&nycDemandState==='ready')status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
         } else if(type==='NYC_DATA_STATE'){
             nycDemandState=payload.state;
             if(uiContainer.dataset.mapReady==='true')demoButton.disabled=nycDemandState!=='ready';
             // The state can become unavailable without changing the disabled flag.
             if(uiContainer.dataset.nycCommute!==nycDemandState)uiContainer.dataset.nycCommute=nycDemandState;
             const status=document.querySelector('[data-nyc-jobs]');
-            if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':'New York commute sample could not be loaded.';
+            if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':
+                nycDemandState==='loading'?'Loading the New York commute sample…':'New York commute sample could not be loaded.';
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
