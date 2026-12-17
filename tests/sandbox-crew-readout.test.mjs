@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
+import {TRAIN_PURCHASE} from '../rush-hour.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {CAREER_RULES} from '../career-finance.ts';
 import {departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
@@ -101,7 +102,7 @@ function renderCosts(board,tick,id,{career=true,rush=false,arl=false,services=ti
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
     vm.runInNewContext(appRenderer,{
-        CAREER_MODE:career,RUSH_MODE:rush,ARL_MODE:arl,NYC_MODE:false,routeDetailsPanel:panel,
+        CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:false,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:1,confirmedServiceRevision:1,
         routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,

@@ -7,6 +7,7 @@ import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
 import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
+import {trackElevationColor} from './track-elevation';
 // Lightweight fallback. The same game features, hit targets and coordinates
 // drive either renderer. This map needs no WebGL or remote tiles.
 type XY = {x:number;y:number};
@@ -596,8 +597,7 @@ export class SchematicMap {
                     if(l.id==='lines-glow'){if(state.selected){ctx.globalAlpha=.16;line(f.geometry.coordinates,color,12);ctx.globalAlpha=1;}}
                     else if(l.id==='lines-main')paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
                     else if(l.id==='lines-depth'){
-                        const d=prop.elevation===null||prop.elevation===undefined?NaN:Number(prop.elevation);const color=!Number.isFinite(d)?'#9295a0':d>0?'#f49c60':d>=-5?'#83ba6f':d>=-15?'#72b9c7':d>=-30?'#799bdd':'#a185ce';
-                        paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                        paintCorridor(ctx,this.camera,f.geometry.coordinates,trackElevationColor(prop.elevation),prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
                     }
                     else if(l.id==='nyc-interchange')line(f.geometry.coordinates,night?'#f5e4aa':'#594a37',3,[3,3]);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}

@@ -84,11 +84,11 @@ let missionSignature = '';
 // --- CONSTANTS ---
 import {createStationFinder} from './station-finder';
 import {attachNetworkPrint} from './network-art-ui';
+import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from './track-elevation';
 import './station-finder.css';
 
 const SNAP_THRESHOLD = 15; // pixels
 const ROUTE_COLORS = ['#007B6B', '#C44E25', '#2F66AF', '#82619F', '#747F2C', '#9F4268'];
-const DEPTH_COLORS=['#9584dc','#db6978','#d5a354','#68ba87','#68bde9'];
 const STATION_BUILD_COST = 25_000_000;
 const WALK_SPEED_MPS = 1.4; // Average walking speed
 
@@ -378,7 +378,7 @@ function updateCostDisplay() {
     paintDraftOverlays(review);
     const amount=review.breakdown.total===null?'':QUOTE_FORMATTER.format(review.breakdown.total);
     const over=hasLine&&!pending&&!blocked&&q.total>simulationProgress.budget;
-    costDisplay.textContent=hasLine&&seekAlignment().problems.length?seekAlignment().problems[0]:blocked?'Water crossing needs raised track or a bored tunnel':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
+    costDisplay.textContent=hasLine&&seekAlignment().problems.length?seekAlignment().problems[0]:blocked?'Water crossing blocked at this elevation':pending?'Pricing placed track…':hasLine?(over?'Over budget: ':'Finish price: ')+amount:'Place two points for a quote';
     costDisplay.dataset.quoteTotal=review.breakdown.total===null?'':String(review.breakdown.total);costDisplay.dataset.waterBlocked=String(blocked);
     costDisplay.dataset.surveyCoverage=q.coverage;costDisplay.dataset.overBudget=String(over);
     const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
@@ -1316,8 +1316,8 @@ function renderTrackLegend(){
           [['#ed5152','Below 25 km/h'],['#f2a34c','25–44 km/h'],['#dfd436','45–64 km/h'],['#65ca64','65+ km/h']].map(([color,label])=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('');
     }else if(depth){
         trackLegend.innerHTML='<strong>Built rail elevation</strong>'+
-          ['Below −16 m','−16 to −9 m','−8 to −1 m','At ground','Above ground'].map((label,i)=>`<div><i style="--ai-category:${DEPTH_COLORS[i]}"></i>${label}</div>`).join('')+
-          '<small>Relative to local ground.</small>';
+          TRACK_ELEVATION_BANDS.map(({label,color})=>`<div><i style="--ai-category:${color}"></i>${label}</div>`).join('')+
+          '<small>Relative to local ground in the game. Bundled at-ground values can be defaults, not measurements.</small>';
     }
 }
 function handleLayerToggle() {
@@ -1478,7 +1478,7 @@ function requestFullWalk(){
     if(!journeyOrigin||!journeyDestination||fullWalkPending)return;
     fullWalkPending=true;
     simulationWorker.postMessage({type:'PLAN_FULL_WALK',payload:{request:journeyRequest,
-        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates}});
+        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates,...(fullWalk===null?{retryGraph:true}:{})}});
     renderJourneyPlannerPanel();
 }
 
@@ -1496,8 +1496,38 @@ function requestDrive(){
     if(!journeyOrigin||!journeyDestination||drivePending)return;
     drivePending=true;
     simulationWorker.postMessage({type:'PLAN_DRIVE',payload:{request:journeyRequest,
-        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates}});
+        origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates,...(driveResult===null?{retryGraph:true}:{})}});
     renderJourneyPlannerPanel();
+}
+type JourneyGraph='drive'|'walk';
+function journeyRetryButton(mode:JourneyGraph){
+    return journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-graph-retry="'+mode+'"]');
+}
+function focusedJourneyRetry(){
+    const active=document.activeElement;
+    for(const mode of ['drive','walk'] as const){
+        if(active&&active===journeyRetryButton(mode))return mode;
+    }
+    return undefined;
+}
+function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean){
+    if(leftPanelMode!=='journey-planner')return;
+    const before=document.activeElement, ownsRetry=retrying&&focusedJourneyRetry()===mode;
+    const endpoint=retrying&&panelOpen&&before?['#set-origin-btn','#set-dest-btn'].find(selector=>
+        journeyPlannerPanel.querySelector(selector)===before):undefined;
+    const handoff=panelOpen&&(ownsRetry||!retrying&&(!before||before===document.body));
+    renderJourneyPlannerPanel();
+    const active=document.activeElement;
+    if(endpoint&&before?.isConnected===false&&(!active||active===document.body||!active.isConnected)){
+        // An in-panel keyboard move during Retry still owns this exact endpoint.
+        journeyPlannerPanel.querySelector<HTMLButtonElement>(endpoint)?.focus({preventScroll:true});
+        return;
+    }
+    if(!handoff)return;
+    if(active&&active!==document.body&&active.isConnected&&!(ownsRetry&&focusedJourneyRetry()===mode))return;
+    const toggle=journeyPlannerPanel.querySelector<HTMLButtonElement>(mode==='drive'?'[data-toggle-driving]':'[data-toggle-fullwalk]');
+    const target=toggle??(ownsRetry?journeyRetryButton(mode):null);
+    if(target&&target!==active)target.focus({preventScroll:true});
 }
 function hideTripMap(){
     for(const source of ['journey-points','journey-walk','journey-route','journey-road','journey-full-walk'])
@@ -2769,10 +2799,16 @@ function renderRouteDetailsPanel() {
     setText('[data-fleet-target]', activeLine ? String(count) : '—');
     setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
         `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
-    setText('[data-fleet-message]', sandboxCrew?(activeLine?sandboxCrew.message:''):(running.retiring?fleetChangeMessage:''));
+    const rushSetupLocked=RUSH_MODE&&rushStarted;
+    const rushTrainShortfall=RUSH_MODE?TRAIN_PURCHASE-simulationProgress.budget:0;
+    const rushSetupNotice=!activeLine?'':rushSetupLocked?'Train and departure settings unlock in the next Rush Hour setup.':
+        rushTrainShortfall>0&&count<MAX_FLEET
+            ?`Another train costs ${formatCurrency(TRAIN_PURCHASE)}. ${rushTrainShortfall<.005?'Less than $0.01 short.':formatLedger(rushTrainShortfall)+' short.'}`:'';
+    const fleetNotice=sandboxCrew?(activeLine?sandboxCrew.message:''):(running.retiring?fleetChangeMessage:'');
+    setText('[data-fleet-message]', [rushSetupNotice,fleetNotice].filter(Boolean).join(' '));
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
-    servicePicker.disabled=!activeLine;
+    servicePicker.disabled=!activeLine||rushSetupLocked;
     setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
     const feedback=serviceScheduleFeedback.state(simulationRevision,line.id);
     const timetableKnown=feedback==='current'&&observedService!==undefined;
@@ -2810,8 +2846,8 @@ function renderRouteDetailsPanel() {
                 properties:{riders:countAt(s.id!),ridership:new Intl.NumberFormat('en-US',{notation:'compact'}).format(countAt(s.id!))}}))
         });
     }
-    container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || count <= 1;
-    container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || count >= MAX_FLEET;
+    container.querySelector<HTMLButtonElement>('button[data-fleet="-1"]')!.disabled = !activeLine || rushSetupLocked || count <= 1;
+    container.querySelector<HTMLButtonElement>('button[data-fleet="1"]')!.disabled = !activeLine || rushSetupLocked || count >= MAX_FLEET || rushTrainShortfall>0;
     renderServiceQueues(container,stationsOnLine);
     restoreServiceFocus();
 }
@@ -2956,6 +2992,7 @@ function formatBoardingClock(seconds:number) {
 }
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
+    const retryFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyRetry():undefined;
     const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
     const originText=at(journeyOrigin)?.properties.name ?? (journeyOrigin?'Selected on map':'Pick origin on map');
     const destText=at(journeyDestination)?.properties.name ?? (journeyDestination?'Selected on map':'Pick destination on map');
@@ -3000,7 +3037,9 @@ function renderJourneyPlannerPanel() {
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
             <p>Modeled drive time between the nearest mapped road points. No live traffic or parking.</p>
             <button type="button" data-toggle-driving aria-pressed="${driveVisible}">${driveVisible?'Hide car route':'Show car route'}</button>`;
-        else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the local road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':'The local road graph could not be loaded.'}</p>`;
+        else if(driveResult===null)carInfo=`<p role="status">${drivePending?'Retrying the local road graph…':'The local road graph could not be loaded.'}</p>
+            <button type="button" data-compare-driving data-graph-retry="drive" aria-disabled="${drivePending}">Retry mapped driving</button>`;
+        else if(driveResult!==undefined)carInfo=`<p role="status">${driveResult?.state==='uncovered'?'One point is outside the local road coverage or too far from a mapped road.':driveResult?.state==='disconnected'?'No connected car route was found in the mapped road network.':''}</p>`;
         else carInfo=`<button type="button" data-compare-driving ${drivePending?'disabled':''}>${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
         resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · ${CITY.name.toUpperCase()}</small>${carInfo}</section>`;
     }
@@ -3010,7 +3049,9 @@ function renderJourneyPlannerPanel() {
             <span>${(fullWalk.meters/1000).toFixed(2)} km on mapped paths</span></div>
             <p>Estimated walking time. Only mapped connected paths are drawn.</p>
             <button type="button" data-toggle-fullwalk aria-pressed="${fullWalkVisible}">${fullWalkVisible?'Hide walking route':'Show walking route'}</button>`;
-        else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':'The walking graph could not be loaded.'}</p>`;
+        else if(fullWalk===null)walkInfo=`<p role="status">${fullWalkPending?'Retrying the local walking graph…':'The walking graph could not be loaded.'}</p>
+            <button type="button" data-compare-walk data-graph-retry="walk" aria-disabled="${fullWalkPending}">Retry mapped walking</button>`;
+        else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':''}</p>`;
         else walkInfo=`<button type="button" data-compare-walk ${fullWalkPending?'disabled':''}>${fullWalkPending?'Finding mapped walking route…':'Compare walking'}</button>`;
         resultHtml+=`<section class="car-plan walk-plan" aria-label="Mapped walking comparison"><small>WALKING · NEW YORK</small>${walkInfo}</section>`;
     }
@@ -3070,6 +3111,8 @@ function renderJourneyPlannerPanel() {
     };
     if(leftPanelMode==='journey-planner'){
         mapJourneyPoints();
+        const active=document.activeElement;
+        if(retryFocus&&(!active||active===document.body||!active.isConnected))journeyRetryButton(retryFocus)?.focus({preventScroll:true});
         if(tripChecking&&tripRefreshFocus&&panelOpen)container.querySelector<HTMLElement>('[data-trip-checking]')?.focus({preventScroll:true});
         if(!tripChecking&&!journeyResult?.route&&tripRefreshFocus){
             if(panelOpen)recheck?.focus({preventScroll:true});
@@ -3676,7 +3719,9 @@ function setupMapLayers() {
         layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
         paint: {
             'line-width': 4,
-            'line-color':['case',['has','elevation'],['step',['get','elevation'],DEPTH_COLORS[0],-16,DEPTH_COLORS[1],-8,DEPTH_COLORS[2],0,DEPTH_COLORS[3],1,DEPTH_COLORS[4]],'#8d9299'],
+            'line-color':['case',
+                ['all',['==',['typeof',['get','elevation']],'number'],['<=',['abs',['number',['get','elevation'],0]],Number.MAX_VALUE]],
+                ['step',['get','elevation'],...TRACK_ELEVATION_STOPS],UNKNOWN_TRACK_ELEVATION_COLOR],
         },
     });
     map.addLayer({id:'lines-speed',type:'line',source:'lines-speed',layout:{visibility:'none','line-cap':'round','line-join':'round'},
@@ -4148,19 +4193,15 @@ function initSimulationWorker() {
         } else if(type==='FULL_WALK_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
+            const retrying=fullWalkPending&&fullWalk===null;
             fullWalk=payload.walk;fullWalkPending=false;
-            if(leftPanelMode==='journey-planner'){
-                renderJourneyPlannerPanel();
-                journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]')?.focus({preventScroll:true});
-            }
+            renderJourneyGraphReply('walk',retrying);
         } else if(type==='DRIVE_PLAN_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
             if(payload.request!==journeyRequest)return;
+            const retrying=drivePending&&driveResult===null;
             driveResult=payload.road;drivePending=false;
-            if(leftPanelMode==='journey-planner'){
-                renderJourneyPlannerPanel();
-                journeyPlannerPanel.querySelector<HTMLButtonElement>('[data-toggle-driving]')?.focus({preventScroll:true});
-            }
+            renderJourneyGraphReply('drive',retrying);
         } else if(type==='NYC_COHORT_RESULT'){
             if(payload.request===cohortRequest&&leftPanelMode==='demand-details'&&panelOpen)showCohort(payload.cohort??null);
         } else if (type === 'DEMAND_DETAILS_RESULT') {
