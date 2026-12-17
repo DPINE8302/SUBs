@@ -53,11 +53,11 @@ html.atlas-console[data-map-paper=day]{
 .atlas-console #map-inspector .ac-work-jumps button{min-height:30px}
 .atlas-console .ac-city-trigger,.atlas-console .ac-start,.atlas-console .ac-city-dialog{background:var(--ap-paper);color:var(--ap-ink);border-color:var(--ap-rule);box-shadow:var(--ap-shadow);border-radius:5px}
 .atlas-console .ac-city-trigger .ac-mark{color:#203629;background:#badaaf}
-.atlas-console .ac-city-trigger>b,.atlas-console .ac-itinerary-caption strong,.atlas-console .ac-cities a,.atlas-console .ac-start-actions [data-manual]{color:var(--ap-ink)}
+.atlas-console .ac-city-trigger>b,.atlas-console .ac-itinerary-caption strong,.atlas-console .ac-cities :is(a,button),.atlas-console .ac-start-actions [data-manual]{color:var(--ap-ink)}
 .atlas-console .ac-city-trigger>i{background:var(--ap-rule)}
 .atlas-console .ac-start-head button,.atlas-console .ac-dlg-top button{color:var(--ap-sub)}
-.atlas-console .ac-cities a,.atlas-console .ac-start-actions [data-manual]{background:var(--ap-raised);border-color:var(--ap-rule)}
-.atlas-console .ac-cities a[aria-current]{border-color:var(--ap-focus)}
+.atlas-console .ac-cities :is(a,button),.atlas-console .ac-start-actions [data-manual]{background:var(--ap-raised);border-color:var(--ap-rule)}
+.atlas-console .ac-cities :is(a,button)[aria-current]{border-color:var(--ap-focus)}
 .atlas-console .ac-start-actions [data-commission]{background:#326cbb;color:white;border-color:#3978ca}
 .atlas-console[data-map-paper=day] #map-inspector :is([data-sign=negative],[data-over-budget=true]){color:#9a342c}
 .atlas-console[data-map-paper=day] #map-inspector [data-sign=positive]{color:#126839}
