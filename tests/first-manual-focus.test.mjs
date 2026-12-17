@@ -3,6 +3,9 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import vm from 'node:vm';
+import {firstDispatchStep,serviceObjective} from '../first-service.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
 const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const main=read('index.tsx');
@@ -12,7 +15,7 @@ const get=name=>file.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.tex
 assert.ok(get('setMode')&&get('dispatchAction'));
 const markup=intro.match(/intro\.innerHTML=`([^]*?)`;/)?.[1]??'';
 for(const key of ['data-dismiss','data-commission','data-manual','data-briefing','data-dispatch','data-dispatch-title','data-next','data-inspect'])assert.ok(markup.includes(key));
-function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false}={}){
+function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false,city='bangkok',stopCount=1,compact=true,trusted=true,refuseNext=false,hiddenTrack=false,disabledTrack=false,unpressedTrack=false,parked=false}={}){
     const focusLog=[],focusOptions=[],work=[];
     const observer=[];
     let active=null;
@@ -44,31 +47,46 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
     const primary=new Node('primary');
     const build=new Node('Build');
     const stop=new Node('Stop dock button');stop.hidden=hiddenStop;stop.disabled=disabledStop;
+    const track=new Node('Track dock button');track.hidden=hiddenTrack;track.disabled=disabledTrack;
+    const blueprintCard=new Node('Paused draft'),resume=new Node('Resume track');
+    blueprintCard.append(resume,'[data-blueprint-resume]');
     const canvas=new Node('keyboard map canvas');
     const external=new Node('Map layers');
     const options=new Node('Track options');
-    root.append(build,'#ac-build');root.append(stop,'button[data-dock-tool="place-station"]');root.append(canvas);root.append(external);
+    root.append(build,'#ac-build');root.append(stop,'button[data-dock-tool="place-station"]');root.append(track,'button[data-dock-tool="draw-track"]');root.append(canvas);root.append(external);
     root.dataset={tool:'none',panel:'map',network:'no',mapReady:'true'};
-    const context={document:{createElement:()=>new Node('first-dispatch'),get activeElement(){return active;},body,getElementById:()=>options},
-        MutationObserver:class{constructor(cb){observer.push(cb);}observe(){}},root,primary,map:{getSource:()=>!refused,getCanvas:()=>canvas},
+    let ready=!refused,afterInitial=false;
+    const layout=(city==='bangkok'?blueCorridorLayout:nycCorridorLayout)();
+    const firstStep=firstDispatchStep(serviceObjective({stations:layout.stations.slice(0,stopCount),lines:[]},0,false),false);
+    const context={firstStep,document:{createElement:()=>new Node('first-dispatch'),get activeElement(){return active;},body,getElementById:()=>options},
+        MutationObserver:class{constructor(cb){observer.push(cb);}observe(){}},root,primary,map:{getSource:()=>ready,getCanvas:()=>canvas},
         HTMLButtonElement:Node,getComputedStyle:target=>({visibility:target.visible?'visible':'hidden'}),
-        mode:'none',panelOpen:false,leftPanelMode:'construction',ARL_MODE:false,blueprintMemory:{summary:null},costDisplay:null,
+        mode:'none',panelOpen:false,leftPanelMode:'construction',ARL_MODE:false,blueprintMemory:{summary:null},blueprintCard,renderBlueprintMemory(){},costDisplay:null,
         buildTrackBtn:new Node('Build tracks'),buildStationBtn:new Node('Place station'),deleteBtn:new Node('Remove'),
         setLeftPanelMode(mode){context.leftPanelMode=mode;context.panelOpen=true;root.dataset.panel='open';},
         showPanel(open){context.panelOpen=open;root.dataset.panel=open?'open':'map';},
-        matchMedia:()=>({matches:true}),clearStationHover(){},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
+        matchMedia:q=>({matches:q.includes('min-width')?!compact:compact}),startNycConstructionSurvey(){},clearStationHover(){},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
         updateDataSource(name){work.push(['overlay',name]);},updateDraftOptionsToggle(){},
-        updateDrawingUIState(){root.dataset.tool=context.mode;stop.setAttribute('aria-pressed',String(context.mode==='place-station'&&!unpressedStop));if(movedFocus)external.focus();},
+        updateDrawingUIState(){root.dataset.tool=context.mode;stop.setAttribute('aria-pressed',String(context.mode==='place-station'&&!unpressedStop));track.setAttribute('aria-pressed',String(context.mode==='draw-track'&&!unpressedTrack));if(movedFocus&&(path!=='[data-next]'||afterInitial))external.focus();},
         practiceMarkers:[],preview(){},launch(){return {built:true};},focusLog,work};
     const code=layerVisibility+'\n'+intro+'\n'+get('practicePinsAreDecorative')+'\n'+get('setMode')+'\n'+get('dispatchAction')+
-        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});";
+        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});globalThis.afterStop=()=>{setMode('none');service.update({step:firstStep,progress:16,connected:false});};";
     vm.runInNewContext(ts.transpile(code,{target:ts.ScriptTarget.ES2022}),context);
+    if(path==='[data-next]'){
+        const first=root.querySelector('[data-manual]');
+        first.focus();first.onclick({currentTarget:first,detail:0,isTrusted:true});
+        assert.equal(context.mode,'place-station');
+        context.afterStop();for(const notify of observer)notify();
+        ready=!refuseNext;afterInitial=true;
+        if(parked)context.blueprintMemory.summary={points:2};
+    }
     const origin=root.querySelector(path);
+    assert.equal(origin.visible,true);
     if(focusInside)origin.focus();else external.focus();
-    origin.onclick({currentTarget:origin,detail});
+    origin.onclick({currentTarget:origin,detail,isTrusted:trusted});
     for(const notify of observer)notify();
     return {path,focus:active.name,focusLog,focusOptions,mode:context.mode,panel:root.dataset.panel,
-        stopPressed:stop.attrs['aria-pressed'],starterHidden:root.querySelector('first-dispatch')?.hidden??null,work};
+        stopPressed:stop.attrs['aria-pressed'],trackPressed:track.attrs['aria-pressed'],nextLabel:origin.textContent,starterHidden:root.querySelector('first-dispatch')?.hidden??null,work};
 }
 test('owned keyboard Build my own hands focus to visible pressed Stop only after entering placement',()=>{
     const run=simulate('[data-manual]');
@@ -87,4 +105,30 @@ test('pointer, refused, hidden, disabled, or unpressed Stop never cause the manu
 test('explicit briefing dismissal and successful starter still keep their own original focus paths',()=>{
     assert.equal(simulate('[data-dismiss]').focus,'Build');
     assert.equal(simulate('[data-commission]').focus,'Dispatch title');
+});
+
+
+test('visible live dispatch after a partial build transfers only an owned new Stop or Track action',()=>{
+    for(const city of ['bangkok','new-york'])for(const compact of [true,false])for(const stopCount of [1,2]){
+        const opts={city,compact,stopCount};
+        const result=simulate('[data-next]',opts),ordinaryPointer=simulate('[data-next]',{...opts,detail:1});
+        assert.equal(result.starterHidden,true);
+        assert.equal(result.nextLabel,stopCount===1?'Place a station':'Draw a track');
+        assert.equal(result.mode,stopCount===1?'place-station':'draw-track');
+        assert.equal(stopCount===1?result.stopPressed:result.trackPressed,'true');
+        assert.equal(result.focus,stopCount===1?'Stop dock button':'Track dock button');
+        assert.equal(result.focusOptions.at(-1)?.preventScroll,true);
+        assert.equal(ordinaryPointer.focus,'BODY');
+        assert.deepEqual(result.work,ordinaryPointer.work,'focus does not alter map or draft work');
+    }
+});
+test('the live next tool does not steal moved, refused, parked, untrusted, or unavailable focus',()=>{
+    const run=opts=>simulate('[data-next]',{stopCount:2,...opts});
+    assert.equal(run({focusInside:false}).focus,'Map layers');
+    assert.equal(run({movedFocus:true}).focus,'Map layers');
+    assert.equal(run({refuseNext:true}).focus,'Current next step');
+    assert.equal(run({refuseNext:true}).mode,'none');
+    assert.equal(run({parked:true}).focus,'Resume track');
+    assert.equal(run({parked:true}).mode,'none');
+    for(const flags of [{trusted:false},{hiddenTrack:true},{disabledTrack:true},{unpressedTrack:true}])assert.equal(run(flags).focus,'BODY');
 });

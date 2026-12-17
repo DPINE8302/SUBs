@@ -111,7 +111,7 @@ type CohortMode='rail'|'car'|'walk';
 type CohortCounts={denominator:number;counts:Record<CohortMode,number>;percentages:Record<CohortMode,number>|null};
 export type CohortInspector={home:CohortTract;works:readonly CohortTract[];work:CohortTract|null;jobs:number;
     year:number;reverse:boolean;origin:number[];destination:number[];modeled:CohortCounts|null;sampled:CohortCounts|null;
-    walkMeters?:number;driveMeters?:number;driveSeconds?:number;railSeconds?:number;railLegs?:number;};
+    walkMeters?:number;driveMeters?:number;driveSeconds?:number;railSeconds?:number;railLegs?:number;plannedAt?:number;};
 type CohortActions={select:(workId:string,reverse:boolean)=>void;overlay:(mode:CohortMode)=>void;plan:(origin:number[],destination:number[])=>void};
 export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,action:CohortActions){
     if(!d){el.innerHTML='<h3>Travel demand</h3><p class="mode-hint">Select a New York Census demand point on the map.</p>';return;}
@@ -119,6 +119,7 @@ export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,acti
     const modes=[['rail','Transit','#378be5'],['car','Driving','#eb6d70'],['walk','Walking','#49bf7b']] as const;
     const model=d.modeled?.percentages?d.modeled:null;
     const sample=d.sampled?.percentages?d.sampled:null;
+    const asOf=typeof d.plannedAt==='number'&&Number.isFinite(d.plannedAt)&&d.plannedAt>=0?actualTime(d.plannedAt):null;
     const table=(stats:CohortCounts)=>modes.map(([id,label,c])=>{
         const percent=stats.percentages?.[id]??0;
         return `<div class="ai-mode-row"><span>${label}</span><strong>${n(stats.counts[id])} · ${percent.toFixed(1)}%</strong>
@@ -135,8 +136,9 @@ export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,acti
         <label class="ai-cohort-label" for="ai-cohort-direction">Trip direction</label>
         <select id="ai-cohort-direction"><option value="out"${d.reverse?'':' selected'}>Home → work</option><option value="return"${d.reverse?' selected':''}>Work → home</option></select></section>
         <section aria-label="Transportation choices"><h4>Transportation choices</h4>
+        ${asOf?`<p class="mode-hint" data-cohort-as-of>Estimate as of ${asOf} (game time).</p>`:''}
         ${model?table(model):'<p class="mode-hint">Mode shares cannot be inferred for this pair.</p>'}
-        ${model?'<p class="mode-hint">Projection under the current network and fares, not surveyed mode shares.</p>':''}
+        ${model?`<p class="mode-hint">${asOf?'Projection for this estimate’s network and fares':'Projection under the current network and fares'}, not surveyed mode shares.</p>`:''}
         ${sample?`<details><summary>${n(sample.denominator)} mode choices sampled in this game</summary>${table(sample)}</details>`:''}</section>
         <section aria-label="Trip alternatives"><h4>Travel options</h4>
         ${row('Transit',time(d.railSeconds)+(d.railLegs?' · '+d.railLegs+' trains':''))}

@@ -11,7 +11,7 @@ import {departureInterval,estimatedHeadway,MAX_FLEET,INTERVAL_OPTIONS,fleetSize,
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {activeStationService,stationServiceContext} from '../station-service-context.ts';
 import {CityCamera,fitGroundBox} from '../city-camera.ts';
-import {schematicScaleForZoom} from '../map-handoff.ts';
+import {schematicScaleForZoom,streetZoomForScale,captureMapView,sameHandoffCamera} from '../map-handoff.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8'), consoleSrc=readFileSync(new URL('../atlas-console.ts',import.meta.url),'utf8'), css=readFileSync(new URL('../index.css',import.meta.url),'utf8');
 const fn=(source,name)=>{const f=ts.createSourceFile('app.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);const d=f.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert.ok(d,name);return d.getText(f).replace(/^export /,'');};
 assert.match(css,/\.left-panel \.panel-content:not\(\.active\)\{visibility:hidden\}/);
@@ -20,8 +20,12 @@ const mapSource=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf
 const mapAST=ts.createSourceFile('schematic-map.ts',mapSource,ts.ScriptTarget.Latest,true);
 const model=mapAST.statements.find(x=>ts.isClassDeclaration(x)&&x.name?.text==='SchematicMap');
 assert.ok(model);
-const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setSceneView','resize'].map(name=>{const m=model.members.find(x=>x.name?.getText(mapAST)===name);assert.ok(m,name);return m.getText(mapAST);}).join('\n');
+const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setSceneView','resize','unproject','moving',
+ 'invalidateCapturedTap','getCenter','getZoom','getBearing','getPitch','zoomIn','zoomOut','changeZoom','resetView'].map(name=>{const m=model.members.find(x=>x.name?.getText(mapAST)===name);assert.ok(m,name);return m.getText(mapAST);}).join('\n');
 const mapProgram=ts.transpile("globalThis.MapModel=class {"+mapMethods+"}",{target:ts.ScriptTarget.ES2022});
+const keyStart=mapSource.indexOf("        this.canvas.addEventListener('keydown'"),keyEnd=mapSource.indexOf("        this.canvas.addEventListener('pointerup'",keyStart);
+assert.ok(keyStart>=0&&keyEnd>keyStart);
+const keyboard=ts.transpile("globalThis.installKeys=function(){"+mapSource.slice(keyStart,keyEnd)+"}",{target:ts.ScriptTarget.ES2022});
 const program=ts.transpile([
  fn(layerSrc,'visibleLayerControl'),
  ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','focusStationServiceReturn','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopIndex','serviceStopPattern','publishServiceRidership','renderServiceQueues','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
@@ -29,7 +33,7 @@ const program=ts.transpile([
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId,initialStation,counts=null}={}){
- const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
+ const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], resizeCalls=[], state=[], focus=[], keys=new Map();
  class Node{
   constructor(tag='div',panel=null){this.tag=tag;this.ownerDocument=document;this.panel=panel;this.children=[];this.nodes=new Map();this.dataset={};this.style={setProperty:noop};this.attrs={};this.className='';this.markup='';this.presentClass=new Set();this.classList={toggle:(n,on)=>on?this.presentClass.add(n):this.presentClass.delete(n)};}
   set innerHTML(markup){
@@ -89,17 +93,22 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
  service.presentClass.add('active');
  const camera=new CityCamera(), size=[width,610], base=city==='BKK'?[100.540695,13.7454]:[-73.96,40.73];
  camera.update(base,25000,1,0,0,...size);
- const mapCtx={CITY:{longitudeScale:city==='BKK'?1:.78},fitGroundBox,schematicScaleForZoom,clamp:(v,a,b)=>Math.max(a,Math.min(b,v))};
+ const mapCtx={CITY:{longitudeScale:city==='BKK'?1:.78,scale:city==='BKK'?6300:12200},HOME:base,
+  fitGroundBox,schematicScaleForZoom,streetZoomForScale,clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),
+  window:{clearTimeout:noop,setTimeout:()=>1},performance:{now:()=>1}};
  vm.runInNewContext(mapProgram,mapCtx);
  const map=new mapCtx.MapModel();
  Object.assign(map,{camera,center:[...base],pitch:0,bearing:0,scale:25000,scaleMin:1700,scaleMax:370000,canvas:{clientWidth:size[0],clientHeight:size[1]},
  getLayer:()=>true,getSource:id=>id==='stations',setFeatureState:(t,s)=>state.push([t,s]),draw:noop});
+ map.canvas.addEventListener=(k,f)=>keys.set(k,f);
+ vm.runInNewContext(keyboard,mapCtx);mapCtx.installKeys.call(map);
+ const resize=map.resize.bind(map);map.resize=()=>{resizeCalls.push(1);return resize();};
  const fit=map.fitBounds.bind(map);map.fitBounds=(bounds,opts)=>{
   const before=[...map.center], out=fit(bounds,opts);
   calls.push({before,to:[...map.center],scale:map.scale,sw:bounds.sw,ne:bounds.ne});return out;
  };
  const watch=[], toggles=[];
- const ctx={document,indexTrackStops,activeStationService,stationServiceContext,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
+ const ctx={document,indexTrackStops,activeStationService,stationServiceContext,captureMapView,sameHandoffCamera,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
    routePanelSignature:'',stationSignature:'',renderedServiceId:null,simulationRevision:1,mapQueueSignature:'',fleetChangeMessage:'',
    map,nycConnectedChoices:false,mapRidership:false,stationsToggle:{checked:stopsOn},handleLayerToggle:()=>toggles.push('changed'), leftPanelMode:'route-details',panelOpen:true,mode:'none', uiContainer:root,
    routeDetailsPanel:service, stationDetailsPanel:station, journeyPlannerPanel:journey, constructionPanel:build,demandDetailsPanel:demand,leftPanelContainer:left,
@@ -154,7 +163,12 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
  assert.equal(toggles.length,stopsOn?0:1);assert.equal(ctx.stationsToggle.checked,true);
  assert.equal(watch.at(-1)[0],target.id);assert.equal(watch.at(-1)[1],null);
  assert.ok(state.some(([feature,value])=>feature.source==='stations'&&feature.id===target.id&&value.selected));
- return {target,frames,calls,chip,document,focus,heading,external,base,map,ctx,inspect};
+ const key=(name,options={})=>{
+  document.activeElement=map.canvas;
+  const event={key:name,preventDefault(){this.consumed=true;},...options};
+  keys.get('keydown')(event);return event.consumed;
+ };
+ return {target,frames,calls,resizeCalls,chip,document,focus,heading,external,base,map,ctx,inspect,key,watch,state};
 }
 test('owning the keyboard stop chip focuses the actual Sam Yot and Union Square headings without scrolling',()=>{
  for(const [city,layout,width] of [['BKK',blueCorridorLayout(),390],['NYC',nycCorridorLayout(),768]]){
@@ -360,5 +374,41 @@ test('Queues pointer and nonowned actions may scroll, but never move keyboard fo
   const f=setup(blueCorridorLayout(),'BKK',390,{...options,quickJump:{name:'Queues',...options.quickJump}});
   assert.equal(f.active,f[active]);assert.equal(f.scroll,scroll);
   assert.deepEqual(f.focus,[]);
+ }
+});
+
+
+for(const [city,layout,width] of [['BKK',blueCorridorLayout(),390],['NYC',nycCorridorLayout(),1120]]){
+ for(const key of ['ArrowRight','+'])test(city+' preserves the real newer '+key+' pose before a queued Service stop fit',()=>{
+  const f=setup(layout,city,width,{counts:{3:19}});
+  const old=captureMapView(f.map),focus=JSON.stringify(f.focus),watch=JSON.stringify(f.watch),states=JSON.stringify(f.state);
+  assert.equal(f.document.activeElement,f.heading);
+  assert.equal(f.key(key),true);
+  const latest=captureMapView(f.map);
+  assert.ok(old&&latest&&!sameHandoffCamera(old,latest));
+  f.frames.shift()();
+  assert.deepEqual(captureMapView(f.map),latest);
+  assert.equal(f.resizeCalls.length,0);assert.equal(f.calls.length,0);
+  assert.equal(f.ctx.selectedStationId,f.target.id);assert.equal(f.ctx.leftPanelMode,'station-details');
+  assert.strictEqual(f.document.activeElement,f.map.canvas);
+  assert.equal(JSON.stringify(f.focus),focus);assert.equal(JSON.stringify(f.watch),watch);assert.equal(JSON.stringify(f.state),states);
+ });
+}
+
+test('the Service stop fit still runs on no change, an equal net pose, or an unreadable camera',()=>{
+ for(const reason of ['modified key','equal net pose','unreadable latest']){
+  const f=setup(blueCorridorLayout(),'BKK',390);
+  const original=captureMapView(f.map),getZoom=f.map.getZoom;
+  if(reason==='modified key')assert.equal(f.key('ArrowRight',{ctrlKey:true}),undefined);
+  if(reason==='equal net pose'){
+   f.key('ArrowRight');
+   f.map.setSceneView({center:original.center,zoomScale:25000,bearing:original.bearing,pitch:original.pitch});
+   assert.ok(sameHandoffCamera(original,captureMapView(f.map)));
+  }
+  if(reason==='unreadable latest')f.map.getZoom=()=>NaN;
+  const focus=f.document.activeElement;
+  f.frames.shift()();f.map.getZoom=getZoom;
+  assert.equal(f.resizeCalls.length,1,reason);assert.equal(f.calls.length,1,reason);
+  assert.equal(f.ctx.selectedStationId,f.target.id,reason);assert.strictEqual(f.document.activeElement,focus,reason);
  }
 });

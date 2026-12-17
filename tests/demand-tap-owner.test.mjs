@@ -35,7 +35,7 @@ function fixture({nyc=false,open=false,workspace='construction',send=()=>{},samp
     }
     const ctx={map:owner=surface(),mode:'none',panelOpen:open,leftPanelMode:workspace,pendingDemandTap:null,
         selectedDemandPointCoords:open?[-74,40.7]:null,selectedStationId:null,selectedLineId:null,
-        NYC_MODE:nyc,cohortOverlayActive:nyc&&open,cohortRequest:20,demandDetailsPanel,
+        NYC_MODE:nyc,cohortOverlayActive:nyc&&open,cohortRequest:20,cohortRequestRevision:undefined,simulationRevision:1,demandDetailsPanel,
         tracksToggle:{checked:false},stationsToggle:{checked:false},demandToggle:{checked:true},
         tracks:{features:network.lines},lines:{features:network.lines},stations:{features:network.stations},
         SNAP_THRESHOLD:15,matchMedia:()=>({matches:false}),editTrackDraft,

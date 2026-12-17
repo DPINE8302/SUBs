@@ -68,7 +68,23 @@ export function installFirstDispatch(c:FirstDispatchOptions){
         if(stop?.getAttribute('aria-pressed')==='true'&&visibleLayerControl(stop)&&getComputedStyle(stop).visibility==='visible')
             stop.focus({preventScroll:true});
     };
-    next.onclick=()=>{if(state)act(state.step.action);};
+    next.onclick=event=>{
+        const action=state?.step.action;
+        if(!action)return;
+        const tool=action==='stop'?'place-station':action==='track'?'draw-track':null;
+        const owned=tool!==null&&phase==='live'&&!intro.hidden&&event.isTrusted&&event.detail===0&&
+            event.currentTarget===next&&document.activeElement===next&&visibleLayerControl(next)&&getComputedStyle(next).visibility==='visible';
+        const previousTool=parent.dataset.tool;
+        act(action);
+        if(!owned||previousTool===tool||parent.dataset.tool!==tool)return;
+        // This accepted tool hides the card. Move only the focus it just owned.
+        refresh();
+        const active=document.activeElement;
+        if(!intro.hidden||parent.dataset.tool!==tool||(active!==next&&active!==document.body&&active!==null))return;
+        const dock=parent.querySelector<HTMLButtonElement>('button[data-dock-tool="'+tool+'"]');
+        if(dock?.getAttribute('aria-pressed')==='true'&&visibleLayerControl(dock)&&getComputedStyle(dock).visibility==='visible')
+            dock.focus({preventScroll:true});
+    };
     inspect.onclick=()=>act('inspect');
     dismiss.onclick=()=>{const focused=intro.contains(document.activeElement);phase='closed';refresh();if(focused)parent.querySelector<HTMLElement>('#ac-build')?.focus();};
     refresh();

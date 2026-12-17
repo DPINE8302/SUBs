@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {CityCamera,DEG_M} from '../city-camera.ts';
+import {STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
@@ -22,7 +23,7 @@ const code=ts.transpile([
     'const blueprintMemory=new BlueprintMemory(),STATION_BUILD_COST=25000000,clamp=(v,a,b)=>Math.min(b,Math.max(a,v));',
     'const HOME=CITY.center;',part(renderer,'const RIVER:','const LABELS:'),
     'class Simple{canvas=canvas;ctx=paintContext;center=[...start];camera=new CityCamera();scale=58000;pitch=30;bearing=-20;scaleMin=1700;scaleMax=370000;',
-    'gesture=new Map();listeners=new Map();stationLabelTargets=[];pickingPointer="";routeFitTerminals=null;frame=0;layers=[];markers=new Map();',
+    'gesture=new Map();listeners=new Map();stationLabelTargets=[];pickingPointer="";routeFitTerminals=null;frame=0;layers=showStationCores?[{id:"stations-points",source:"stations",layout:{visibility:"visible"}}]:[];markers=new Map();',
     'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}}),querySelector:()=>null}};constructor(){const host=this.host;this.on("click",onMapClick);',
     part(renderer,'        this.observer=new ResizeObserver(()=>this.draw());','        const ui=host.ownerDocument.getElementById'),
     part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
@@ -31,7 +32,8 @@ const code=ts.transpile([
     part(renderer,'    private changeZoom(','    focusJourney():'),
     part(renderer,'    private draw(){','    private paintAtlas('),
     part(renderer,'    private paint(){','    private paintLabels('),
-    'paintLabels(){} drawCityVolumes(){} moving(){} getLayer(id){return id==="lines-main"?{}:undefined;} getSource(){return {setData(){}};} }',
+    'paintLabels(){} drawCityVolumes(){} moving(){} getLayer(id){return id==="lines-main"?{}:this.layers.find(l=>l.id===id);}',
+    'getSource(){return {setData(){}};} displayedStationHeading(){} features(l){return l.source==="stations"?stations.features:[];} state(){return {};} }',
     part(app,'function turfDistance(', '// --- LOGIC ---'),
     part(app,'function payForConstruction(', 'function removePracticeSites('),
     part(app,'function practicePinsAreDecorative(', 'function togglePracticeSites('),
@@ -44,18 +46,18 @@ const code=ts.transpile([
     'park:(points)=>blueprintMemory.suspend({points,undo:[],redo:[],moveHandle:-1}),pins:()=>[journeyOrigin,journeyDestination]};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const copy=v=>JSON.parse(JSON.stringify(v));
-function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse'}={}){
+function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse',showStationCores=false}={}){
     const layout=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
     const start=city==='bangkok'?[100.5022,13.7492]:[-73.9901,40.7362];
     const frame={left:0,top:0,width,height},mapEvents=new Map(),shortcuts=new Map(),packets=[],writes=[],plans=[],frames=[];
-    let resizeObserver;
+    let resizeObserver;const paintArcs=[];
     class El{style={};dataset={};classList={toggle(){}};closest(){return null;}setAttribute(){};addEventListener(n,f){mapEvents.set(n,f);}}
     const canvas=new El(),options=new El(),noop=()=>{};
     Object.assign(canvas,{clientWidth:frame.width,clientHeight:frame.height,getBoundingClientRect:()=>frame,setPointerCapture(){}});
     const stations={type:'FeatureCollection',features:layout.stations},lines={type:'FeatureCollection',features:layout.lines};
     const window={devicePixelRatio:1,setTimeout:()=>1,clearTimeout:noop};
     const ctx={Element:El,BlueprintMemory,CityCamera,CITY:CITY_PROFILES[city],ACTIVE_CITY:city,start,canvas,stations,lines,stationLabelTarget,normalizeProgress,editTrackDraft,
-        window,darkAtlas:()=>false,paintContext:new Proxy({},{get:(self,k)=>self[k]??noop}),
+        window,darkAtlas:()=>false,showStationCores,STATION_DOT_CORE_RADIUS,paintContext:new Proxy({arc:(...args)=>paintArcs.push(args)},{get:(self,k)=>self[k]??noop}),
         requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},ResizeObserver:class{constructor(fn){resizeObserver=fn;}observe(){}},
         CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,buildTrackBtn:new El(),buildStationBtn:new El(),deleteBtn:new El(),
         draftOptionsOpen:()=>false,showPanel:noop,setLeftPanelMode:noop,dismissInspector:noop,renderJourneyPlannerPanel:noop,planJourney:()=>plans.push(1),
@@ -73,7 +75,7 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse'}={}){
         const event={key,isTrusted:true,target:canvas,preventDefault(){this.defaultPrevented=true;},...attrs};
         mapEvents.get('keydown')(event);return event.defaultPrevented;
     };
-    return {p,key,cameraKey,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame};
+    return {p,key,cameraKey,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame,paintArcs};
 }
 const expectedCharge={type:'BUILD_INFRASTRUCTURE',payload:{cost:25e6}};
 function unchanged(f){
@@ -261,4 +263,62 @@ test('the old tap does not consume the chosen Journey endpoint after a real keyb
     f.flush();f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
     assert.deepEqual(copy(f.p.pins()),[null,{type:'Point',coordinates:current}]);
     assert.deepEqual(f.plans,[1]);unchanged(f);
+});
+
+
+for(const [city,width,height,pointerType,name] of [
+    ['bangkok',390,740,'touch','BL30 Sam Yot'],['new-york',1120,680,'mouse','14 St-Union Sq'],
+])test(city+' fresh Stop tap cannot buy from an unpainted keyboard projection',()=>{
+    for(const paintWhileHeld of [false,true]){
+        const f=fixture(city,{width,height,pointerType,showStationCores:true}),map=f.p.map;
+        const stop=f.stations.features.find(s=>s.properties.name===name);
+        const {x,y}=map.project(stop.geometry.coordinates);
+        const paintsAt=(px,py)=>f.paintArcs.some(a=>a[2]===STATION_DOT_CORE_RADIUS&&Math.hypot(a[0]-px,a[1]-py)<.000001);
+        assert.ok(paintsAt(x,y),'the old completed station-points paint shows this exact real stop');
+        f.key('s');f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);unchanged(f);
+        assert.equal(f.p.mode(),'place-station');
+        f.cameraKey('ArrowRight');assert.equal(f.frames.length,1);
+        assert.deepEqual(copy(map.paintedTapViewport),[width,height]);assert.ok(paintsAt(x,y));
+        const future=tapPosition(f,x,y);
+        assert.ok(metroDistance(f,future,stop.geometry.coordinates)>115);
+        f.pointer('pointerdown',x,y);
+        if(paintWhileHeld){f.paintArcs.length=0;f.flush();}
+        f.pointer('pointerup',x,y);unchanged(f);
+        if(!paintWhileHeld){f.paintArcs.length=0;f.flush();}
+        const actual=map.project(stop.geometry.coordinates);
+        assert.ok(paintsAt(actual.x,actual.y));assert.ok(!paintsAt(x,y));
+        f.pointer('pointerdown',actual.x,actual.y);f.pointer('pointerup',actual.x,actual.y);
+        unchanged(f);
+        f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
+        assert.equal(f.stations.features.length,7);
+        assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),future);
+        assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    }
+});
+
+test('returning to the displayed pose before paint and a DPR-only paint keep a genuinely current fresh tap usable',()=>{
+    const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+    f.key('s');
+    const map=f.p.map,view={center:[...map.center],zoomScale:map.scale,pitch:map.pitch,bearing:map.bearing};
+    f.cameraKey('ArrowRight');map.setSceneView(view);
+    f.window.devicePixelRatio=2;f.resize(390,740);
+    const x=237,y=327,expected=tapPosition(f,x,y);assert.equal(f.frames.length,1);
+    f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
+    assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),expected);
+    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+});
+
+test('an unpainted keyboard movement does not stop ordinary drag or pinch capture',()=>{
+    for(const pinch of [false,true]){
+        const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+        f.key('s');f.cameraKey('ArrowRight');
+        const before=cameraPose(f.p.map);assert.equal(f.frames.length,1);
+        f.pointer('pointerdown',183,363,3);
+        if(pinch)f.pointer('pointerdown',227,371,4);
+        f.pointer('pointermove',pinch?270:233,386,pinch?4:3);
+        assert.notDeepEqual(cameraPose(f.p.map),before);
+        if(pinch)f.pointer('pointerup',270,386,4);
+        f.pointer('pointerup',pinch?183:233,pinch?363:386,3);
+        unchanged(f);assert.equal(f.p.map.gesture.size,0);
+    }
 });
