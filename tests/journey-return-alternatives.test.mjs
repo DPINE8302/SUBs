@@ -57,8 +57,10 @@ const lifecycle=ts.transpile([
     part('function hasDrawableJourneyPath(', 'function renderJourneyPlannerPanel('),
     'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel;let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
     part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
-    part('    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){', '    const example=demoCoordinates'),
+    part('    const currentOrdinaryRoadPins=', '    const example=demoCoordinates'),
     'witness.render(resultHtml+'+JSON.stringify(clearMarkup+endpointFindMarkup)+');',clearBinding,
+    part("    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');", "    const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');"),
+    part("    const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');", '    const alternativeFit='),
     part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
     '}',
     'function receive(type,payload){if(false){',
@@ -81,7 +83,7 @@ function view({city,journey,drive,walk,origin,destination,lines=[],stations=[]})
                 focus(opts){focus.push(key);this.focusOpts=opts;document.activeElement=this;}});
         }
         for(const match of html.matchAll(/<(button|p) ([^>]+)>([^<]*)<\/(?:button|p)>/g)){
-            const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,focus(options){focus.push(label);this.focusOpts=options;document.activeElement=this;}};
+            const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,dataset:{},focus(options){focus.push(label);this.focusOpts=options;document.activeElement=this;}};
             for(const key of attrs.matchAll(/(data-[\w-]+)(?:="([^"]+)")?/g)){
                 const selector='['+key[1]+(key[2]?'="'+key[2]+'"':'')+']';
                 if(selector===this.hideEndpoint)node.hidden=true;
@@ -1059,6 +1061,7 @@ test('native keyboard Clear keeps focus on its visible replacement and never cha
 
 
 const armedPickLifecycle=ts.transpile([
+    part('function practicePinsAreDecorative(', 'function togglePracticeSites('),
     part('function setLeftPanelMode(', 'function handleFinishLineClick('),
     part('function nearestBuildStation(', 'function removableMapHit('),
     part('function onMapClick(', 'async function handleSaveApiConfig('),
@@ -1074,7 +1077,7 @@ function mountedPick(plan,network){
     Object.assign(f.ctx,{
         map:{getLayer:()=>true,getCanvas:()=>canvas,project:point,queryRenderedFeatures:()=>[]},
         stations:{features:network.stations},stationsToggle:{checked:true},SNAP_THRESHOLD:15,
-        panelOpen:true,leftPanelMode:'journey-planner',ARL_MODE:false,matchMedia:()=>({matches:false}),
+        panelOpen:true,leftPanelMode:'journey-planner',ARL_MODE:false,practiceMarkers:[],matchMedia:()=>({matches:false}),
         clearStationService:()=>false,selectStationForInspection:id=>selected.push(id),setSelectedLine:noop,
         clearStationHover:noop,startNycConstructionSurvey:noop,updateDraftOptionsToggle:noop,updateDrawingUIState:noop,
         blueprintMemory:{summary:null},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,costDisplay:null,
@@ -1136,5 +1139,122 @@ test('explicit Clear disarms either active Journey map pick for pointer and keyb
         assert.equal(f.ctx.mode,mode);assert.equal(f.ctx.drawingLinePoints,draft);assert.equal(f.canvas.style.cursor,cursor);
         assert.equal(f.document.activeElement,f.controls.get('#clear-journey-btn'));
         assert.equal(f.requests.length,0);
+    }
+});
+test('opt-in roads can finish independently of rail for the current ordinary Journey pins', {timeout:15000}, async()=>{
+    const compare='[data-compare-driving]',toggle='[data-toggle-driving]';
+    for(const [city,layout,start,end,first] of [
+        ['bangkok',blueCorridorLayout(),0,4,'road'],
+        ['new-york',nycCorridorLayout(),0,2,'rail'],
+    ]){
+        const origin=layout.stations[start].geometry.coordinates,destination=layout.stations[end].geometry.coordinates;
+        let roads=0,releaseWalk,releaseDrive,walkStarted,roadStarted;
+        const didWalkStart=new Promise(resolve=>walkStarted=resolve),didRoadStart=new Promise(resolve=>roadStarted=resolve);
+        const isWalk=path=>/(bangkok-walk\.json|nyc-walk\.pack)\.gz$/.test(path);
+        const isRoad=path=>/-drive\.json\.gz$/.test(path);
+        const worker=engine(city,layout,(url,packaged)=>{
+            const path=url.pathname;
+            if(isWalk(path)){
+                walkStarted();
+                if(first==='road')return new Promise(resolve=>{releaseWalk=()=>resolve(packaged());});
+            }
+            if(isRoad(path)){
+                roads++;roadStarted();
+                if(first==='rail')return new Promise(resolve=>{releaseDrive=()=>resolve(packaged());});
+            }
+            return packaged();
+        });
+        const f=view({city,journey:null,origin,destination,lines:layout.lines,stations:layout.stations}),{ctx}=f;
+        ctx.CAREER_MODE=city==='new-york';
+        f.planJourney();f.resumeTripView();
+        assert.equal(ctx.tripChecking,true);
+        assert.equal(roads,0);
+        assert.deepEqual(f.requests.map(m=>m.type),['PLAN_JOURNEY']);
+        assert.ok(!f.controls.has('[data-compare-walk]'),'full walking keeps its prior availability');
+        const railPending=worker('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.requests[0].payload);
+        await didWalkStart;
+        const choice=f.controls.get(compare);
+        assert.equal(choice?.label,'Compare a car trip');
+        f.document.activeElement=choice;choice.onclick();
+        const pending=f.controls.get(compare);
+        assert.equal(pending.label,'Finding mapped car route…');
+        assert.match(pending.attrs,/aria-disabled="true"/);
+        assert.equal(f.document.activeElement,pending);
+        pending.onclick();
+        assert.deepEqual(f.requests.map(m=>m.type),['PLAN_JOURNEY','PLAN_DRIVE'],'no duplicate request or rail retry');
+        const roadPending=worker('PLAN_DRIVE','DRIVE_PLAN_RESULT',f.requests[1].payload);
+        await didRoadStart;
+        const acceptRoad=async()=>{
+            const result=await roadPending;
+            assert.equal(result.road.state,'routed');assert.ok(result.road.meters>2000);
+            f.receive('DRIVE_PLAN_RESULT',result);
+            const show=f.controls.get(toggle);
+            assert.equal(f.document.activeElement,show);assert.equal(show.focusOpts.preventScroll,true);
+            show.onclick();
+            assert.equal(f.layers['journey-road'][0].geometry.coordinates,result.road.coords);
+            return result;
+        };
+        const acceptRail=async()=>{
+            const result=await railPending;
+            assert.ok(result.route?.legs.length);
+            f.receive('JOURNEY_PLAN_RESULT',result);
+            assert.equal(ctx.journeyResult,result);assert.equal(ctx.tripChecking,false);
+            return result;
+        };
+        let road,rail;
+        if(first==='road'){
+            road=await acceptRoad();
+            assert.equal(ctx.tripChecking,true,'a road result never marks rail complete');
+            assert.equal(f.counts().rail,0);
+            releaseWalk();
+            rail=await acceptRail();
+            assert.equal(f.document.activeElement,f.controls.get(toggle),'rail preserves newer focus on the shown road');
+            assert.equal(f.document.activeElement.focusOpts.preventScroll,true);
+        }else{
+            rail=await acceptRail();
+            assert.equal(ctx.drivePending,true);
+            assert.equal(f.document.activeElement,f.controls.get(compare),'rail preserves the in-flight road opener');
+            assert.equal(f.document.activeElement.focusOpts.preventScroll,true);
+            releaseDrive();
+            road=await acceptRoad();
+        }
+        assert.equal(roads,1);
+        assert.deepEqual(f.counts(),{rail:1,road:1,walk:0});
+        assert.deepEqual(f.requests.map(m=>m.type),['PLAN_JOURNEY','PLAN_DRIVE']);
+
+        // Clear, then submit the same coordinates as a new lineage.
+        f.clearJourney();
+        assert.ok(!f.controls.has(compare));
+        ctx.journeyOrigin={coordinates:origin};ctx.journeyDestination={coordinates:destination};
+        f.planJourney();f.resumeTripView();
+        f.controls.get(compare).onclick();
+        const external={isConnected:true};f.document.activeElement=external;
+        f.receive('JOURNEY_PLAN_RESULT',rail);f.receive('DRIVE_PLAN_RESULT',road);
+        assert.equal(f.document.activeElement,external);
+        assert.equal(ctx.journeyResult,null);assert.equal(ctx.driveResult,undefined);
+        assert.equal(ctx.tripChecking,true);assert.equal(ctx.drivePending,true);
+        assert.deepEqual(f.counts(),{rail:0,road:0,walk:0});
+        assert.deepEqual(f.requests.map(m=>m.type),['PLAN_JOURNEY','PLAN_DRIVE','PLAN_JOURNEY','PLAN_DRIVE']);
+    }
+});
+
+test('the early road action requires both current owned pins and preserves the ARL and Rush availability rules',()=>{
+    const layout=nycCorridorLayout(),origin=layout.stations[0].geometry.coordinates,destination=layout.stations[2].geometry.coordinates;
+    const compare='[data-compare-driving]';
+    for(const variant of ['partial','foreign pair','closed','historical','rush']){
+        const f=view({city:'new-york',journey:null,origin,destination,lines:layout.lines,stations:layout.stations});
+        if(variant==='partial')f.ctx.journeyDestination=null;
+        if(variant==='foreign pair')f.ctx.groundPair=JSON.stringify(['new-york',destination,origin]);
+        if(variant==='closed')f.ctx.panelOpen=false;
+        if(variant==='historical')f.ctx.ARL_MODE=true;
+        if(variant==='rush')f.ctx.RUSH_MODE=true;
+        f.resumeTripView();
+        assert.ok(!f.controls.has(compare),variant);
+        assert.deepEqual(f.requests,[],variant);
+        if(variant==='historical'||variant==='rush'){
+            f.ctx.journeyResult={reason:'No connected rail trip.'};
+            f.resumeTripView();
+            assert.equal(f.controls.has(compare),variant==='historical','only ARL retains its existing post-rail road action');
+        }
     }
 });

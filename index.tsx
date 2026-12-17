@@ -68,7 +68,7 @@ const PRACTICE_SITES = [
     { name: 'West practice stop', label: 'A', center: [100.5304, 13.7443] as [number,number] },
     { name: 'East practice stop', label: 'B', center: [100.5409, 13.7502] as [number,number] },
 ];
-let practiceMarkers: Array<{remove:()=>void}> = [];
+let practiceMarkers: Array<{button:HTMLButtonElement;remove:()=>void}> = [];
 let demoButton: HTMLButtonElement;
 let sixButton: HTMLButtonElement;
 let expressDemoButton:HTMLButtonElement;
@@ -555,9 +555,14 @@ function removePracticeSites() {
         practiceButton.setAttribute('aria-pressed','false');
     }
 }
+function practicePinsAreDecorative(){
+    return mode==='set-origin'||mode==='set-destination'||mode==='delete';
+}
+
 function togglePracticeSites() {
     if (practiceMarkers.length) { removePracticeSites(); return; }
-    if (!map?.getSource('stations')) return;
+    const owner=map;
+    if (!owner?.getSource('stations')) return;
     practiceMarkers = PRACTICE_SITES.map(site => {
         const pin = document.createElement('button');
         pin.type = 'button';
@@ -565,16 +570,21 @@ function togglePracticeSites() {
         pin.textContent = site.label;
         pin.title = site.name;
         pin.setAttribute('aria-label', site.name);
+        pin.inert=practicePinsAreDecorative();
         pin.addEventListener('click', event => {
+            // A disabled guide or a retired marker cannot turn another tool into a paid build.
+            if(practicePinsAreDecorative()||map!==owner||!pin.isConnected||pin.inert)return;
             event.preventDefault();
             event.stopPropagation();
             if (mode !== 'place-station' && mode !== 'draw-track') setMode('place-station');
             onMapClick({
-                point: map.project(site.center),
+                point: owner.project(site.center),
                 lngLat: {lng:site.center[0],lat:site.center[1]}
             });
         });
-        return map instanceof SchematicMap ? map.addMarker(pin,site.center) : new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(map);
+        const marker=owner instanceof SchematicMap ? owner.addMarker(pin,site.center) :
+            new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(owner);
+        return {button:pin,remove:()=>marker.remove()};
     });
     practiceButton.textContent = 'Hide practice stops';
     practiceButton.setAttribute('aria-pressed','true');
@@ -1438,6 +1448,8 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
 
     if(mode!==newMode||intent==='resume')map.invalidateCapturedTap?.();
     mode = newMode;
+    const decorative=practicePinsAreDecorative();
+    for(const {button} of practiceMarkers)button.inert=decorative;
     if(mode==='draw-track')startNycConstructionSurvey();
     if(mode!=='none'&&!(mode==='draw-track'&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:901px)').matches))showPanel(false);
     const cursorMap: { [key in Mode]?: string } = {
@@ -1788,7 +1800,12 @@ function journeyComparisonButton(mode:JourneyGraph){
 function focusedJourneyComparison(){
     const active=document.activeElement;
     for(const mode of ['drive','walk'] as const){
-        if(active&&active===journeyComparisonButton(mode))return mode;
+        const button=journeyComparisonButton(mode);
+        if(!button||active!==button)continue;
+        // A new pair can already expose a road button while rail is pending.
+        // Do not transfer focus from the previous pair's comparison to it.
+        if(mode==='walk'||groundPair!==undefined&&button.dataset.journeyRoadPair===groundPair&&
+            groundPair===groundComparisonPair())return mode;
     }
     return undefined;
 }
@@ -3761,7 +3778,10 @@ function renderJourneyPlannerPanel() {
             <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:timing?'':route.legs.some(l=>l.scheduledBoarding!==undefined)?'Times shown beside a leg are estimated from planned terminal slots.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
-    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){
+    // Road routing uses the accepted pins, not the rail planner's walking pack.
+    const currentOrdinaryRoadPins=hasBoth&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='journey-planner'&&
+        groundPair!==undefined&&groundPair===groundComparisonPair();
+    if(hasBoth&&(currentOrdinaryRoadPins||journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){
         let carInfo='';
         if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
@@ -3817,7 +3837,10 @@ function renderJourneyPlannerPanel() {
             replacement.focus({preventScroll:true});
     };
     const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');
-    if(compare)compare.onclick=requestDrive;
+    if(compare){
+        if(groundPair!==undefined)compare.dataset.journeyRoadPair=groundPair;
+        compare.onclick=requestDrive;
+    }
     const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');
     if(walking)walking.onclick=requestFullWalk;
     const walkToggle=container.querySelector<HTMLButtonElement>('[data-toggle-fullwalk]');

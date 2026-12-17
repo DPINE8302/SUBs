@@ -27,6 +27,8 @@ const app=ts.transpile([
    part('function draftOptionsOpen()', 'function selectStationForInspection('),
    part('function dismissInspector()', 'function renderStationDetails('),
    part('function renderMapActions()', 'function setLeftPanelMode('),
+   part('function practicePinsAreDecorative(', 'function togglePracticeSites('),
+    'const practiceMarkers=[];',
    part('function setMode(', 'function handleFinishLineClick('),
    part('function refreshDraftEditor()', 'function handleCancelDrawClick('),
    part('function updateRidershipVisibility()', 'function addPlaybackControls('),
