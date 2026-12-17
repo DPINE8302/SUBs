@@ -105,7 +105,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,
     clearStationService:noop,selectStationForInspection:noop,setSelectedLine:noop,mode:'none',watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
     renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside||finishing&&complete?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
-    setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,
+    setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,cashflowDisplay:null,
     loadScenario(layout){send('UPDATE_NETWORK',{...layout,revision:++cx.simulationRevision,persist:false});},
     simulationWorker:{postMessage(m){commands.push(m.type);send(m.type,m.payload);}},
  };

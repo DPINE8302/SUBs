@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
+import {nycInterchanges,NYC_PLATFORM} from '../nyc-interchanges.ts';
+import {NYC_Q_HEADER} from '../nyc-q-corridor.ts';
+import {stationQueueHeadline,stationLive} from '../atlas-inspector-views.ts';
+
+const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
+const app=read('index.tsx'),layers=read('layers-focus.ts');
+const slice=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
+const code=ts.transpile([
+    slice(app,'const unionL=','const usesUnion='),
+    slice(app,'function nycLayoutInterchanges(){','function refreshSix(){'),
+    slice(app,'function turfDistance(','function updateDataSource('),
+    slice(app,'function escapeHtml(', 'function changeFleet('),
+    slice(app,'function serviceName(', 'function createExpress('),
+    slice(app,'let inspectorTelemetry:', 'function draftOptionsOpen('),
+    slice(app,'function selectStationForInspection(','function stationServiceStop('),
+    slice(app,'function renderStationDetails(){','function ownsCompactRemoveFocus'),
+    layers.slice(layers.indexOf('function visibleLayerControl')),
+    'function observe(payload){',
+    slice(app,'            if(payload.revision!==simulationRevision)return;\n            // A watch for the previous tab', "        } else if(type==='NYC_EXTENDED_UNAVAILABLE')"),
+    '}', 'globalThis.p={renderStationDetails,observe};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+
+function fixture({ny=false,nullBlur=false,sourceInvisible=false,resultInvisible=false,resultHidden=false,
+                   holdActivation=false,externalDuringPaint=false,sourceHidden=false,changeWorkspace=false,staleSelection=false}={}){
+    const l=ny?nycCorridorLayout():blueCorridorLayout(),six=ny?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
+    const stations={features:[...l.stations,...six.stations]},lines={features:[...l.lines,...six.lines]};
+    const watched=[],highlights=[],focus=[],scene=[],root={hidden:false};let active=null,writes=0;
+    class Node{
+        constructor(name,options={}){this.name=name;this.visibility=options.visibility??'visible';this.hidden=!!options.hidden;
+            this.isConnected=true;this.dataset={};this.disabled=false;this.textContent=name;}
+        getClientRects(){return this.isConnected?[{width:44,height:22}]:[];}
+        closest(){return this.hidden||root.hidden?root:null;}
+        querySelector(){return null;}
+        focus(opts){focus.push([this.name,{...opts}]);active=this;}
+    }
+    class Button extends Node{}
+    const body=new Node('BODY'),outside=new Button('Map layers');
+    const document={body,get activeElement(){return active;}};active=body;
+    let heading,rows,plan,observed,count,caption,html='';
+    const containsOld=el=>!!rows&&[heading,plan,observed,count,caption,...rows].includes(el);
+    const panel={scrollTop:120,querySelector(q){return {'[data-station-heading]':heading,'.sf-plan':plan,'[data-observed-station]':observed,
+        '[data-station-queue]':count,'[data-station-queue-label]':caption}[q]??null;},
+        querySelectorAll(q){return q==='[data-nearby-station]'?rows:[];},
+        get innerHTML(){return html;},
+        set innerHTML(value){
+            html=value;const rebuilding=writes++>0;
+            if(rows&&!holdActivation){
+                const missing=containsOld(active);
+                for(const n of [heading,plan,observed,count,caption,...rows])n.isConnected=false;
+                if(missing)active=nullBlur?null:body;
+            }
+            if(rebuilding&&externalDuringPaint)active=outside;
+            if(rebuilding&&changeWorkspace)ctx.leftPanelMode='construction';
+            if(rebuilding&&staleSelection)ctx.selectedStationId=1;
+            const title=html.match(/<h3 tabindex="-1" data-station-heading>([^<]+)<\/h3>/)[1];
+            heading=new Node(title,{visibility:rebuilding&&resultInvisible?'hidden':'visible',hidden:rebuilding&&resultHidden});
+            rows=[...html.matchAll(/data-nearby-station="(\d+)"><span>([^<]+)<small>([^<]+)/g)].map(([,i,name,sub])=>{
+                const btn=new Button(name,{visibility:!rebuilding&&sourceInvisible?'hidden':'visible',hidden:!rebuilding&&sourceHidden});
+                btn.caption=sub;btn.dataset.nearbyStation=i;return btn;
+            });
+            plan=new Button('Plan a trip from here');observed=new Node('live');observed.ownerDocument=document;
+            count=new Node('');caption=new Node('Count pending');
+        }};
+    const ctx={document,HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
+        selectedStationId:3,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
+        NYC_MODE:ny,ARL_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,stationQueueHeadline,stationLive,
+        simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
+        map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
+            fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
+        showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){}};
+    vm.runInNewContext(code,ctx);ctx.p.renderStationDetails();
+    return {ctx,panel,watched,highlights,scene,focus,outside,body,get active(){return active;},get rows(){return rows;},get title(){return heading;},
+        key(btn,{detail=0,trust=true,target=btn,owner=btn}={}){
+            active=owner;btn.onclick({isTrusted:trust,detail,currentTarget:target});
+        }};
+}
+
+for(const ny of [false,true])test((ny?'NYC actual 3-min platform transfer':'Bangkok actual 873 m Nearby row')+' hands an owned keyboard press to its new heading without a map move',()=>{
+    const f=fixture({ny,nullBlur:ny});
+    assert.equal(f.title.name,ny?'14 St-Union Sq':'BL30 Sam Yot');
+    const name=ny?'14 St-Union Sq (6)':'BL31 Sanam Chai',to=f.rows.find(n=>n.name===name);
+    assert.ok(to);assert.equal(to.caption,ny?'MTA platform link · 3 min':'873 m straight-line');
+    const next=f.ctx.stations.features.find(n=>n.properties.name===name).id;
+    assert.deepEqual(f.watched,[['WATCH_INSPECTOR',{stationId:3}]]);
+    f.key(to);
+    assert.equal(to.isConnected,false);assert.equal(f.ctx.selectedStationId,next);
+    assert.equal(f.title.name,name);assert.equal(f.active,f.title);assert.equal(f.panel.scrollTop,0);
+    assert.deepEqual(f.focus,[[name,{preventScroll:true}]]);
+    assert.deepEqual(f.highlights,[[3,false],[next,true]]);
+    assert.deepEqual(f.watched,[['WATCH_INSPECTOR',{stationId:3}],['WATCH_INSPECTOR',{stationId:next}]]);
+    const payload=(id,rev,waiting)=>({revision:rev,at:25320,station:{id,waiting,byLine:{},recent:[],upcoming:[]}});
+    f.ctx.p.observe(payload(3,8,0));assert.equal(f.panel.querySelector('[data-station-queue-label]').textContent,'Count pending');
+    f.ctx.p.observe(payload(next,7,9));assert.equal(f.panel.querySelector('[data-station-queue-label]').textContent,'Count pending');
+    f.ctx.p.observe(payload(next,8,2));assert.equal(f.panel.querySelector('[data-station-queue]').textContent,'2');
+    assert.deepEqual(f.focus,[[name,{preventScroll:true}]],'worker refresh does not move station heading focus');
+    assert.deepEqual(f.scene,[]);
+});
+
+test('Nearby does not commandeer pointer, untrusted, hidden, unrelated or externally moved focus',()=>{
+    const cases=[
+        ['pointer',{},(f,b)=>({detail:1})],['untrusted',{},(f,b)=>({trust:false})],
+        ['unowned focus',{},f=>({owner:f.outside})],['different action',{},f=>({target:f.outside})],
+        ['external focus during render',{externalDuringPaint:true}],['old button retained',{holdActivation:true}],
+        ['source visibility hidden',{sourceInvisible:true}],['source has hidden ancestor',{sourceHidden:true}],
+        ['new heading visibility hidden',{resultInvisible:true}],['new heading has hidden ancestor',{resultHidden:true}],
+        ['workspace changes during render',{changeWorkspace:true}],['station superseded during render',{staleSelection:true}],
+        ['closed before click',{},f=>{f.ctx.panelOpen=false;return {}; }],
+    ];
+    for(const [name,options,settings] of cases){
+        const f=fixture(options),b=f.rows.find(x=>x.name==='BL31 Sanam Chai');
+        f.key(b,settings?.(f,b)??{});
+        assert.deepEqual(f.focus,[],name);assert.deepEqual(f.scene,[],name);
+        if(name==='unowned focus'||name==='external focus during render')assert.equal(f.active,f.outside);
+    }
+});
