@@ -31,7 +31,13 @@ import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, read
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
-import { serviceObjective, connectedTrackCount } from './first-service';
+import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
+import type { DispatchAction, StarterResult } from './first-service';
+import {terminalSummary,departureTiming} from './dispatch-summary';
+import type {DispatchReliability} from './dispatch-summary';
+import {manualSaveKey,manualSaveMessage} from './save-shortcut';
+import type {SaveOutcome} from './save-shortcut';
+import {trackGuidance} from './track-guidance';
 import {STARTER_LOCAL_TRAINS} from './operating-lab';
 import { surveyCaption, QUOTE_FORMATTER } from './construction-quote';
 import { surveyClient } from './construction-survey-client';
@@ -53,6 +59,7 @@ let blueCorridorButton:HTMLButtonElement;
 let blueCorridorError:HTMLElement;
 let mapModeButton: HTMLButtonElement;
 let missionMarkup: HTMLDivElement;
+let dispatchGuide:ReturnType<typeof installAtlasConsole>;
 let practiceButton: HTMLButtonElement;
 let completedSessionTrips = 0;
 let missionSignature = '';
@@ -104,7 +111,8 @@ const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: 
 let stationRidership: { [key: string]: number } = {};
 let lineRidership: { [key: string]: number } = {};
 type ServiceStats={active:number;retiring:number;headway?:number|null;platformWait?:number|null;missed?:number;signalHeld?:number;signalSeconds?:number;runningLimited?:number;
-    recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number}>};
+    dispatchReliability?:DispatchReliability;
+    recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
 let routePanelSignature = '';
 let mapQueueSignature = '';
@@ -333,7 +341,9 @@ function updateCostDisplay() {
     const notes=document.querySelector<HTMLElement>('[data-site-survey]');
     if(notes)notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+(q.crossing.coverage==='inside'?'':' Unmapped water impacts are unknown.'):
         'Only placed points are billed. The cursor is a guide.';
-    if(mapPrice){mapPrice.textContent=blocked?'Water crossing blocked':pending?'Surveying…':hasLine?(over?'Over budget · ':'')+formatCurrency(q.total):'No track yet';
+    const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:seekAlignment().problems[0],
+        waterBlocked:blocked,surveyPending:pending,overBudget:over,ready:review.ready});
+    if(mapPrice){mapPrice.textContent=guidance.priceLabel||formatCurrency(q.total);
         mapPrice.title=costDisplay.textContent+(hasLine?' · '+surveyCaption(q):'');}
     const angles=document.querySelector<HTMLElement>('[data-alignment-review]');
     if(angles)angles.textContent=hasLine?[
@@ -341,8 +351,13 @@ function updateCostDisplay() {
         ...seekAlignment().curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${Math.round(c.speedKph)} km/h modeled, radius ${Math.round(c.radiusMeters)} m.`),
         ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
     ].slice(0,7).join(' '):'';
-    if(finishLineBtn)finishLineBtn.disabled=!hasLine||!review.ready||over;
-    if(quickFinish)quickFinish.disabled=(!hasLine||!review.ready||over);
+    const blockedFinish=guidance.reason!=='ready';
+    if(finishLineBtn)finishLineBtn.disabled=blockedFinish;
+    if(quickFinish)quickFinish.disabled=blockedFinish;
+    if(mode==='draw-track'){
+        if(modeHint&&modeHint.textContent!==guidance.instructions)modeHint.textContent=guidance.instructions;
+        if(mapHint&&mapHint.textContent!==guidance.instructions)mapHint.textContent=guidance.instructions;
+    }
 
 }
 
@@ -350,13 +365,13 @@ function currentLayout(): Layout {
     return normalizeLayout({ lines: lines.features, stations: stations.features });
 }
 
-function storeLayout() {
-    if (!draftStatus||suppressSave) return;
+function storeLayout():SaveOutcome {
+    if (!draftStatus||suppressSave) return 'skipped';
     try {
         const remote = loadDraft(localStorage);
         if (remote && remote.savedAt > lastSavedTimestamp) {
             draftStatus.textContent = 'A newer layout was saved in another tab. Export this one before refreshing.';
-            return;
+            return 'updated-elsewhere';
         }
         const savedAt = Math.max(lastSavedTimestamp + 1, Date.now());
         saveDraft(localStorage, currentLayout(), simulationProgress, savedAt);
@@ -364,9 +379,18 @@ function storeLayout() {
         lastProgressSave = Date.now();
         savedMinute = Math.floor(simulationProgress.simTime / 60);
         draftStatus.textContent = 'Layout, balance, and clock saved on this device.';
+        return 'saved';
     } catch {
         draftStatus.textContent = 'Could not save to this browser. Use Export to keep a copy.';
+        return 'unavailable';
     }
+}
+
+function runManualSave(){
+    const result=storeLayout();
+    const message=manualSaveMessage(result,drawingLinePoints.length);
+    draftStatus.textContent=message;
+    showBanner(message,'metro-manual-save',result==='saved'?'info-banner':'error-banner',result==='saved'?6000:12000);
 }
 
 function updateProgressDisplay() {
@@ -472,16 +496,18 @@ function startDemo(express=false) {
     renderFirstService();
 }
 
-function startNewYork(){
-    if(!NYC_MODE||!map?.getSource('lines')||lines.features.length||stations.features.length)return;
+function startNewYork():StarterResult{
+    const fail=(message:string):StarterResult=>{if(modeHint)modeHint.textContent=message;return {built:false,message};};
+    if(!NYC_MODE||!map?.getSource('lines'))return fail('The map is not ready yet.');
+    if(lines.features.length||stations.features.length)return fail('This starter needs an empty New York layout. Your existing layout was kept.');
     try{
         const current=loadDraft(localStorage);
         if(current&&(current.savedAt>lastSavedTimestamp||current.layout.lines.length||current.layout.stations.length)){
-            modeHint.textContent='New York already has a newer save. Refresh to load it.';return;
+            return fail('New York already has a newer save. Refresh to load it.');
         }
-    }catch{modeHint.textContent='Could not check the New York save; nothing was replaced.';return;}
-    if(nycDemandState!=='ready'){modeHint.textContent='Wait for the New York demand pack to load.';return;}
-    if(NYC_CORRIDOR_COST>simulationProgress.budget){modeHint.textContent='Not enough construction funds for this route.';return;}
+    }catch{return fail('Could not check the New York save; nothing was replaced.');}
+    if(nycDemandState!=='ready')return fail('The New York commute data is not ready. Nothing was charged.');
+    if(NYC_CORRIDOR_COST>simulationProgress.budget)return fail('Not enough construction funds for this route.');
     const layout=nycCorridorLayout();
     setPlaying(false);
     payForConstruction(NYC_CORRIDOR_COST);
@@ -489,6 +515,7 @@ function startNewYork(){
     if(mode!=='none')setMode('none');
     fitCityCorridor();
     setPlaying(true);
+    return {built:true};
 }
 const unionL=[...NYC_PLATFORM.L03],unionSix=[...NYC_PLATFORM[635]];
 const samePoint=(a:number[],b:number[])=>Math.abs(a[0]-b[0])<1e-7&&Math.abs(a[1]-b[1])<1e-7;
@@ -617,21 +644,21 @@ function canStartBlueCorridor() {
     return !NYC_MODE && !RUSH_MODE && !ARL_MODE && !lines.features.length && !stations.features.length && mode==='none';
 }
 
-function startBlueCorridor() {
-    if (!canStartBlueCorridor() || !map?.getSource('lines')) return;
+function startBlueCorridor():StarterResult {
+    const fail=(message:string):StarterResult=>{blueCorridorError.textContent=message;return {built:false,message};};
+    if (!map?.getSource('lines')) return fail('The map is not ready yet.');
+    if (!canStartBlueCorridor()) return fail('This starter needs an empty Bangkok layout. Your existing layout was kept.');
+    blueCorridorError.textContent='';
     try {
         const saved=loadDraft(localStorage);
         if (saved&&(saved.savedAt>lastSavedTimestamp || saved.layout.lines.length || saved.layout.stations.length)) {
-            blueCorridorError.textContent='Another Sandbox layout is saved. Refresh to restore it; it has not been replaced.';
-            return;
+            return fail('Another Sandbox layout is saved. Refresh to restore it; it has not been replaced.');
         }
     } catch {
-        blueCorridorError.textContent='The existing browser save could not be checked. It has not been replaced.';
-        return;
+        return fail('The existing browser save could not be checked. It has not been replaced.');
     }
     if (BLUE_CORRIDOR_COST>simulationProgress.budget) {
-        blueCorridorError.textContent='The Sandbox balance cannot fund the Blue Line starter.';
-        return;
+        return fail('The Sandbox balance cannot fund the Blue Line starter.');
     }
     const layout=blueCorridorLayout();
     setPlaying(false);
@@ -644,6 +671,22 @@ function startBlueCorridor() {
     map.fitBounds(bounds,{padding:phone?{top:126,bottom:220,left:28,right:28}:{top:105,bottom:120,left:100,right:90},
         maxZoom:13.25,duration:0});
     setPlaying(true);
+    return {built:true};
+}
+
+function dispatchAction(action:DispatchAction){
+    if(!map?.getSource('lines'))return;
+    if(action==='run'||action==='pause'){setPlaying(action==='run');return;}
+    if(action==='inspect'){
+        setLeftPanelMode('route-details');
+        const network={stations:stations.features,lines:[] as typeof lines.features};
+        const served=lines.features.find(line=>connectedTrackCount({...network,lines:[line]}));
+        if(served?.id!==undefined)setSelectedLine(Number(served.id));
+        document.querySelector<HTMLElement>('#map-inspector .map-dismiss')?.focus({preventScroll:true});
+        return;
+    }
+    if(leftPanelMode!=='construction'||!panelOpen)setLeftPanelMode('construction');
+    setMode(action==='stop'?'place-station':'draw-track');
 }
 
 function renderFirstService() {
@@ -652,10 +695,17 @@ function renderFirstService() {
     if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
-    const signature = JSON.stringify(goal);
+    const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady]);
+    const step=firstDispatchStep(goal,isPlaying);
     if (signature === missionSignature) return;
     missionSignature = signature;
     missionMarkup.dataset.stage = goal.stage;
+    const connected=goal.stage!=='stations'&&goal.stage!=='track';
+    dispatchGuide?.update({step,progress:goal.percent,connected});
+    const control=missionMarkup.querySelector<HTMLButtonElement>('[data-first-step]')!;
+    control.textContent=step.button;
+    control.disabled=uiContainer.dataset.mapReady!=='true';
+    control.onclick=()=>dispatchAction(step.action);
     missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE' : goal.stage === 'complete' ? 'CHALLENGE COMPLETE' : 'FIRST SERVICE';
     missionMarkup.querySelector('.mission-title').textContent = goal.title;
     missionMarkup.querySelector('.mission-detail').textContent = goal.detail;
@@ -707,16 +757,19 @@ function updateDrawingUIState() {
         none: lines.features.length && stations.features.length >= 2
             ? 'Add another station to grow the network, or tap Analyze to inspect a route.'
             : 'Start with two stations, then draw a track to link them.',
-        'draw-track': drawingLinePoints.length < 2
-            ? 'Tap two or more points. Tap near a station to snap to it.'
-            : `${drawingLinePoints.length} points placed. Finish to build or add another point.`,
-        'place-station': 'Tap a location on the map to place a station.',
+        'draw-track': '',
+        'place-station': stations.features.length>=2&&!lines.features.length
+            ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
+            : 'Tap a location on the map to place a station.',
         delete: 'Tap an existing track or station to remove it.',
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
     };
-    modeHint.textContent=hints[mode];
-    if(mapHint)mapHint.textContent=mode==='none'?(RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
+    if(mode!=='draw-track'){
+        if(modeHint.textContent!==hints[mode])modeHint.textContent=hints[mode];
+        const mapText=mode==='none'?(RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
+        if(mapHint&&mapHint.textContent!==mapText)mapHint.textContent=mapText;
+    }
     uiContainer.dataset.tool=mode;
     uiContainer.dataset.network=lines.features.length?'yes':'no';
     if(stations.features.length)uiContainer.dataset.hasStops='yes';else delete uiContainer.dataset.hasStops;
@@ -2045,13 +2098,14 @@ function renderRouteDetailsPanel() {
     setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
     setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
     const signalMessage=(running.signalSeconds||running.signalHeld||running.runningLimited)?' Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Terminal delay: '+formatNumber(running.signalSeconds??0)+' train-s at signal.':'';
-    setText('[data-slot-summary]',(interval?formatNumber(running.missed??0)+' slots not dispatched on time.':'Auto release at terminals; no reserved slots.')+signalMessage);
+    setText('[data-slot-summary]',terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber)+signalMessage);
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
     const departs=(running.recent??[]).slice().reverse();
     const rowsLog=departs.map(d=>{
         const time=[Math.floor(d.at/3600)%24,Math.floor(d.at/60)%60,Math.floor(d.at%60)].map(n=>String(n).padStart(2,'0')).join(':');
         const name=stations.features.find(s=>s.id===d.stationId)?.properties.name??'Terminal';
-        return `<p class="departure-row"><time>${time}</time><span>${escapeHtml(name)}</span></p>`;
+        const timing=departureTiming(d.scheduleDelaySeconds);
+        return `<p class="departure-row"><time>${time}</time><span>${escapeHtml(name)}${timing?' · '+timing:''}</span></p>`;
     }).join('')||'<p class="mode-hint">No terminal departures measured yet.</p>';
     if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
 
@@ -2317,8 +2371,10 @@ function renderUI() {
                 const [lng,lat]=stop.geometry.coordinates;
                 requestAnimationFrame(()=>{
                     map.resize?.();
+                    const compact=matchMedia('(max-width:1099px)').matches;
+                    const padding=compact?{top:62,bottom:Math.min(230,Math.round(innerHeight*.31)),left:24,right:54}:{top:90,bottom:95,left:345,right:45};
                     map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
-                        padding:{top:90,bottom:95,left:345,right:45},duration:0,retainPadding:false,maxZoom:15});
+                        padding,duration:0,retainPadding:false,maxZoom:15});
                     stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')?.focus({preventScroll:true});
                 });
             }else{
@@ -2363,8 +2419,8 @@ function renderUI() {
     if(!RUSH_MODE)constructionPanel.insertAdjacentHTML('beforeend','<div class="ledger-inline">Available budget <strong data-ledger-budget>'+formatCurrency(simulationProgress.budget)+'</strong></div>');
     missionMarkup = document.createElement('div');
     missionMarkup.className = 'mission-card';
-    missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p>';
-    practiceButton = missionMarkup.querySelector('button');
+    missionMarkup.innerHTML = '<div class="mission-row"><div><div class="mission-kicker">FIRST SERVICE</div><div class="mission-title" aria-live="polite"></div></div><button type="button" class="practice-button" aria-pressed="false" disabled>Show practice stops</button></div><progress value="0" max="100" aria-label="First service progress"></progress><p class="mission-detail"></p><button class="first-step-action" data-first-step type="button" disabled></button>';
+    practiceButton = missionMarkup.querySelector('.practice-button');
     practiceButton.addEventListener('click', togglePracticeSites);
     if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(missionMarkup);
     demoButton = document.createElement('button');
@@ -2522,6 +2578,7 @@ function renderUI() {
     scenarioManagement.innerHTML = `
       <h4>Scenario</h4>
       <div class="tool-grid">
+        <button type="button" id="save-now-btn" aria-keyshortcuts="Control+S Meta+S" disabled>Save now</button>
         <button id="import-btn">Import layout</button>
         <button id="export-btn">Export layout</button>
       </div>
@@ -2532,6 +2589,7 @@ function renderUI() {
     draftStatus.textContent = 'Your layout, balance, and clock save on this device. Trains start fresh after reload.';
     scenarioManagement.appendChild(draftStatus);
     constructionPanel.appendChild(scenarioManagement);
+    document.getElementById('save-now-btn').onclick=runManualSave;
     document.getElementById('import-btn').onclick = handleImportScenario;
     if(NYC_MODE){const imp=document.querySelector<HTMLButtonElement>('#import-btn')!;imp.disabled=true;imp.title='Cross-city imports are not supported yet.';}
     document.getElementById('export-btn').onclick = handleExportScenario;
@@ -2720,13 +2778,16 @@ function renderUI() {
     createAboutPanel();
     updateApiBanner();
     renderMapActions();
-    installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),buildStarter:()=>NYC_MODE?demoButton.click():blueCorridorButton.click(),starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
+    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
     setLeftPanelMode('construction');
     showPanel(RUSH_MODE);
     renderJourneyPlannerPanel(); // Initial render
     renderFirstService();
     document.addEventListener('keydown', event => {
-        const target = event.target as HTMLElement | null;
+        const target = event.target instanceof Element?event.target:null;
+        if(manualSaveKey(event,!!map?.getSource('lines')&&!suppressSave,
+            !!target?.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"])'),
+            !!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))){event.preventDefault();runManualSave();return;}
         if (document.querySelector('dialog.station-finder[open]') || !map?.getSource('lines') || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
             target?.closest('input,select,textarea,[contenteditable]') ||
             document.querySelector('.modal-backdrop[style*="flex"]')) return;
@@ -2928,6 +2989,9 @@ function initializeLayers() {
     practiceButton.disabled = NYC_MODE;
     demoButton.disabled = NYC_MODE&&nycDemandState!=='ready';expressDemoButton.disabled=false;blueCorridorButton.disabled=false;
     uiContainer.dataset.mapReady = 'true';
+    const saveNow=document.querySelector<HTMLButtonElement>('#save-now-btn');
+    if(saveNow)saveNow.disabled=false;
+    renderFirstService();
     if(NYC_MODE&&lines.features.length)fitCityCorridor();
     if(ARL_MODE&&lines.features.length){
         const bounds=new maplibregl.LngLatBounds();
@@ -3018,6 +3082,8 @@ async function initMap(preferStreet=false) {
     const generation=++mapGeneration;
     uiContainer.dataset.mapReady='false';
     practiceButton.disabled=true;demoButton.disabled=true;expressDemoButton.disabled=true;blueCorridorButton.disabled=true;
+    const saveNow=document.querySelector<HTMLButtonElement>('#save-now-btn');
+    if(saveNow)saveNow.disabled=true;
     if(!preferStreet&&new URLSearchParams(location.search).get('map')!=='street'&&!readMapSetting('mapStyleUrl')){startSchematic();return;}
     const styleUrl=readMapSetting('mapStyleUrl');
     const accessToken=readMapSetting('mapAccessToken');
@@ -3090,7 +3156,9 @@ function initSimulationWorker() {
             if(status)status.textContent='Expanded commute data unavailable. The original demand and both lines still work.';
         } else if(type==='NYC_DATA_STATE'){
             nycDemandState=payload.state;
-            if(nycDemandState==='ready'&&uiContainer.dataset.mapReady==='true')demoButton.disabled=false;
+            if(uiContainer.dataset.mapReady==='true')demoButton.disabled=nycDemandState!=='ready';
+            // The state can become unavailable without changing the disabled flag.
+            if(uiContainer.dataset.nycCommute!==nycDemandState)uiContainer.dataset.nycCommute=nycDemandState;
             const status=document.querySelector('[data-nyc-jobs]');
             if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':'New York commute sample could not be loaded.';
         } else if (type === 'SERVICE_STATE') {
@@ -3300,7 +3368,7 @@ async function main() {
             loadScenario(draft.layout, true);
         }
     } catch {
-        draftStatus.textContent = 'Saved layout could not be read. Import a backup or start a new layout.';
+        draftStatus.textContent = 'The original save was kept but could not be read. Export any new work before restoring from a backup or resetting game progress.';
     }
     if(RUSH_MODE){
         if(lines.features.length||stations.features.length)prepareRush(true);

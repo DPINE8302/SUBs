@@ -1,0 +1,66 @@
+import type {FirstDispatchEvent,FirstDispatchOptions} from './first-dispatch.types';
+import './first-dispatch.css';
+
+export function installFirstDispatch(c:FirstDispatchOptions){
+    const {parent,place,primary,preview,buildStarter,act}=c;
+    const intro=document.createElement('section');
+    intro.className='ac-start first-dispatch';intro.setAttribute('aria-label','First service briefing');
+    intro.innerHTML=`<div class="ac-start-head"><span class="ac-eyebrow">FIRST SERVICE / ${place.code}</span><button type="button" data-dismiss aria-label="Dismiss first service briefing">×</button></div>
+    <div data-briefing><h1>${place.title}</h1><p>${place.prompt}</p><div class="ac-itinerary"><b>${place.badge}</b><span>${place.origin}</span><i></i><span>${place.destination}</span></div>
+    <div class="ac-itinerary-caption"><i></i>Proposed alignment<strong>Build cost · ${c.cost}</strong></div>
+    <div class="ac-start-actions"><button type="button" data-commission aria-describedby="first-briefing-status">Start this line <span aria-hidden="true">→</span></button><button type="button" data-manual>Build my own</button></div>
+    <p id="first-briefing-status" role="status"></p></div>
+    <div data-dispatch hidden><h2 tabindex="-1" data-dispatch-title role="status">Ready to run</h2><p data-dispatch-detail></p>
+    <progress max="100" value="0" aria-label="First service and commuter milestones"></progress>
+    <div class="ac-start-actions"><button type="button" data-next></button><button type="button" data-inspect>Inspect service</button></div></div>`;
+    parent.append(intro);
+    const $=<T extends HTMLElement>(q:string)=>intro.querySelector<T>(q)!;
+    const dismiss=$<HTMLButtonElement>('[data-dismiss]'), commission=$<HTMLButtonElement>('[data-commission]'), manual=$<HTMLButtonElement>('[data-manual]');
+    const status=$<HTMLElement>('#first-briefing-status'), briefing=$<HTMLElement>('[data-briefing]'), dispatch=$<HTMLElement>('[data-dispatch]');
+    const title=$<HTMLElement>('[data-dispatch-title]'), detail=$<HTMLElement>('[data-dispatch-detail]'),progress=$<HTMLProgressElement>('progress');
+    const next=$<HTMLButtonElement>('[data-next]'),inspect=$<HTMLButtonElement>('[data-inspect]');
+    let state:FirstDispatchEvent|undefined;
+    let phase:'offer'|'live'|'closed'='offer';
+    let refusal='';
+    let previousPreview=false;
+    const content=(el:HTMLElement,text:string)=>{if(el.textContent!==text)el.textContent=text;};
+    const refresh=()=>{
+        const mapReady=parent.dataset.mapReady==='true';
+        const layerPanel=parent.querySelector('#network-layers');
+        const blocked=parent.dataset.tool!=='none'||parent.dataset.panel==='open'||layerPanel?.classList.contains('open');
+        intro.hidden=phase==='closed'||!!blocked||(phase==='offer'&&!!(parent.dataset.hasStops||parent.dataset.network==='yes'));
+        briefing.hidden=phase!=='offer';dispatch.hidden=phase!=='live';
+        dismiss.setAttribute('aria-label',phase==='live'?'Dismiss first service progress':'Dismiss first service briefing');
+        const showPreview=!intro.hidden&&phase==='offer';
+        if(showPreview!==previousPreview||showPreview&&mapReady){preview(showPreview);previousPreview=showPreview;}
+        commission.disabled=primary.disabled;
+        manual.disabled=!mapReady;
+        if(phase==='offer')content(status,refusal||(!mapReady?'Loading the map…':primary.disabled?c.loading():'Builds the proposed stops and starts trains.'));
+        if(phase==='live'&&state){
+            intro.dataset.phase=state.step.action;content(title,state.step.status);content(detail,state.step.detail);content(next,state.step.button);
+            progress.value=state.progress;
+            const relinquishNext=state.step.action==='inspect';
+            inspect.hidden=!state.connected;
+            if(relinquishNext&&document.activeElement===next)inspect.focus({preventScroll:true});
+            next.hidden=relinquishNext;
+        }
+    };
+    const changes=new MutationObserver(refresh);
+    changes.observe(primary,{attributes:true,attributeFilter:['disabled']});
+    changes.observe(parent,{attributes:true,attributeFilter:['data-network','data-tool','data-panel','data-has-stops','data-map-ready','data-nyc-commute']});
+    const layerPanel=parent.querySelector('#network-layers');
+    if(layerPanel)changes.observe(layerPanel,{attributes:true,attributeFilter:['class']});
+    commission.onclick=()=>{
+        const result=buildStarter();
+        if(result.built===false){refusal=result.message;refresh();return;}
+        phase='live';refresh();title.focus({preventScroll:true});
+    };
+    manual.onclick=()=>{
+        phase='live';refresh();act(state?.step.action??'stop');
+    };
+    next.onclick=()=>{if(state)act(state.step.action);};
+    inspect.onclick=()=>act('inspect');
+    dismiss.onclick=()=>{const focused=intro.contains(document.activeElement);phase='closed';refresh();if(focused)parent.querySelector<HTMLElement>('#ac-build')?.focus();};
+    refresh();
+    return {update(value:FirstDispatchEvent){state=value;refresh();}};
+}

@@ -1,4 +1,4 @@
-// Desktop station directory. A native modal keeps type-ahead, map hotkeys and
+// Station directory. A native modal keeps type-ahead, map hotkeys and
 // focus separate. Data comes from the active layout, never a fixed city list.
 export type FindPurpose='inspect'|'origin'|'destination';
 type Row={id:string|number;name:string};
@@ -8,10 +8,12 @@ type Options={
   select:(id:Row['id'],purpose:FindPurpose)=>void;
 };
 export function createStationFinder({host,stations,canOpen,select}:Options) {
-    const media=matchMedia('(min-width:1100px)');
     const trigger=document.createElement('button');
     trigger.type='button';trigger.className='station-find-trigger';
+    trigger.dataset.compactReady='true';
     trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-label','Find station');
+    trigger.setAttribute('aria-keyshortcuts','Control+K Meta+K');
     const mac=/Mac|iPhone|iPad/.test(navigator.platform);
     trigger.innerHTML='<span>Find station</span><kbd>'+(mac?'⌘ K':'Ctrl K')+'</kbd>';
     const dialog=document.createElement('dialog');dialog.className='station-finder';
@@ -49,7 +51,7 @@ export function createStationFinder({host,stations,canOpen,select}:Options) {
         mark();
     }
     function open(next:FindPurpose){
-        if(!media.matches||!canOpen(next)||dialog.open)return false;
+        if(!canOpen(next)||dialog.open)return false;
         purpose=next;all=stations();input.value='';
         dialog.querySelector('h2')!.textContent=next==='inspect'?'Find a station':next==='origin'?'Choose your origin':'Choose your destination';
         dialog.showModal();render();input.focus();return true;
@@ -70,7 +72,6 @@ export function createStationFinder({host,stations,canOpen,select}:Options) {
             if(dialog.open){e.preventDefault();input.focus();}else if(open('inspect'))e.preventDefault();
         }
     });
-    media.addEventListener('change',()=>{if(!media.matches&&dialog.open)dialog.close()});
     host.insertBefore(trigger,host.querySelector('.clock-slot'));document.body.append(dialog);
     return {open,trigger};
 }

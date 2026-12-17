@@ -25,11 +25,28 @@ export function serviceObjective(network: Network, riders: number, running: bool
     if (carried >= FIRST_SERVICE_RIDERS) return {
         stage:'commuter',title:'First service complete',
         detail:`Next challenge: ${carried} / ${EXPRESS_SERVICE_RIDERS} commuters`,
-        percent:Math.round(carried / EXPRESS_SERVICE_RIDERS * 100)
+        percent:70 + Math.floor(30 * (carried - FIRST_SERVICE_RIDERS) / (EXPRESS_SERVICE_RIDERS - FIRST_SERVICE_RIDERS))
     };
     return {
         stage:'service',title:running ? 'Deliver your first riders' : 'Run your first line',
         detail:`${carried} / ${FIRST_SERVICE_RIDERS} passengers delivered`,
-        percent:67 + Math.floor(33 * carried / FIRST_SERVICE_RIDERS)
+        percent:50 + Math.floor(20 * carried / FIRST_SERVICE_RIDERS)
     };
 }
+
+export type ServiceObjective=ReturnType<typeof serviceObjective>;
+
+/** A briefing action reflects the actual worker/UI state, not a clicked button. */
+export function firstDispatchStep(goal:ServiceObjective,running:boolean){
+    if(goal.stage==='stations')return {action:'stop',button:'Place a station',status:'Set two stops',detail:'Choose Stop, then click or tap the map.'} as const;
+    if(goal.stage==='track')return {action:'track',button:'Draw a track',status:'Link your stops',detail:'Snap both ends to stations, then select Finish.'} as const;
+    if(goal.stage==='complete')return {action:'inspect',button:'Inspect service',status:'Commuter service achieved',detail:goal.detail} as const;
+    return {
+        action: running?'pause':'run',
+        button:running?'Pause':'Run service',
+        status:goal.stage==='commuter'?'First service complete':running?'Service running':'Ready to run',
+        detail:goal.detail
+    } as const;
+}
+export type DispatchAction=ReturnType<typeof firstDispatchStep>['action'];
+export type StarterResult={built:true}|{built:false;message:string};

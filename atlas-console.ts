@@ -1,5 +1,7 @@
 import {CITY,ACTIVE_CITY} from './city-profile';
 import './atlas-console.css';
+import {installFirstDispatch} from './first-dispatch';
+import type {DispatchAction,StarterResult} from './first-service';
 import {installAtlasAppearance} from './atlas-appearance';
 const paths={
  city:'<path d="m3 18 5-12 4 8 3-6 6 10M2 21h20"/>',down:'<path d="m7 10 5 5 5-5"/>',
@@ -9,7 +11,7 @@ const paths={
  arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',coins:'<path d="M3 6h18v12H3z"/><circle cx="12" cy="12" r="3"/>'
 };
 const icon=(s:keyof typeof paths)=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+paths[s]+'</svg>';
-type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void; buildStarter:()=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
+type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void; buildStarter:()=>StarterResult;starterLoading:()=>string;firstAction:(action:DispatchAction)=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
 export function installAtlasConsole(c:Config){
  const {parent}=c;document.documentElement.classList.add('atlas-console');
  const html=document.documentElement;html.dataset.mapPaper='night';
@@ -48,15 +50,12 @@ export function installAtlasConsole(c:Config){
     const light=html.dataset.mapPaper==='night';html.dataset.mapPaper=light?'day':'night';skin.setAttribute('aria-pressed',String(light));window.dispatchEvent(new Event('metro-atlas:palette'));
  };parent.querySelector('#network-layers')!.append(skin);
  installAtlasAppearance({parent,skin,city,mode:c.modeName});
- // Put city choices on the map, not behind an unrelated Service tab. No save writes on entry.
+ // No onboarding overlay in Career, historical replay or Rush Hour.
  if(!c.challenge){
-  const intro=document.createElement('section');intro.className='ac-start';intro.setAttribute('aria-label','First service briefing');const ny=ACTIVE_CITY==='new-york';
-  intro.innerHTML='<div class="ac-start-head"><span class="ac-eyebrow">FIRST SERVICE / '+(ny?'NYC':'BKK')+'</span><button type="button" data-dismiss aria-label="Dismiss first service briefing">'+icon('close')+'</button></div><h1>'+(ny?'Across the East River':'Across the Chao Phraya')+'</h1><p>'+(ny?'Open the L between Manhattan and Brooklyn.':'Open the Blue Line beneath the river.')+' Start with six mapped stations, then run the service yourself.</p><div class="ac-itinerary"><b>'+(ny?'L':'BL')+'</b><span>'+(ny?'8 Av':'Hua Lamphong')+'</span><i></i><span>'+(ny?'Bedford Av':'Tha Phra')+'</span></div><div class="ac-itinerary-caption"><i></i>Proposed alignment<strong>Build cost · '+c.starterCost+'</strong></div><div class="ac-start-actions"><button type="button" data-commission>Start this line '+icon('arrow')+'</button><button type="button" data-manual>Build my own</button></div>';
-  parent.append(intro);const commission=intro.querySelector<HTMLButtonElement>('[data-commission]')!;
-  const check=()=>{commission.disabled=c.primary.disabled;intro.hidden=!!parent.dataset.hasStops||parent.dataset.network==='yes'||parent.dataset.tool!=='none'||parent.dataset.panel==='open'||parent.querySelector('#network-layers')?.classList.contains('open')===true||intro.dataset.dismissed==='yes';c.preview(!intro.hidden);};
-  const obs=new MutationObserver(check);obs.observe(c.primary,{attributes:true,attributeFilter:['disabled']});obs.observe(parent,{attributes:true,attributeFilter:['data-network','data-tool','data-panel','data-has-stops','data-map-ready']});obs.observe(parent.querySelector('#network-layers')!,{attributes:true,attributeFilter:['class']});check();
-  commission.onclick=c.buildStarter;intro.querySelector<HTMLButtonElement>('[data-manual]')!.onclick=()=>{intro.dataset.dismissed='yes';check();c.openBuild();};
-  intro.querySelector<HTMLButtonElement>('[data-dismiss]')!.onclick=()=>{intro.dataset.dismissed='yes';check();};
+  const place=ACTIVE_CITY==='new-york'
+   ?{code:'NYC',title:'Across the East River',prompt:'Build the L between Manhattan and Brooklyn. Six mapped stops, with simulated trains and passengers.',badge:'L',origin:'8 Av',destination:'Bedford Av'}
+   :{code:'BKK',title:'Across the Chao Phraya',prompt:'Build the Blue Line beneath the river. Six mapped stops, with simulated trains and passengers.',badge:'BL',origin:'Hua Lamphong',destination:'Tha Phra'};
+  return installFirstDispatch({parent,place,cost:c.starterCost,primary:c.primary,preview:c.preview,buildStarter:c.buildStarter,loading:c.starterLoading,act:c.firstAction});
  }
 }
 /** Runs only when service layout changes, not on simulation ticks. */

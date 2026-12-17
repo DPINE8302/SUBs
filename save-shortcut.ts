@@ -1,0 +1,12 @@
+type Key = Pick<KeyboardEvent,'key'|'ctrlKey'|'metaKey'|'altKey'|'shiftKey'|'isComposing'|'repeat'|'defaultPrevented'>;
+export function manualSaveKey(e:Key, ready:boolean, editing:boolean, modal:boolean){
+    return ready&&!editing&&!modal&&!e.repeat&&!e.isComposing&&!e.defaultPrevented
+        &&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='s';
+}
+export type SaveOutcome='saved'|'updated-elsewhere'|'unavailable'|'skipped';
+export function manualSaveMessage(outcome:SaveOutcome,unbuiltPoints:number){
+    if(outcome==='saved')return 'Layout, balance, and clock saved on this device.'+(unbuiltPoints>0?' Unfinished drawing was not saved.':'');
+    if(outcome==='updated-elsewhere')return 'A newer layout was kept. Export your layout before refreshing.';
+    if(outcome==='unavailable')return 'Save failed. Your existing save was not replaced. Use Export layout to keep a copy.';
+    return 'Saving is not available right now.';
+}
