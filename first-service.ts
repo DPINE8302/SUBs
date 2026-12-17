@@ -37,10 +37,14 @@ export function serviceObjective(network: Network, riders: number, running: bool
 export type ServiceObjective=ReturnType<typeof serviceObjective>;
 
 /** A briefing action reflects the actual worker/UI state, not a clicked button. */
-export function firstDispatchStep(goal:ServiceObjective,running:boolean){
+export function firstDispatchStep(goal:ServiceObjective,running:boolean,passengerDataUnavailable=false){
     if(goal.stage==='stations')return {action:'stop',button:'Place a station',status:'Set two stops',detail:'Choose Stop, then click or tap the map.'} as const;
     if(goal.stage==='track')return {action:'track',button:'Draw a track',status:'Link your stops',detail:'Snap both ends to stations, then select Finish.'} as const;
     if(goal.stage==='complete')return {action:'inspect',button:'Inspect service',status:'Commuter service achieved',detail:goal.detail} as const;
+    if(goal.stage==='service'&&passengerDataUnavailable)return {
+        action:running?'pause':'run',button:running?'Pause':'Run service',
+        status:'NYC commute data unavailable',detail:'You can still run trains. First-rider goals require commute data.'
+    } as const;
     return {
         action: running?'pause':'run',
         button:running?'Pause':'Run service',
