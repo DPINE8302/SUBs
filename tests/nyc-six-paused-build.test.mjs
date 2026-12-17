@@ -16,7 +16,9 @@ if(beforeWindow===undefined)delete globalThis.window;else globalThis.window=befo
 assert.equal(sandbox.DRAFT_KEY,'metro-atlas.new-york.sandbox.v1');
 assert.equal(career.DRAFT_KEY,'metro-atlas.new-york.career.v1');
 const {nycCorridorLayout,nycSixLayout,NYC_CORRIDOR_COST,NYC_SIX_COST}=await import('../nyc-corridor.ts');
-const {NYC_PLATFORM}=await import('../nyc-interchanges.ts');
+const {NYC_PLATFORM,nycInterchanges,nycInterchangeServedIds}=await import('../nyc-interchanges.ts');
+const {indexTrackStops,walkTrackChainage}=await import('../rail-stop-index.ts');
+const {servedStops}=await import('../shared-service.ts');
 const {NYC_Q_HEADER}=await import('../nyc-q-corridor.ts');
 const {CAREER_RULES}=await import('../career-finance.ts');
 const {emptyFareComparison}=await import('../fare-policy.ts');
@@ -24,7 +26,7 @@ const {connectedTrackCount}=await import('../first-service.ts');
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
-const fns=['renderCityLaunch','addNewYorkSix','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency'];
+const fns=['renderCityLaunch','addNewYorkSix','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency','turfDistance','nycLayoutInterchanges','onMapClick','removableMapHit'];
 const identifiers=['unionL','samePoint','usesUnion','matchesQ'];
 const bindings=identifiers.map(n=>ast.statements.find(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText(ast)===n)).getText(ast));
 const functions=fns.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
@@ -66,22 +68,32 @@ function game({careerMode=false}={}){
     send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',base);
     send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');send('WATCH_INSPECTOR',{stationId:3,lineId:1});
     class Node{append(){} style={};}
-    const view={...saves,NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
+    let hitStation;
+    const layers=new Map();
+    const view={...saves,tracksToggle:{checked:true},stationsToggle:{checked:true},NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
         NYC_PLATFORM,NYC_Q_HEADER,NYC_CORRIDOR_COST,NYC_SIX_COST,nycSixLayout,emptyFareComparison,connectedTrackCount,
+        nycInterchanges,nycInterchangeServedIds,indexTrackStops,walkTrackChainage,servedStops,
         document:{createElement:()=>new Node()},sixButton:undefined,qButton:undefined,qPack:undefined,qLoading:false,demoButton:new Node(),
-        constructionPanel:{append:noop},draftStatus:{},map:{getSource:key=>key==='lines'||key==='stations',fitBounds:noop},
+        constructionPanel:{append:noop},draftStatus:{},map:{getSource:key=>['lines','stations','nyc-interchange'].includes(key),fitBounds:noop,
+            getLayer:key=>['lines-main','stations-points'].includes(key),
+            queryRenderedFeatures:()=>[{source:'stations',properties:{id:hitStation}}]},
         maplibregl:{LngLatBounds:class{extend(){}}},mode:'none',leftPanelMode:'construction',panelOpen:true,isPlaying:false,
         showPanel(open){view.panelOpen=open;paneStates.push(open);},matchMedia:()=>({matches:false}),playBtn:new Node(),pauseBtn:new Node(),
         lines:{features:layout.lines},stations:{features:layout.stations},nextLineId:2,nextStationId:7,
         simulationProgress:{...packets.get('CHECKPOINT').progress},simulationRevision:1,draftWriteGuard:guard,
         lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,selectedLineId:1,stationService:null,
         simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},
-        updateProgressDisplay:noop,updateDataSource:noop,renderFirstService:noop,renderRush:noop,renderArl:noop,renderRouteDetailsPanel:noop,
+        updateProgressDisplay:noop,updateDataSource:(id,data)=>layers.set(id,structuredClone(data)),renderFirstService:noop,renderRush:noop,renderArl:noop,renderRouteDetailsPanel:noop,
         updateDrawingUIState:noop,invalidateTrip:noop,replaceStationQueueObservation:noop,refreshTrackSpeeds:noop,watchInspector:noop,
         setSelectedLine(id){view.selectedLineId=id;},showBanner:message=>notices.push(message),showErrorBanner:message=>notices.push(message),
     };
     vm.createContext(view);code.runInContext(view);
-    return {view,packets,commands,notices,paneStates,writes,records,saves,other,timer:()=>timer,starts:()=>starts,
+    return {view,packets,commands,notices,paneStates,writes,records,saves,other,layers,timer:()=>timer,starts:()=>starts,
+        remove(id){
+            hitStation=id;view.mode='delete';
+            const [lng,lat]=view.stations.features.find(s=>s.id===id).geometry.coordinates;
+            view.onMapClick({lngLat:{lng,lat},point:{x:0,y:0}});view.mode='none';
+        },
         async finishPacks(names){for(const [name,resolve] of pending)if(names(name))resolve();await flush();},
         run(n){for(let i=0;i<n;i++)timer();const out=packets.get('TICK');view.simulationProgress=saves.normalizeProgress(out);return out;},
         buy(){assert.equal(view.sixButton.hidden,false);assert.match(view.sixButton.textContent,/Add the 6 · \$294\.7M/);view.sixButton.onclick();},
@@ -142,4 +154,26 @@ test('paid Add 6 preserves the current Sandbox Run/Pause state and existing L ri
         assert.equal(tick.nycDemand.jobs,306779);next.push(tick);
     }
     assert.deepEqual(next[0],next[1],'explicit manual Run and enduring active service give the same next real worker packet');
+});
+
+
+test('Add the 6 builds a useful standalone route without promising a transfer to the one-stop L',async()=>{
+    const g=game();await g.finishPacks(n=>!n.includes('l-6'));
+    for(const id of [1,2,4,5,6])g.remove(id);
+    assert.deepEqual(Array.from(g.view.stations.features,s=>s.id),[3]);
+    assert.equal(g.packets.get('SERVICE_STATE')[1].active,0);
+    assert.equal(g.view.sixButton.hidden,false,'a legal standalone purchase is still available');
+    const before={...g.view.simulationProgress};g.commands.length=0;g.writes.length=0;
+    g.buy();await g.finishPacks(()=>true);
+    const checkpoint=g.packets.get('CHECKPOINT');
+    assert.deepEqual(g.commands.map(({type})=>type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+    assert.equal(checkpoint.progress.budget,before.budget-NYC_SIX_COST);
+    assert.equal(checkpoint.progress.simTime,before.simTime);
+    assert.deepEqual(g.writes,[g.saves.DRAFT_KEY]);assert.ok(g.view.panelOpen);
+    assert.equal(g.timer(),undefined);assert.equal(g.view.isPlaying,false);
+    assert.equal(g.notices.at(-1),'6 corridor added. No Union Square transfer to the L is available on this layout.');
+    assert.deepEqual(g.layers.get('nyc-interchange').features,[]);
+    assert.deepEqual([g.packets.get('SERVICE_STATE')[1].active,g.packets.get('SERVICE_STATE')[2].active],[0,4]);
+    assert.deepEqual(g.packets.get('NYC_DATA_STATE'),{state:'ready',jobs:124492,extended:false});
+    assert.equal(g.packets.get('DEMAND_GRID_DATA').features.length,151);
 });

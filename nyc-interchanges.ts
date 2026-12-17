@@ -13,6 +13,18 @@ type Platform=keyof typeof NYC_PLATFORM;
 const transferRows:readonly (readonly [Platform,Platform,number])[]=[
     ['L03','635',180],['L03','R20',180],['635','R20',180],['639','Q01',180],
 ];
+type NycCallingPattern={length:number;stationDistances:readonly {id:StopId;distance:number}[]};
+/** A platform needs a real calling pattern, not just a vertex on rail. Both
+ * callers supply the same ordered, deduplicated local/express stops. */
+export function nycInterchangeServedIds(patterns:Iterable<NycCallingPattern>):Set<StopId>{
+    const ids=new Set<StopId>();
+    for(const {length,stationDistances:stops} of patterns){
+        const first=stops[0],last=stops.at(-1);
+        if(!first||!last||first.id===last.id||!Number.isFinite(length)||length<=0||!(last.distance>first.distance))continue;
+        for(const {id} of stops)ids.add(id);
+    }
+    return ids;
+}
 export type NycServedAnchor={id:StopId;coords:readonly number[];served:boolean};
 export const samePlatformPoint=(a:readonly number[],b:readonly number[])=>Math.abs(a[0]-b[0])<1e-7&&Math.abs(a[1]-b[1])<1e-7;
 export function nycInterchanges(stations:readonly NycServedAnchor[]){

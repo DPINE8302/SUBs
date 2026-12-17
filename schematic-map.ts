@@ -948,12 +948,18 @@ export class SchematicMap {
         const relativeRect=(r:DOMRect):LabelBounds=>({left:r.left-canvasBox.left,top:r.top-canvasBox.top,right:r.right-canvasBox.left,bottom:r.bottom-canvasBox.top});
         const obstacles:LabelBounds[]=annotationRects.map(([left,top,right,bottom])=>({left,top,right,bottom}));
         if(zoom.width&&zoom.height)obstacles.push(relativeRect(zoom));
-        if(this.routeFitTerminals||landscapeBottom>viewport.bottom){
+        const fittedCredit=!!this.routeFitTerminals||landscapeBottom>viewport.bottom;
+        const compactCredit=candidates.length>0&&(this.host.ownerDocument.defaultView?.innerWidth??w)<=700;
+        if(!this.credit.hidden&&(fittedCredit||compactCredit)){
+            // Keep this read with the existing geometry reads, before writing any labels.
             const credit=this.credit.getBoundingClientRect();
             if(credit.width>6&&credit.height>4){
                 const r=relativeRect(credit);
-                // The label solver supplies a 4×3px gap; 1px is enough next to the source credit.
-                obstacles.push({left:r.left+3,right:r.right-3,top:r.top+2,bottom:r.bottom-2});
+                if(fittedCredit||(r.left<viewport.right&&r.right>viewport.left&&r.top<viewport.bottom&&r.bottom>viewport.top)){
+                    // Preserve the fitted margin. Ordinary captions only avoid the credit's real box.
+                    const gap=fittedCredit?1:0;
+                    obstacles.push({left:r.left+4-gap,right:r.right-4+gap,top:r.top+3-gap,bottom:r.bottom-3+gap});
+                }
             }
         }
         // Protect only the visible rectangles of the console, leaving the canvas interactive below them.

@@ -268,6 +268,27 @@ test('NYC base outages do not silently keep an ineligible extension or discard i
     }
 });
 
+test('retaining Union Square alone cannot activate the late expansion, but the second real stop restores it',async()=>{
+    const w=nycPackRace();await w.deliver(basePacks);
+    const two={...w.current,stations:w.current.stations.filter(s=>s.id===3||s.id>=6)};
+    const one={...two,stations:two.stations.filter(s=>s.id!==6)};
+    w.network(two,2);w.network(one,3);
+    assert.equal(w.latest('SERVICE_STATE')[1].active,0);
+    assert.equal(w.latest('SERVICE_STATE')[2].active,4);
+    await w.deliver(extendedPacks);
+    assert.deepEqual(states(w),[124492]);assert.deepEqual(gridSizes(w),[151]);
+    const before=w.run();assert.ok(choices(before)>0);
+    assert.deepEqual(before.nycDemand,{state:'ready',jobs:124492,mappedAlternatives:true});
+    w.network(two,4);
+    const after=w.run();assert.ok(choices(after)>choices(before));
+    assert.deepEqual(after.nycDemand,{state:'ready',jobs:306779,mappedAlternatives:true});
+    assert.equal(w.latest('SERVICE_STATE')[1].active,3);
+    w.network(one,5);
+    assert.deepEqual(states(w),[124492,306779,124492]);
+    assert.deepEqual(gridSizes(w),[151,215,151]);
+    assert.equal(w.fetches.length,4,'reinstating an actual line call reuses the cached paired pack');
+});
+
 test('NYC missing packs report only the actually available source in either finish order',async()=>{
     for(const first of [basePacks,extendedPacks]){
         const w=nycPackRace();const app=view();

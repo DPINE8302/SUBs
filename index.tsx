@@ -1,4 +1,5 @@
-import {nycInterchanges,NYC_PLATFORM} from './nyc-interchanges';
+import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM,samePlatformPoint} from './nyc-interchanges';
+import {indexTrackStops,walkTrackChainage} from './rail-stop-index';
 import {loadNycBrooklynService,type BrooklynPack} from './nyc-brooklyn-services';
 import {NYC_Q_HEADER,buildQProposal} from './nyc-q-corridor';
 import {prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,type TrackAlignment} from './track-blueprint';
@@ -59,7 +60,7 @@ import {STARTER_LOCAL_TRAINS} from './operating-lab';
 import { surveyCaption, QUOTE_FORMATTER } from './construction-quote';
 import { surveyClient } from './construction-survey-client';
 import { BLUE_CORRIDOR_COST, blueCorridorLayout } from './blue-corridor';
-import { connectedStopCount } from './shared-service';
+import { connectedStopCount, servedStops } from './shared-service';
 import { departureInterval, INTERVAL_OPTIONS, estimatedHeadway, fleetSize, MAX_FLEET, SERVICE_SPEED, TRAIN_CREW_PER_HOUR } from './service-fleet';
 
 // Optional practice targets on the Bangkok map, not a recreation of an existing line.
@@ -653,10 +654,15 @@ const usesUnion=(point:number[])=>stations.features.some(f=>samePoint(f.geometry
     lines.features.some(l=>l.geometry.coordinates.some(p=>samePoint(p,point)));
 let qButton:HTMLButtonElement|undefined,qPack:BrooklynPack|undefined,qLoading=false;
 function nycLayoutInterchanges(){
-    const served=new Set(lines.features.flatMap(l=>l.geometry.coordinates.map(c=>c.join(','))));
-    return nycInterchanges(stations.features.filter(s=>s.id!==undefined).map(s=>({
-        id:s.id!,coords:s.geometry.coordinates,served:served.has(s.geometry.coordinates.join(','))
-    })));
+    // Match the Worker's numeric-ID order and exact platform occupancy.
+    const ordered=Object.values(Object.fromEntries<{id:number;coords:number[]}>(stations.features.map(s=>
+        [String(s.properties.id),{id:s.properties.id,coords:s.geometry.coordinates}] as const)));
+    const anchors=indexTrackStops(ordered);
+    const served=nycInterchangeServedIds(lines.features.map(line=>{
+        const {distance,stops}=walkTrackChainage(line.geometry.coordinates,anchors,turfDistance);
+        return {length:distance,stationDistances:servedStops(stops,Number.isInteger(line.properties.sharedWith))};
+    }));
+    return nycInterchanges(ordered.map(s=>({...s,served:served.has(s.id)})));
 }
 function refreshSix(){
     if(!sixButton)return;
@@ -715,7 +721,11 @@ async function addNewYorkQ(){
     const padding=matchMedia('(max-width:700px)').matches?{top:75,bottom:110,left:30,right:45}:{top:85,bottom:100,left:280,right:70};
     map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:13.3});
     setSelectedLine(layout.lines[0].id);
-    showBanner('Q now connects to L and 6 via Union Square, and 6 via Canal St.','info-banner','info-banner',7000);
+    const qPlatforms=[NYC_PLATFORM.R20,NYC_PLATFORM.Q01];
+    const qLinks=nycLayoutInterchanges().links.filter(({a,b})=>qPlatforms.some(p=>samePlatformPoint(a.coords,p)||samePlatformPoint(b.coords,p))).length;
+    showBanner(qLinks===3?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks?
+        'Q corridor added. Check the map for available transfers.':'Q corridor added. No mapped transfer to the L or 6 is available on this layout.',
+        'info-banner','info-banner',7000);
 }
 function addNewYorkSix(){
     if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||usesUnion(unionSix))return;
@@ -735,7 +745,8 @@ function addNewYorkSix(){
     for(const p of lines.features.flatMap(l=>l.geometry.coordinates))bounds.extend(p as [number,number]);
     map.fitBounds(bounds,{padding:{top:80,bottom:95,left:55,right:55},duration:0});
     setSelectedLine(extension.lines[0].id);
-    showBanner('Union Square transfer opened · MTA minimum 3 min','info-banner','info-banner',7500);
+    showBanner(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
+        '6 corridor added. No Union Square transfer to the L is available on this layout.','info-banner','info-banner',7500);
 }
 function fitCityCorridor(){
     if(!map||!lines.features[0]?.geometry.coordinates.length)return;
