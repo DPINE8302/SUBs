@@ -1691,11 +1691,26 @@ function focusedJourneyComparison(){
 function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:boolean){
     if(leftPanelMode!=='journey-planner')return;
     const before=document.activeElement, ownsComparison=focusedJourneyComparison()===mode;
+    const firstEndpoint=!retrying&&wasPending&&panelOpen&&groundPair!==undefined&&before?[
+        '#set-origin-btn','#set-dest-btn','[data-pick-station="origin"]','[data-pick-station="destination"]',
+    ].find(key=>{
+        const node=journeyPlannerPanel.querySelector<HTMLButtonElement>(key);
+        return node&&node===before&&visibleLayerControl(node)&&getComputedStyle(node).visibility==='visible';
+    }):undefined;
+    const pair=firstEndpoint?groundPair:undefined,revision=firstEndpoint?dispatchRevision:undefined;
     const endpoint=retrying&&panelOpen&&before?['#set-origin-btn','#set-dest-btn'].find(selector=>
         journeyPlannerPanel.querySelector(selector)===before):undefined;
     const handoff=panelOpen&&(ownsComparison||!retrying&&(!before||before===document.body));
     renderJourneyPlannerPanel();
     const active=document.activeElement;
+    if(firstEndpoint&&pair!==undefined&&before?.isConnected===false&&(!active||active===document.body)&&
+        panelOpen&&leftPanelMode==='journey-planner'&&groundPair===pair&&groundComparisonPair()===pair&&dispatchRevision===revision){
+        // This first comparison redraw must not take focus from the player's newer endpoint action.
+        const target=journeyPlannerPanel.querySelector<HTMLButtonElement>(firstEndpoint);
+        if(target&&visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible')
+            target.focus({preventScroll:true});
+        return;
+    }
     if(endpoint&&before?.isConnected===false&&(!active||active===document.body||!active.isConnected)){
         // An in-panel keyboard move during Retry still owns this exact endpoint.
         journeyPlannerPanel.querySelector<HTMLButtonElement>(endpoint)?.focus({preventScroll:true});
@@ -2306,7 +2321,8 @@ function handleExportScenario() {
     downloadAnchorNode.remove();
     const notice=document.getElementById('layout-export-notice');
     if(notice)notice.textContent=new TextEncoder().encode(json).byteLength>MAX_IMPORT_BYTES
-        ?'This file is over Metro Atlas’s 2 MiB import limit. You can still keep the download.':'';
+        ?'This file is over Metro Atlas’s 2 MiB import limit. You can still keep the download.'
+        :'Layout download requested. This copy includes tracks and stations, not balance or clock.';
 }
 
 let latestImportSelection=0;
@@ -3648,7 +3664,8 @@ function renderUI() {
     uiContainer.appendChild(masthead);
     finder=createStationFinder({host:masthead,
         stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
-        canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]'),
+        canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]')&&
+            !document.querySelector('dialog.ac-city-dialog[open]'),
         cancel:(purpose,dialog)=>{
             if(purpose==='inspect'||leftPanelMode!=='journey-planner'||!panelOpen)return;
             const active=document.activeElement;
