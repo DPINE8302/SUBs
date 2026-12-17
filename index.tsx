@@ -1212,10 +1212,9 @@ function renderStationDetails(){
     // Rebuild service membership on layout edits, not every simulation tick.
     const sig=JSON.stringify([simulationRevision,station.id,station.properties.name]);
     if(sig!==stationSignature){
-      const routes=lines.features.filter(line=>{
-        const ids=line.geometry.coordinates.map(c=>stations.features.find(s=>s.geometry.coordinates.every((n,i)=>n===c[i]))?.id).filter(n=>n!==undefined);
-        return line.properties.sharedWith&&ids.length>2?(ids[0]===station.id||ids.at(-1)===station.id):ids.includes(station.id);
-    });
+        const stopIndex=serviceStopIndex();
+        const routes=lines.features.filter(line=>
+            serviceStopPattern(line,stopIndex).stationsOnLine.some(stop=>stop.id===station.id));
         const graph=NYC_MODE&&station.id!==undefined?nycLayoutInterchanges():null;
         const walking=graph&&station.id!==undefined?graph.transfers(station.id):[];
         const badgesByPlatform=graph&&station.id!==undefined&&walking.length?
@@ -1516,7 +1515,8 @@ function refreshTrackSpeeds(){
             const start=splits[i-1],stop=splits[i];
             const kph=Math.min(3.6*SERVICE_SPEED,...zones.filter(z=>start>=z.fromIndex&&stop<=z.toIndex).map(z=>z.speedKph));
             const color=trackSpeedColor(kph);
-            features.push({type:'Feature',id:`${l.id}:${i}`,geometry:{type:'LineString',coordinates:coords.slice(start,stop+1)},properties:{color,speedKph:kph,lineId:l.id}});
+            features.push({type:'Feature',id:`${l.id}:${i}`,geometry:{type:'LineString',coordinates:coords.slice(start,stop+1)},
+                properties:{color,speedKph:kph,lineId:l.id,...(l.properties.sharedWith?{sharedWith:l.properties.sharedWith}:{})}});
         }
     }
     updateDataSource('lines-speed',{type:'FeatureCollection',features});
@@ -3371,12 +3371,15 @@ function renderRouteDetailsPanel() {
     renderServiceQueues(container,stationsOnLine);
     restoreServiceFocus();
 }
-function serviceStopPattern(line:Feature<LineString>){
+function serviceStopIndex(){
     // Imported layouts can contain co-located platforms. Use the Worker's
     // numeric-id enumeration and first exact anchor, not the last saved record.
     const stationsById:Record<string,Feature<Point>>=Object.create(null);
     for(const station of stations.features)stationsById[station.properties.id]=station;
     const anchors=indexTrackStops(Object.values(stationsById).map(s=>({id:s.properties.id,coords:s.geometry.coordinates})));
+    return {stationsById,anchors};
+}
+function serviceStopPattern(line:Feature<LineString>,{stationsById,anchors}=serviceStopIndex()){
     const localStops:Feature<Point>[]=[];
     const seen=new Set<number|string>();
     for(const [lng,lat] of line.geometry.coordinates){
@@ -3792,7 +3795,7 @@ function renderUI() {
     finder=createStationFinder({host:masthead,
         stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
         canOpen:()=>!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]')&&
-            !document.querySelector('dialog.ac-city-dialog[open]'),
+            !document.querySelector('dialog.ac-city-dialog[open]')&&!document.querySelector('dialog.sandbox-save-dialog[open]'),
         cancel:(purpose,dialog)=>{
             if(purpose==='inspect'||leftPanelMode!=='journey-planner'||!panelOpen)return;
             const active=document.activeElement;
@@ -4448,7 +4451,8 @@ function setupMapLayers() {
         },
     });
     map.addLayer({id:'lines-speed',type:'line',source:'lines-speed',layout:{visibility:'none','line-cap':'round','line-join':'round'},
-        paint:{'line-color':['get','color'],'line-width':3}});
+        // Preserve the Normal Street separation; these features still share one physical alignment.
+        paint:{'line-color':['get','color'],'line-width':3,'line-offset':['case',['has','sharedWith'],4,0]}});
     map.addLayer({
         id: 'station-queues', type: 'circle', source: 'stations',
         paint: {
