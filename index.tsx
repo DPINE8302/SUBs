@@ -12,7 +12,7 @@ import nycWater from './assets/cities/NYC/water.json' with {type:'json'};
 import {createWaterSurvey,type WaterSurvey} from './water-survey';
 import bkkWater from './assets/cities/BKK/water.json' with {type:'json'};
 import type {DriveRoute} from './drive-routing';
-import {ARL_START,emptyArlScore,type ArlScore} from './arl-cohort';
+import {ARL_START,ARL_DRAIN_END,emptyArlScore,type ArlScore} from './arl-cohort';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from './arl-corridor';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, type LineAccount } from './line-accounts';
 import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
@@ -21,7 +21,7 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushFinalPlatformWaiting,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushChallengeLine,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushFinalPlatformWaiting,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushChallengeLine,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_END,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
@@ -50,7 +50,7 @@ import {manualSaveKey,manualSaveMessage} from './save-shortcut';
 import type {SaveOutcome} from './save-shortcut';
 import {trackGuidance} from './track-guidance';
 import {serviceFitGeometry,serviceFitInsets} from './service-fit';
-import {elapsedEstimate,planReply,timingExplanation} from './journey-freshness';
+import {elapsedEstimate,journeyEstimateOverCutoff,planReply,timingExplanation} from './journey-freshness';
 import './journey-refresh.css';
 import type {TimingSource} from './journey-freshness';
 import {BlueprintMemory} from './blueprint-memory';
@@ -161,7 +161,7 @@ let pendingDemandTap:object|null=null;
 let journeyOrigin: Point | null = null;
 let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string;
-    plannedAt?:number;timingSource?:TimingSource} | null = null;
+    plannedAt?:number;timingSource?:TimingSource;request?:number;dispatchRevision?:number} | null = null;
 let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,tripRefreshFocus=false,dispatchRevision=0;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
@@ -1743,7 +1743,13 @@ function updateJourneyAge(){
     const content=journeyPlannerPanel.querySelector<HTMLElement>('[data-journey-age]');
     const shown=journeyResult.route.legs.map(leg=>leg.forecastBoarding??leg.scheduledBoarding)
         .find(clock=>typeof clock==='number'&&Number.isFinite(clock)&&clock>=0);
-    const text=elapsedEstimate(simulationProgress.simTime,journeyResult.plannedAt,shown);
+    const now=simulationProgress.simTime;
+    const age=elapsedEstimate(now,journeyResult.plannedAt,shown);
+    const cutoff=RUSH_MODE?RUSH_END:ARL_MODE?ARL_DRAIN_END:null;
+    const note=!age&&cutoff!==null&&!isPlaying&&!tripChecking&&!tripNeedsRefresh&&journeyOrigin&&journeyDestination&&
+        journeyEstimateOverCutoff(journeyResult,{request:journeyRequest,dispatchRevision},now,cutoff)
+        ? `This estimate extends past the ${formatBoardingClock(cutoff).slice(0,5)} ${RUSH_MODE?'Rush Hour':'historical replay'} cutoff.`:'';
+    const text=age||note;
     if(content&&content.textContent!==text)content.textContent=text;
 }
 function resumeTripView(){
@@ -3198,12 +3204,80 @@ function renderServiceQueues(container:HTMLElement,stops:Feature<Point>[]){
 
 let cohortMapRequest=0,cohortOverlayActive=false;
 function eraseCohortOverlay(){
-    cohortMapRequest--;cohortOverlayActive=false;
+    cohortMapRequest--;cohortOverlayActive=false;activeCohortMap=null;
     if(map?.getLayer('demand-bubbles'))map.setLayoutProperty('demand-bubbles','visibility',demandToggle?.checked?'visible':'none');
     for(const id of ['journey-road','journey-route','journey-walk','journey-full-walk','journey-points'])
         updateDataSource(id,{type:'FeatureCollection',features:[]});
 }
-function drawCohortOverlay(data:CohortInspector,mode:'rail'|'car'|'walk'){
+type CohortMapMode='rail'|'car'|'walk';
+const cohortMapModes={
+    rail:{reply:'JOURNEY_PLAN_RESULT',layers:['journey-route','journey-walk']},
+    car:{reply:'DRIVE_PLAN_RESULT',layers:['journey-road']},
+    walk:{reply:'FULL_WALK_RESULT',layers:['journey-full-walk']}
+} as const;
+type CohortMapSources=[string,FeatureCollection<Point|LineString>][];
+type CohortMapOwner={
+    city:string;request:number;selection:number;kind:CohortMapMode;points:[number[],number[]];reverse:boolean;
+    network:number;dispatch:number;checking:boolean;renderer:'original'|'replacing'|'restored';
+    transfer?:{sources:CohortMapSources;reply?:{type:string;payload:any}};
+};
+let activeCohortMap:CohortMapOwner|null=null;
+function validCohortPin(point:unknown):point is number[]{
+    return Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)&&Math.abs(point[0])<=180&&Math.abs(point[1])<=90;
+}
+function ownedCohortMap(){
+    const owner=activeCohortMap;
+    if(leftPanelMode!=='demand-details'||!panelOpen||!cohortOverlayActive||nycDemandState!=='ready'||!owner||owner.city!==ACTIVE_CITY||
+        owner.selection!==cohortRequest||owner.request!==cohortMapRequest||
+        owner.kind==='rail'&&(owner.network!==simulationRevision||owner.dispatch!==dispatchRevision))return null;
+    return owner;
+}
+function rememberDrawnCohortMap(){
+    const owner=ownedCohortMap();
+    if(!owner){if(activeCohortMap)activeCohortMap.transfer=undefined;return;}
+    if(!map?.getSource('journey-points'))return; // The old renderer has already gone; keep the held transfer.
+    owner.transfer=undefined;owner.renderer='replacing';
+    const read=(id:string):FeatureCollection<Point|LineString>|null=>{
+        const layer=map.getLayer(id),source=map.getSource(id);
+        if(!layer||!source)return null;
+        if((map instanceof SchematicMap?layer.layout?.visibility:map.getLayoutProperty(id,'visibility'))==='none')return null;
+        const data=source.data??source.serialize?.()?.data;
+        return data?.type==='FeatureCollection'&&Array.isArray(data.features)?data:null;
+    };
+    try{
+        const pins=read('journey-points');
+        if(!pins||pins.features.length!==2||!pins.features.every((f,i)=>{
+            const coords=f?.geometry?.coordinates;
+            return f?.geometry?.type==='Point'&&validCohortPin(coords)&&coords.every((n,j)=>n===owner.points[i][j])&&
+                f.properties?.type===(i===0?'origin':'destination')&&f.properties?.cohort===(owner.reverse===(i===0)?'Work':'Home');
+        }))return;
+        const sources:CohortMapSources=[['journey-points',pins]];
+        if(!owner.checking)for(const id of cohortMapModes[owner.kind].layers){
+            const data=read(id);
+            if(!data?.features.length)continue;
+            if(!data.features.every(f=>f?.geometry?.type==='LineString'&&Array.isArray(f.geometry.coordinates)&&
+                f.geometry.coordinates.length>=2&&f.geometry.coordinates.every(validCohortPin)&&
+                (owner.kind==='rail'||f.properties?.cohort===true)))return;
+            sources.push([id,data]);
+        }
+        owner.transfer={sources};
+    }catch{} // An unreadable renderer/source is not a reason to invent a path or new request.
+}
+function restoreDrawnCohortMap(){
+    const owner=activeCohortMap;
+    if(!owner||owner.renderer!=='replacing')return;
+    const transfer=owner.transfer;owner.transfer=undefined;
+    if(ownedCohortMap()!==owner)return;
+    if(!transfer){
+        const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
+        if(status)status.textContent='Select a travel mode again to show its path on this map.';
+        return;
+    }
+    owner.renderer='restored';
+    for(const [id,data] of transfer.sources)updateDataSource(id,data);
+    if(transfer.reply)receiveCohortPath(transfer.reply.type,transfer.reply.payload);
+}
+function drawCohortOverlay(data:CohortInspector,mode:CohortMapMode){
     eraseCohortOverlay();
     if(data.home.id===data.work?.id)return;
     const request=cohortMapRequest;cohortOverlayActive=true;
@@ -3211,12 +3285,14 @@ function drawCohortOverlay(data:CohortInspector,mode:'rail'|'car'|'walk'){
     const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
     if(status)status.textContent='Finding a connected path…';
     const origin=data.origin,destination=data.destination;
+    if(NYC_MODE&&data.work&&validCohortPin(origin)&&validCohortPin(destination))activeCohortMap={city:ACTIVE_CITY,
+        request,selection:cohortRequest,kind:mode,points:[origin.slice(),destination.slice()],reverse:!!data.reverse,
+        network:simulationRevision,dispatch:dispatchRevision,checking:true,renderer:'original'};
     updateDataSource('journey-points',{type:'FeatureCollection',features:[
         {type:'Feature',geometry:{type:'Point',coordinates:origin},properties:{type:'origin',cohort:data.reverse?'Work':'Home'}},
         {type:'Feature',geometry:{type:'Point',coordinates:destination},properties:{type:'destination',cohort:data.reverse?'Home':'Work'}}
     ]});
-    const validFitPin=(point:number[])=>point?.length===2&&point.every(Number.isFinite)&&Math.abs(point[0])<=180&&Math.abs(point[1])<=90;
-    if(map?.fitBounds&&validFitPin(origin)&&validFitPin(destination)){
+    if(map?.fitBounds&&validCohortPin(origin)&&validCohortPin(destination)){
         const bounds=new maplibregl.LngLatBounds();
         bounds.extend(origin as [number,number]).extend(destination as [number,number]);
         const small=matchMedia('(max-width:700px)').matches;
@@ -3228,6 +3304,21 @@ function drawCohortOverlay(data:CohortInspector,mode:'rail'|'car'|'walk'){
 function receiveCohortPath(type:string,payload:any){
     if(payload.request!==cohortMapRequest||leftPanelMode!=='demand-details'||!panelOpen)return;
     const status=demandDetailsPanel.querySelector('[data-cohort-overlay]');
+    const active=activeCohortMap,owner=ownedCohortMap();
+    if(active){
+        if(type!==cohortMapModes[active.kind].reply||!active.checking)return;
+        if(owner!==active){
+            if(type==='JOURNEY_PLAN_RESULT'&&payload.stale&&active.selection===cohortRequest&&status)
+                status.textContent='Service changed while checking. Select Transit to try again.';
+            return;
+        }
+        // The reply can settle during removal; accept it only with still-owned painted pins.
+        if(active.renderer==='replacing'){
+            if(active.transfer)active.transfer.reply??={type,payload};
+            return;
+        }
+        active.checking=false;
+    }
     if(type==='JOURNEY_PLAN_RESULT'){
         if(payload.stale){if(status)status.textContent='Service changed while checking. Select Transit to try again.';return;}
         if(payload.route){showJourneyOnMap(payload.route,payload.walkAccess??[]);if(status)status.textContent='Transit path shown · simulated service.';}
@@ -3241,7 +3332,7 @@ function receiveCohortPath(type:string,payload:any){
     }
     updateDataSource(drive?'journey-road':'journey-full-walk',{type:'FeatureCollection',features:[{type:'Feature',
         geometry:{type:'LineString',coordinates:route.coords},properties:{cohort:true}}]});
-    if(map?.fitBounds){
+    if(map?.fitBounds&&owner?.renderer!=='restored'){
         const bounds=new maplibregl.LngLatBounds();
         route.coords.forEach((coords:number[])=>bounds.extend(coords as [number,number]));
         const small=matchMedia('(max-width:700px)').matches;
@@ -4348,6 +4439,7 @@ async function switchMapRenderer(){
 function rememberRendererView(){
     if(uiContainer.dataset.mapReady!=='true')return;
     rememberDrawnJourneyMap();
+    if(leftPanelMode==='demand-details'&&panelOpen)rememberDrawnCohortMap();
     const view=captureMapView(map);
     if(view)pendingMapView=view;
     if(map instanceof SchematicMap){
@@ -4421,6 +4513,7 @@ function initializeLayers() {
         mapJourneyPoints();
     }
     restoreDrawnJourneyMap();
+    if(leftPanelMode==='demand-details'&&panelOpen)restoreDrawnCohortMap();
     syncRendererButton();
     restoreReadyCanvasFocus(map);
 }
@@ -4584,6 +4677,7 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
             const {glyphs,sprite,...base}=mapStyle;
             mapStyle={...base,layers:base.layers.filter((l:any)=>l.type!=='symbol')};
             stopNycBuildingViewport();
+            if(leftPanelMode==='demand-details'&&panelOpen)rememberDrawnCohortMap();
             instance.setStyle(mapStyle,{diff:false});return;
         }
         if(e.sourceId==='openmaptiles' && ++tileErrors>=2) startSchematic();

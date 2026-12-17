@@ -9,7 +9,7 @@ const tree=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',i
 const fn=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text==='updateJourneyAge');
 const c=ts.transpile(fn.getText(tree),{target:ts.ScriptTarget.ES2022});
 const panel={textContent:''};
-const r={leftPanelMode:'journey-planner',panelOpen:true,journeyPlannerPanel:{querySelector:()=>panel},elapsedEstimate};
+const r={RUSH_MODE:false,ARL_MODE:false,leftPanelMode:'journey-planner',panelOpen:true,journeyPlannerPanel:{querySelector:()=>panel},elapsedEstimate};
 vm.createContext(r);vm.runInContext(c,r);
 function status(legs,now,plannedAt=12){
     panel.textContent='';
