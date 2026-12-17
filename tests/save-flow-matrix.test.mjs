@@ -237,6 +237,27 @@ test('confirmed test-only reset clears expected keys and late pagehide cannot re
     }
 });
 
+test('after a real erase the dialog keeps the terminal receipt and cannot repeat a blocked reload',()=>{
+    const out=play('?city=bangkok&rules=career','reset',{choice:'confirm',running:true,denyReload:true,repeatConfirm:true,pagehide:true});
+    assert.equal(out.reset.open,true);assert.equal(out.reset.disabled,true);assert.equal(out.reset.hidden,false);
+    assert.equal(out.focused,'[data-reset-cancel]');
+    assert.equal(out.reset.error,'Game progress was erased. Reload the page to start fresh.');
+    assert.equal(out.reloads.length,1);assert.equal(out.suppress,true);
+    assert.equal(effects(out).filter(([op,k])=>op==='set'&&k===BKK_C).length,1);
+    assert.equal(out.phases.filter(p=>p==='paused').length,1);
+    assert.deepEqual(JSON.parse(out.after[BKK_C]).layout,{lines:[],stations:[]});
+});
+
+test('an incomplete ordinary reset rollback gives its own cautious warning and preserves a newer sibling',()=>{
+    const peer=record(NYC,23,5500);
+    const out=play('?city=bangkok&rules=career','reset',{
+        choice:'confirm',running:true,fault:{op:'set',key:RUSH},rollbackPeer:{key:NYC,raw:peer},
+    });
+    assert.equal(out.reset.error,'Reset stopped before all original saves could be restored. Check your saves before trying again.');
+    assert.deepEqual(out.after,{...out.prior,[NYC]:peer});
+    assert.equal(out.suppress,false);assert.deepEqual(out.reloads,[]);assert.ok(!out.phases.includes('paused'));
+});
+
 test('valid Career intent is not silently redirected to Sandbox by an unknown challenge token',{
     skip:!existsSync(new URL('../launch-selection.ts',import.meta.url))&&'strict launch validator is not present in the older source'
 },()=>{

@@ -5,12 +5,19 @@ const spec=JSON.parse(process.argv[2]),data=new Map(Object.entries(spec.values))
 const access=[];let fault=spec.fault,opening=true;
 const store={
     getItem(key){access.push(['get',key]);if(fault?.op==='get'&&key===fault.key&&(!spec.startupOnly||opening))throw new DOMException('Synthetic storage permission denied','SecurityError');return data.get(key)??null;},
-    setItem(key,value){access.push(['set',key]);if(fault?.op==='set'&&key===fault.key)throw new Error('Synthetic quota failure');data.set(key,value);},
+    setItem(key,value){
+        access.push(['set',key]);
+        if(fault?.op==='set'&&key===fault.key){
+            if(spec.rollbackPeer)data.set(spec.rollbackPeer.key,spec.rollbackPeer.raw);
+            throw new Error('Synthetic quota failure');
+        }
+        data.set(key,value);
+    },
     removeItem(key){access.push(['remove',key]);if(fault?.op==='remove'&&key===fault.key)throw new Error('Synthetic blocked delete');data.delete(key);}
 };
 const location=new URL('http://127.0.0.1/isolated-fixture/'+spec.search);
 const reloads=[],listeners={};
-location.reload=()=>reloads.push(location.href);
+location.reload=()=>{reloads.push(location.href);if(spec.denyReload)throw new Error('Synthetic reload denied');};
 globalThis.location=location;
 globalThis.window={localStorage:store,location,addEventListener:(event,fn)=>{listeners[event]=fn;}};
 const saves=await import('../../scenario-storage.ts');
@@ -25,7 +32,7 @@ if(helperJs)vm.runInNewContext(helperJs,helper);
 const {RUSH_START,finishedRun}=await import('../../rush-hour.ts');
 
 const toJson=o=>JSON.parse(JSON.stringify(o));
-let focused=null;
+let focused=null,focusedNode=null;
 class Element {
     constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.query=new Map();this.hidden=false;this.open=false;this.textContent='';}
     setAttribute(key,value){this[key]=value;}
@@ -38,7 +45,7 @@ class Element {
     }
     showModal(){this.open=true;}
     close(){this.open=false;}
-    focus(){focused=this.tag;}
+    focus(){focused=this.tag;focusedNode=this;}
 }
 const body=new Element('body'),draftStatus=new Element('status'),importer=new Element('importer');
 const phases=[],banners=[],worker=[],fits=[];
@@ -54,10 +61,10 @@ class SchematicMap {
 }
 const planner=new Element('journey-planner');
 const vars={
-    ...saves,URL,URLSearchParams,location,window:globalThis.window,localStorage:store,Error,
+    ...saves,URL,URLSearchParams,location,window:globalThis.window,localStorage:store,Error,AggregateError,
     history:{state:null,replaceState(_state,_title,next){location.href=String(next);}},
     ACTIVE_CITY,RUSH_START,
-    document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
+    document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer,get activeElement(){return focusedNode;}},
     formatCurrency:v=>'$'+v,
     finishedRun,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
     draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
@@ -113,7 +120,14 @@ if(spec.operation==='fit'){
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
     if(spec.choice==='confirm'){
         if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
-        dialog?.querySelector('[data-reset-confirm]').onclick();
+        const confirm=dialog?.querySelector('[data-reset-confirm]');
+        confirm.focus();confirm.onclick();
+        if(spec.repeatConfirm){
+            confirm.onclick();
+            dialog?.querySelector('[data-reset-cancel]').onclick();
+            draftStatus.successor?.children[0]?.onclick();
+            confirm.onclick();
+        }
     }
     if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='rush-compare'){
@@ -145,7 +159,7 @@ console.log(JSON.stringify({
     state:vars.simulationProgress,installed:vars.stations.features.map(s=>s.properties.name),status:draftStatus.textContent,
     prior:fixtureBefore,after:Object.fromEntries(data),startupAccess,access,worker,banners,fits,reloads,focused,search:location.search,
     migration:card?{open:card.open,hidden:button.hidden,button:button.textContent,info:card.querySelector('p').textContent}:null,
-    reset:dialog?{open:dialog.open,error:dialog.querySelector('[data-reset-error]').textContent}:null,
+    reset:dialog?{open:dialog.open,error:dialog.querySelector('[data-reset-error]').textContent,hidden:dialog.querySelector('[data-reset-error]').hidden,disabled:!!dialog.querySelector('[data-reset-confirm]').disabled}:null,
     suppress:vars.suppressSave,importerDisabled:!!importer.disabled,
     journeyFitStatus:planner.querySelector('[data-journey-fit-state]').textContent
 }));

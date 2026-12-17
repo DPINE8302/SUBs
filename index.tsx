@@ -4932,12 +4932,15 @@ function addProgressReset(){
     const confirm=dialog.querySelector<HTMLButtonElement>('[data-reset-confirm]')!;
     const cancel=dialog.querySelector<HTMLButtonElement>('[data-reset-cancel]')!;
     const errorBox=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
+    let erased=false;
     function ask(){
-        errorBox.hidden=true;dialog.showModal();cancel.focus();
+        if(!erased)errorBox.hidden=true;
+        dialog.showModal();cancel.focus();
     }
     open.onclick=ask;
     cancel.onclick=()=>dialog.close();
     confirm.onclick=()=>{
+        if(erased)return;
         if(draftWriteGuard?.revisionStatus()==='conflict'){
             errorBox.textContent='Another tab changed this save. Reload before resetting.';
             errorBox.hidden=false;
@@ -4947,17 +4950,23 @@ function addProgressReset(){
         suppressSave=true;
         try{
             resetGameProgress(localStorage);
-        }catch{
+        }catch(error){
             suppressSave=false;
-            errorBox.textContent='Game progress could not be fully erased in this browser.';
+            errorBox.textContent=error instanceof AggregateError
+                ?'Reset stopped before all original saves could be restored. Check your saves before trying again.'
+                :'Game progress could not be fully erased in this browser.';
             errorBox.hidden=false;
             return;
         }
+        const ownedFocus=document.activeElement===confirm;
+        erased=true;
+        confirm.disabled=true;
+        cancel.textContent='Close';
+        errorBox.textContent='Game progress was erased. Reload the page to start fresh.';
+        errorBox.hidden=false;
+        if(ownedFocus)cancel.focus();
         if(isPlaying)setPlaying(false);
-        try{location.reload();}catch{
-            errorBox.textContent='Game progress was erased. Reload the page to start fresh.';
-            errorBox.hidden=false;
-        }
+        try{location.reload();}catch{/* Keep the receipt and prevent old writes even if reload is blocked. */}
     };
     const url=new URL(location.href);
     if(url.searchParams.get('reset')==='all'){
