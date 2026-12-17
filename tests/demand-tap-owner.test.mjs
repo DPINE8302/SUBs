@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
@@ -93,20 +94,32 @@ for(const {fileName} of ts.preProcessFile(workerSrc).importedFiles){
 const workerCode=ts.transpile(workerSrc.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),{
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS
 });
-async function packagedWorker(city,layout){
-    const packets=new Map();
-    let resolveReady;
+async function packagedWorker(city,layout,beforeReady){
+    const packets=new Map(),ticks=[];
+    let resolveReady,timer,seed=627;
+    const random=Object.create(Math);
+    random.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
     const ready=new Promise(resolve=>{resolveReady=resolve;});
-    const self={postMessage(msg){
+    const self={setInterval(fn){timer=fn;return 1;},clearInterval(){timer=undefined;},postMessage(msg){
         packets.set(msg.type,msg.payload);
+        if(msg.type==='TICK')ticks.push(JSON.stringify(msg));
         if(msg.type==='PLACEMAP_DATA'&&city==='bangkok'||msg.type==='NYC_DATA_STATE'&&msg.payload.state==='ready'&&city==='new-york')resolveReady(msg.payload);
     },async fetch(url){assert.equal(url.protocol,'file:');return new Response(readFileSync(url));}};
-    vm.runInNewContext(workerCode,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:key=>dependencies[key]});
+    vm.runInNewContext(workerCode,{self,Math:random,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:key=>dependencies[key]});
     const send=msg=>self.onmessage({data:msg});
     send({type:'SET_CITY',payload:{city}});send({type:'UPDATE_NETWORK',payload:{revision:1,...layout,persist:false}});
+    beforeReady?.(send,packets);
     send({type:'GET_DEMAND_GRID'});
     const data=await ready;
-    return {send,data,packets,grid:packets.get('DEMAND_GRID_DATA')?.features??[]};
+    return {send,data,packets,grid:packets.get('DEMAND_GRID_DATA')?.features??[],
+        replay(steps){
+            send({type:'RESTORE_PROGRESS',payload:{simTime:25200,budget:5_000_000_000}});
+            send({type:'START'});assert.equal(typeof timer,'function');
+            for(let i=0;i<steps;i++)timer();
+            send({type:'PAUSE'});
+            assert.equal(ticks.length,steps);
+            return createHash('sha256').update(ticks.join('\n')).digest('hex');
+        }};
 }
 
 test('stable Bangkok tap and active NYC cohort keep using the exact local mapped Worker with visible or hidden bubbles',{timeout:10000},async()=>{
@@ -129,4 +142,39 @@ test('stable Bangkok tap and active NYC cohort keep using the exact local mapped
     assert.deepEqual(existing.history,['demand-details']);
     assert.match(existing.ctx.demandDetailsPanel.innerHTML,/Finding the nearest Census home area/);
     assert.equal(nyc.packets.get('NYC_COHORT_RESULT').cohort.home.id,'36047044902');
+});
+
+test('a plotted Bangkok bubble uses its exact sample instead of an earlier neighbor within 25 meters',{timeout:10000},async()=>{
+    const sample=[100.482798,13.757865],neighbor=[100.482778,13.758051];
+    const city=await packagedWorker('bangkok',blueCorridorLayout(),(send,packets)=>{
+        send({type:'GET_DEMAND_DETAILS',payload:{coords:sample,sampleCoords:sample}});
+        assert.deepEqual(Array.from(packets.get('DEMAND_DETAILS_RESULT').hourlyDistribution),Array(12).fill(0));
+    });
+    const match=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+    const ownPoint=city.grid.find(f=>match(f.geometry.coordinates,sample));
+    const otherPoint=city.grid.find(f=>match(f.geometry.coordinates,neighbor));
+    assert.ok(ownPoint&&otherPoint&&city.grid.indexOf(otherPoint)<city.grid.indexOf(ownPoint));
+    const first=fixture({send:city.send,sample:()=>ownPoint.geometry.coordinates});
+    first.tap(sample);first.flush();
+    assert.deepEqual(first.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:sample,sampleCoords:sample}}]);
+    const picked=JSON.parse(JSON.stringify(city.packets.get('DEMAND_DETAILS_RESULT')));
+    const raw=fixture({send:city.send});
+    raw.tap(sample);raw.flush();
+    const fallback=JSON.parse(JSON.stringify(city.packets.get('DEMAND_DETAILS_RESULT')));
+    assert.deepEqual(raw.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:sample}}]);
+    assert.deepEqual(fallback.hourlyDistribution,[2,2,5,15,21,12,10,14,23,17,8,2]);
+    assert.deepEqual({...picked,hourlyDistribution:undefined},{...fallback,hourlyDistribution:undefined});
+    assert.equal(picked.district.name,'Bangkok Noi');
+    assert.match(picked.nearestRoad,/Arun Ammarin/);
+    assert.equal(picked.nearbyStations[0].name,'BL31 Sanam Chai');
+    assert.ok(Math.abs(picked.nearbyStations[0].distance-1978.392134)<.001);
+    // Do not round a non-matching sample onto a different feature or extend the old radius.
+    const get=payload=>{city.send({type:'GET_DEMAND_DETAILS',payload});return city.packets.get('DEMAND_DETAILS_RESULT');};
+    const plain=data=>JSON.parse(JSON.stringify(data));
+    assert.deepEqual(plain(get({coords:sample,sampleCoords:[sample[0]+1e-8,sample[1]]})),fallback);
+    assert.deepEqual(plain(get({coords:sample,sampleCoords:[101,14]})).hourlyDistribution,Array(12).fill(0));
+    assert.deepEqual(plain(get({coords:phra,sampleCoords:sample})).hourlyDistribution,picked.hourlyDistribution);
+    const quiet=await packagedWorker('bangkok',blueCorridorLayout());
+    assert.equal(city.replay(15),quiet.replay(15),'inspecting a bubble may not change any simulation packet');
+    assert.deepEqual(picked.hourlyDistribution,[6,6,22,62,83,46,40,55,92,68,31,9]);
 });

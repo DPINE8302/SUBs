@@ -17,7 +17,7 @@ const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const start=app.indexOf('function renderDemandDetailsPanel('), end=app.indexOf('function formatJourneyTime(',start);
 assert.ok(start>=0&&end>start);
 const render=ts.transpile(app.slice(start,end),{target:ts.ScriptTarget.ES2022});
-test('Bangkok demand shows geometric proximity, never an invented walk duration',{timeout:10000},async()=>{
+test('Bangkok demand labels baseline scores and geometric proximity, never a forecast or walk duration',{timeout:10000},async()=>{
     const pending=new Map(), layout=blueCorridorLayout();
     const self={postMessage(m){pending.get(m.type)?.(m.payload);},
         async fetch(u){assert.equal(u.protocol,'file:');return new Response(gunzipSync(readFileSync(u)));}};
@@ -47,4 +47,33 @@ test('Bangkok demand shows geometric proximity, never an invented walk duration'
         assert.equal(labels.find(m=>m[1]===stop.name)?.[2],expected+' km straight-line');
         assert.doesNotMatch(panel.innerHTML,/\d+m walk/);
     }
+
+    await request('GET_DEMAND_GRID','PLACEMAP_DATA');
+    const sample=[100.482798,13.757865];
+    const ready=await request('GET_DEMAND_DETAILS','DEMAND_DETAILS_RESULT',{coords:sample,sampleCoords:sample});
+    assert.deepEqual(Array.from(ready.hourlyDistribution),[6,6,22,62,83,46,40,55,92,68,31,9]);
+    ctx.renderDemandDetailsPanel(ready);
+    const populated=panel.innerHTML;
+    assert.match(populated,/Baseline demand only\. These scores are not trip counts or live service forecasts\./);
+    assert.match(populated,/<h3>Bangkok Noi<\/h3>/);
+    assert.match(populated,/Mapped road: .*Arun Ammarin/);
+    assert.match(populated,/BMA statistics, table 3-1/);
+    assert.match(populated,/Baseline demand score<\/span><strong>520<\/strong>/);
+    assert.match(populated,/First peak window starts<\/span><strong>16:00<\/strong>/);
+    assert.match(populated,/<h4>Relative demand by time of day<\/h4>/);
+    assert.deepEqual([...populated.matchAll(/class="bar-wrapper" title="(\d\d):00"/g)].map(m=>m[1]),
+        ['00','02','04','06','08','10','12','14','16','18','20','22']);
+    assert.doesNotMatch(populated,/Modeled departures|Modeled trips per day/);
+
+    ctx.renderDemandDetailsPanel({...ready,hourlyDistribution:[0,0,1,1,2,0,0,0,2,0,0,0]});
+    assert.match(panel.innerHTML,/First peak window starts<\/span><strong>08:00<\/strong>/);
+
+    const outside=[101,14];
+    const zero=await request('GET_DEMAND_DETAILS','DEMAND_DETAILS_RESULT',{coords:outside,sampleCoords:outside});
+    assert.deepEqual(Array.from(zero.hourlyDistribution),Array(12).fill(0));
+    ctx.renderDemandDetailsPanel(zero);
+    assert.match(panel.innerHTML,/<h3>Demand point<\/h3>/);
+    assert.match(panel.innerHTML,/No BMA district population for this point\./);
+    assert.match(panel.innerHTML,/Tap a demand circle for estimated local trips\./);
+    assert.doesNotMatch(panel.innerHTML,/Baseline demand score|First peak window starts|Relative demand by time of day/);
 });

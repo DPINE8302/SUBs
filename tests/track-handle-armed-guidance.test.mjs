@@ -407,3 +407,68 @@ test('interior draft Remove refuses a closed, parked or detached owner and never
     assert.deepEqual(copy(p.draft().drawingLinePoints),[first,end]);
     assert.equal(f.ctx.simulationProgress.budget,f.balance);
 });
+
+
+function draftWithRealRedo(city,width,height,pointerType){
+    const f=fixture(city),p=f.p,press=draftCapture(f,width,height,pointerType),profile=CITY_PROFILES[city];
+    const layout=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    const anchor=layout.stations.find(stop=>city==='bangkok'?stop.properties.name.includes('Sam Yot'):stop.properties.name==='14 St-Union Sq').geometry.coordinates;
+    const points=[[anchor[0]-.002,anchor[1]-.0008],anchor,[anchor[0]+.0015,anchor[1]+.0001],[anchor[0]+.0028,anchor[1]+.00052]];
+    f.camera.update(anchor,60000,profile.longitudeScale,30,-16,width,height);
+    for(const q of points)press.click(q);
+    const options=p.controls().mapActions.querySelector('[data-map-options]');
+    const undo=p.controls().mapActions.querySelector('[data-map-undo]'),redo=f.constructionOptions.querySelector('[data-draft-redo]');
+    options.onclick();f.method('tbm');f.step(-1);
+    const four=copy(p.draft().drawingLinePoints),quote=()=>p.controls().costDisplay.dataset.quoteTotal,finalPrice=quote();
+    assert.equal(four.length,4);assert.deepEqual(four[1],anchor);assert.ok(finalPrice);
+    undo.onclick();assert.equal(redo.disabled,false);
+    return {f,p,press,options,undo,redo,anchor,four,quote,finalPrice,profile};
+}
+
+for(const [city,width,height,pointerType,currentPrice,redoPrice] of [
+    ['bangkok',390,740,'touch',11173545,15505837],['new-york',1120,680,'mouse',8956161,12289964],
+])test(city+' identical snapped Move disarms without losing the real later control in Redo',()=>{
+    const {f,p,press,redo,anchor,four,quote,finalPrice}=draftWithRealRedo(city,width,height,pointerType);
+    assert.equal(quote(),String(currentPrice));assert.equal(finalPrice,String(redoPrice));
+    const before=p.draft(),raw=before.drawingLinePoints,undo=copy(before.draftUndo),redoBefore=copy(before.draftRedo);
+    const built=copy([f.sources.get('lines'),f.sources.get('stations'),f.ctx.simulationProgress]);
+    f.choose(1);
+    assert.equal(f.sources.get('blueprint-armed-handle').features.length,1);
+    press.click(anchor);
+    assert.equal(p.draft().moveDraftHandle,-1);assert.equal(p.controls().handlePicker.value,'-1');
+    assert.equal(f.sources.get('blueprint-armed-handle').features.length,0);
+    assert.strictEqual(p.draft().drawingLinePoints,raw);
+    assert.deepEqual(copy(p.draft().draftUndo),undo);assert.deepEqual(copy(p.draft().draftRedo),redoBefore);
+    assert.equal(quote(),String(currentPrice));assert.equal(redo.disabled,false);
+    redo.onclick();assert.deepEqual(copy(p.draft().drawingLinePoints),four);assert.equal(quote(),String(redoPrice));
+    assert.deepEqual(copy([f.sources.get('lines'),f.sources.get('stations'),f.ctx.simulationProgress]),built);
+});
+
+for(const [city,width,height,pointerType] of [['bangkok',390,740,'touch'],['new-york',1120,680,'mouse']])test(city+' a real sub-meter unsnapped Move still creates a branch and is undoable',()=>{
+    const {f,p,press,undo,redo,anchor,profile}=draftWithRealRedo(city,width,height,pointerType);
+    const raw=p.draft().drawingLinePoints.at(-1),a=[raw[0]+.000002,raw[1]+.000001];
+    f.camera.update(raw,370000,profile.longitudeScale,30,-16,width,height);
+    assert.ok(Math.hypot(a[0]-raw[0],a[1]-raw[1])*DEG_M<1);
+    assert.ok(Math.hypot(a[0]-anchor[0],a[1]-anchor[1])*DEG_M>100);
+    const before=copy(p.draft().drawingLinePoints),target=f.camera.inverse(f.camera.project(a));
+    f.choose(2);press.click(a);
+    assert.equal(p.draft().moveDraftHandle,-1);
+    assert.deepEqual(copy(p.draft().drawingLinePoints),[...before.slice(0,2),target]);
+    assert.equal(redo.disabled,true);
+    undo.onclick();assert.deepEqual(copy(p.draft().drawingLinePoints),before);
+    assert.equal(redo.disabled,false);assert.equal(f.ctx.simulationProgress.budget,f.balance);
+});
+
+test('parking or a temporarily absent map layer does not consume the Move or its real Redo',()=>{
+    const {f,p,press,options,redo,anchor,quote}=draftWithRealRedo('bangkok',390,740,'touch');
+    const price=quote();f.choose(1);press.down(anchor);
+    p.setMode('none','workspace');assert.equal(f.ctx.blueprintMemory.summary.canRedo,true);press.up(anchor);
+    p.setMode('draw-track','resume');options.onclick();
+    assert.equal(p.draft().moveDraftHandle,1);assert.equal(redo.disabled,false);
+    const active=p.draft(),layer=f.ctx.map.getLayer;
+    f.ctx.map.getLayer=id=>id==='lines-main'?undefined:layer(id);
+    press.click(anchor);assert.equal(p.draft().moveDraftHandle,1);assert.strictEqual(p.draft().draftRedo,active.draftRedo);
+    f.ctx.map.getLayer=layer;
+    press.click(anchor);assert.equal(p.draft().moveDraftHandle,-1);assert.strictEqual(p.draft().draftRedo,active.draftRedo);
+    assert.equal(redo.disabled,false);assert.equal(quote(),price);
+});
