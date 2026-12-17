@@ -17,3 +17,13 @@ export function timingExplanation(source:TimingSource|undefined){
         default:return null;
     }
 }
+
+/** A clock caveat, not a claim that trains or passengers actually left. */
+export function elapsedEstimate(now:number,plannedAt:number|undefined,firstBoarding:number|undefined){
+    if(!Number.isFinite(now))return '';
+    if(typeof firstBoarding==='number'&&Number.isFinite(firstBoarding)&&firstBoarding>=0&&now>firstBoarding)
+        return 'The estimated boarding time has passed. Refresh times to plan from the current game clock.';
+    if(typeof plannedAt==='number'&&Number.isFinite(plannedAt)&&now-plannedAt>=600)
+        return 'These times were checked at least ten game minutes ago. Refresh times for a current estimate.';
+    return '';
+}

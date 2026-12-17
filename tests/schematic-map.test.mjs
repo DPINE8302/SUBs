@@ -96,3 +96,29 @@ test('selected route has a visible double edge at overview and close-up in day a
     assert.ok((lr[1]+.05)/(lr[0]+.05)>5.5);
  }
 });
+
+test('speed filters preserve distinct local and express hit geometry across normal, wide and platform zoom',async()=>{
+ const {speedParent,speedPath} = await import('../city-track-render.ts');
+ const bkk=(await import('../assets/bangkok-blue-corridor.json',{with:{type:'json'}})).default.track;
+ const cam=new CityCamera();
+ for(const [scale,bearing,pitch] of [[6300,0,0],[38000,-19,49],[120000,62,49]]){
+    cam.update([100.514,13.746],scale,1,pitch,bearing,390,820);
+    const base=speedParent(bkk,'parallel',false),express=speedParent(bkk,'parallel',true),adjacentAt=40;
+    const offset=corridorMetrics(scale,'parallel',true).center;
+    const first=speedPath(cam,bkk.slice(0,adjacentAt+1),express),second=speedPath(cam,bkk.slice(adjacentAt),express);
+    assert.deepEqual(first.at(-1),second[0]);
+    assert.deepEqual(first.concat(second.slice(1)),trackPath(cam,bkk,offset));
+    const local=speedPath(cam,bkk,base);
+    assert.ok(Math.hypot(local[adjacentAt].x-first.at(-1).x,local[adjacentAt].y-first.at(-1).y)>6.9);
+ }
+});
+test('speed strokes preserve quantitative colors, mark shared segments differently, and keep selected outline separate',async()=>{
+ const {paintSpeedPaths}=await import('../city-track-render.ts');
+ const pts=[{x:15,y:70},{x:60,y:90}],ribbons=[
+   {points:pts,color:'#65ca64',selected:false,shared:false},
+   {points:pts.map(p=>({...p,y:p.y-8})),color:'#dfd436',selected:true,shared:true}
+ ],strokes=[],ctx={beginPath(){},lineTo(){},moveTo(){},setLineDash(d){this.dash=d},stroke(){strokes.push([this.strokeStyle,this.dash,this.lineWidth])}};
+ paintSpeedPaths(ctx,ribbons,true);
+ assert.deepEqual(strokes,[['#a9eed3',[],8.4],['#15191e',[],4.8],['#65ca64',[],3],['#dfd436',[5,3.5],3]]);
+ assert.deepEqual(ctx.dash,[]);
+});

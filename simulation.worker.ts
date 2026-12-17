@@ -84,6 +84,9 @@ interface Train {
     capacity: number;
     retiring: boolean;
     retired?: boolean;
+    // A timed/shared terminal visit has not boarded at arrival. Keep that
+    // obligation if the player switches to an independent Auto service.
+    terminalBoardingDeferred?:boolean;
     visitBoarded?:number;
     visitDenied?:number;
 }
@@ -398,7 +401,7 @@ self.onmessage = (e) => {
             line.targetFleet = fleetSize(payload.count);
             fareComparison=emptyFareComparison();
             clearJourneyCache();
-            arrangeFleet(line);
+            arrangeFleet(line,!rushEnabled&&!arlEnabled);
             publishServiceState();
             break;
         }
@@ -552,13 +555,13 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         for(const key of Object.keys(oldQueues))stationQueues[key]=oldQueues[key];
         // New services here are independent; existing reservations and held
         // terminal queues stay valid, including during a live network edit.
-        Object.values(simLines).filter(line=>!oldLines[line.id]).forEach(arrangeFleet);
+        Object.values(simLines).filter(line=>!oldLines[line.id]).forEach(line=>arrangeFleet(line));
     }else{
         inspector.reset(simTime);
         Object.keys(allPassengers).forEach(id=>delete allPassengers[id]);
         trains.length=0;
         terminalDispatcher.configure(rushEnabled?[]:Object.values(simLines));
-        Object.values(simLines).forEach(arrangeFleet);
+        Object.values(simLines).forEach(line=>arrangeFleet(line));
     }
     const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
     // Rebuild only when tracks or stations change, never for each passenger.
@@ -568,18 +571,22 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     publishServiceState();
 }
 
-function arrangeFleet(line: SimLine) {
+function arrangeFleet(line: SimLine,stageAutoAdditions=false) {
     if (line.stationDistances.length < 2 || line.length <= 0) return;
     const current = trains.filter(t => t.lineId === line.id && !t.retired);
     current.forEach((t, i) => { t.retiring = i >= line.targetFleet; });
+    const timed=line.interval>0||terminalDispatcher.protected(line.id);
+    // Preserve pre-positioned initial fleets. An independent Auto train added
+    // to an existing fleet starts at the first terminal, so it must visit the
+    // platform before heading out, including if the interval is edited again.
+    const staged=timed||(stageAutoAdditions&&current.length>0);
     for (let i = current.length; i < line.targetFleet; i++) {
         const distance = current.length === 0 ? (line.length / line.targetFleet) * i
             : line.stationDistances[0].distance;
-        const at=i%2===0?0:line.stationDistances.length-1;
-        const timed=line.interval>0||terminalDispatcher.protected(line.id);
-        trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:timed?line.stationDistances[at].distance:distance,
-            speed:0,direction:timed&&at!==0?-1:1,state:timed?'dwelling':'moving',dwellTimeRemaining:0,
-            currentStationIndex:timed?at:-1,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false });
+        const at=timed&&i%2!==0?line.stationDistances.length-1:0;
+        trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:staged?line.stationDistances[at].distance:distance,
+            speed:0,direction:at!==0?-1:1,state:staged?'dwelling':'moving',dwellTimeRemaining:0,
+            currentStationIndex:staged?at:-1,terminalBoardingDeferred:staged,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false });
 
     }
 }
@@ -737,7 +744,7 @@ function publishInspector(force=false){
 function terminalIndex(train:Train,line:SimLine){
     return train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
 }
-function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number,slot:number|null){
+function recordDeparture(train:Train,line:SimLine,terminal:0|1,slot:number|null){
     const stats=line.service;
     if(stats.last[terminal]>=0){
         stats.spacingSamples++;stats.spacingSum+=simTime-stats.last[terminal];
@@ -746,8 +753,10 @@ function recordDeparture(train:Train,line:SimLine,terminal:0|1,boarded:number,sl
     // The scheduled clock can be off phase after a load: e.g. the 120 s
     // slot can first be processed at 124 s. Count only delay beyond that tick.
     const delay=slot===null?0:Math.max(0,Math.floor((simTime-slot*line.interval)/TICK_SECONDS)*TICK_SECONDS);
+    // Match the station departure event: some or all passengers may have
+    // boarded when the train arrived, not when it actually leaves again.
     stats.recent=[...stats.recent.slice(-5),{at:simTime,stationId:line.stationDistances[train.currentStationIndex].id,
-        direction:train.direction,boarded,...(slot===null?{}:{scheduledAt:simTime-delay,scheduleDelaySeconds:delay})}];
+        direction:train.direction,boarded:train.visitBoarded??0,...(slot===null?{}:{scheduledAt:simTime-delay,scheduleDelaySeconds:delay})}];
 }
 
 function updateTrains() {
@@ -773,20 +782,23 @@ function updateTrains() {
                 const terminal=terminalIndex(t,line);
                 if(terminal!==-1){
                     if(t.retiring&&!t.passengers.length){t.retired=true;return;}
-                    let boarded=0,completedSlot:number|null=null;
+                    let completedSlot:number|null=null;
                     if(terminalDispatcher.protected(line.id)){
                         const clearance=clearances.get(t.id);
                         if(!clearance)return;
                         completedSlot=clearance.slot;
                         if(completedSlot!==null)line.service.slot[terminal]=completedSlot;
-                        boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                        boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }else if(line.interval>0){
                         const slot=scheduledSlot(simTime-TICK_SECONDS,simTime,line.interval);
                         if(slot===null||line.service.slot[terminal]===slot)return;
                         completedSlot=slot;line.service.slot[terminal]=slot;
-                        boarded=boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                        boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                    }else if(t.terminalBoardingDeferred){
+                        boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }
-                    recordDeparture(t,line,terminal,boarded,completedSlot);
+                    t.terminalBoardingDeferred=false;
+                    recordDeparture(t,line,terminal,completedSlot);
                 }
                 const departedStop=line.stationDistances[t.currentStationIndex];
                 if(departedStop)inspector.event(departedStop.id,{kind:'departure',at:simTime,trainId:t.id,lineId:line.id,
@@ -952,7 +964,8 @@ function handleStationArrival(train: Train, line: SimLine, stationDist: { id: st
         return;
     }
 
-    const boardingPassengers=(line.interval>0||terminalDispatcher.protected(line.id))&&terminalIndex(train,line)!==-1?0:boardPassengers(train,line,station.id);
+    train.terminalBoardingDeferred=(line.interval>0||terminalDispatcher.protected(line.id))&&terminalIndex(train,line)!==-1;
+    const boardingPassengers=train.terminalBoardingDeferred?0:boardPassengers(train,line,station.id);
 
     // Calculate dwell time
     let dwellTime = BASE_DWELL_TIME + (alightingPassengers.length + boardingPassengers) * 0.2;
