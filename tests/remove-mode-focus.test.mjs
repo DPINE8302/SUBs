@@ -69,7 +69,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     panel.append(construction,'.panel-content.active');construction.append(remove);construction.append(options);
     panel.hidden=true;panel.inert=true;
     doc.getElementById=()=>options;
-    doc.querySelector=key=>modal&&key==='dialog.station-finder[open]'?panel:null;
+    doc.querySelector=key=>modal&&key==='dialog[open],.modal-backdrop[style*="flex"]'?panel:null;
     doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
     const layout=blueCorridorLayout();
