@@ -61,7 +61,7 @@ const lifecycle=ts.transpile([
     'witness.render(resultHtml+'+JSON.stringify(clearMarkup+endpointFindMarkup)+');',clearBinding,
     part("    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');", "    const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');"),
     part("    const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');", '    const alternativeFit='),
-    part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
+    part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(refreshFrom?.isConnected'),
     '}',
     'function receive(type,payload){if(false){',
     part("        } else if (type === 'JOURNEY_PLAN_RESULT') {","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
@@ -183,7 +183,7 @@ const rendererLifecycle=ts.transpile([
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('type JourneyFocusMap', 'function fitJourney()'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
-    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null,comparisonFocus=undefined;',
+    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null,comparisonFocus=undefined,refreshFrom=null;',
     app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
@@ -1257,4 +1257,158 @@ test('the early road action requires both current owned pins and preserves the A
             assert.equal(f.controls.has(compare),variant==='historical','only ARL retains its existing post-rail road action');
         }
     }
+});
+
+const refreshCode=ts.transpile([
+    part('function groundComparisonPair(', 'function hideTripMap('),
+    part('function hideTripMap(', 'function updateJourneyAge('),
+    part('function updateJourneyAge(', 'type JourneyFocusMap'),
+    part('type JourneyFocusMap', 'function fitJourney()'),
+    part('function showJourneyOnMap(', 'function clearStationHover('),
+    part('function escapeHtml(', 'function changeFleet('),
+    part('function formatJourneyTime(', 'function renderUI()'),
+    'function receiveRefresh(type,payload){if(false){',
+    part("        } else if (type === 'JOURNEY_PLAN_RESULT') {","        } else if(type==='FULL_WALK_RESULT'){"),
+    '}}globalThis.p={renderJourneyPlannerPanel,planJourney,receiveRefresh,clearJourney};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+
+function mountRefresh(city,network,result,{origin,destination}){
+    let active,version=0,nextFocus=null,hideTarget=null;
+    const reports=[],posts=[],layers=new Map(),c=new Map();
+    class Control{
+        constructor(key){this.key=key;this.isConnected=true;this.hidden=false;this.disabled=false;this.id=++version;this.dataset={};}
+        focus(options){if(this.hidden||this.disabled||!this.isConnected)return;active=this;reports.push({node:this,options});}
+        getClientRects(){return this.hidden||!this.isConnected?[]:[{}];}
+        closest(){return this.hidden?this:null;}
+        setAttribute(){}
+        append(...items){this.children=items;}
+    }
+    const body=new Control('body'),run=new Control('#play-btn');
+    active=body;
+    const node=key=>{const el=new Control(key);el.hidden=key===hideTarget;c.set(key,el);return el;};
+    const scope={
+        querySelector:key=>c.get(key)??null,
+        querySelectorAll:selector=>selector==='[data-pick-station]'?
+            ['[data-pick-station="origin"]','[data-pick-station="destination"]'].map(k=>c.get(k)):[],
+        set innerHTML(html){
+            for(const el of c.values()){el.isConnected=false;if(active===el)active=body;}
+            c.clear();this.markup=html;
+            for(const id of ['set-origin-btn','set-dest-btn','clear-journey-btn','example-trip-btn','journey-results-container'])
+                if(html.includes('id="'+id+'"'))node('#'+id);
+            for(const key of ['.journey-result','[data-trip-checking]','[data-trip-replan]','[data-journey-age]',
+                '[data-pick-station="origin"]','[data-pick-station="destination"]','[data-compare-driving]','[data-compare-walk]'])
+                if(html.includes(key==='.journey-result'?'class="journey-result"':key.slice(1,-1)))node(key);
+            if(c.has('.journey-result')){
+                c.get('.journey-result').querySelector=()=>({after(actions,state){mount(actions,state);}});
+                c.get('[data-journey-age]').textContent='';
+            }
+            if(c.has('#journey-results-container'))c.get('#journey-results-container').append=mount;
+            if(nextFocus){nextFocus.focus();nextFocus=null;}
+        },
+    };
+    function mount(actions,state){
+        for(const control of actions.children){
+            const key=control.className.includes('trip-refresh-button')?
+                '.trip-refresh-button':'.journey-map-controls .sf-fit';
+            control.key=key;control.hidden=key===hideTarget;c.set(key,control);
+            if(key==='.trip-refresh-button')c.set('.journey-map-controls '+key,control);
+        }
+        c.set('[data-journey-fit-state]',state);
+    }
+    const document={body,get activeElement(){return active;},getElementById:id=>c.get('#'+id)??null,createElement:()=>new Control('new')};
+    const f={window:{},document,journeyPlannerPanel:scope,lines:{features:network.lines},stations:{features:network.stations},
+        journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination},
+        journeyResult:result,journeyRequest:21,dispatchRevision:1,tripChecking:false,tripNeedsRefresh:false,tripAutoRetry:true,
+        tripRefreshFocus:null,driveResult:undefined,drivePending:false,driveVisible:false,fullWalk:undefined,fullWalkPending:false,
+        fullWalkVisible:false,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
+        panelOpen:true,leftPanelMode:'journey-planner',mode:'none',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],demoCoordinates:[],
+        NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,WALK_SPEED_MPS:1.4,simulationProgress:{simTime:25200},isPlaying:false,
+        elapsedEstimate:()=>'',timingExplanation:()=>null,mappedRouteBadge:()=>null,planReply,fitJourney(){},
+        SchematicMap:class {},map:{},getComputedStyle:el=>({visibility:el.hidden?'hidden':'visible'}),
+        visibleLayerControl:el=>el.isConnected&&!el.hidden&&!el.disabled,simulationWorker:{postMessage:p=>posts.push(structuredClone(p))},
+        updateDataSource:(k,v)=>layers.set(k,structuredClone(v)),finder:{open(){}},setMode(){},resumeTripView(){}};
+    vm.createContext(f);vm.runInContext(refreshCode,f);
+    f.p.renderJourneyPlannerPanel();
+    const btn=key=>c.get(key),spinner=()=>btn('[data-trip-checking]'),refresh=()=>btn('.trip-refresh-button');
+    return {f,scope,btn,spinner,refresh,run,posts,reports,layers,get active(){return active;},focusBody(){active=body;},
+        hide(key){hideTarget=key;},duringRender(node){nextFocus=node;},render:()=>f.p.renderJourneyPlannerPanel(),
+        start(){const control=refresh();assert.ok(control);control.focus();control.onclick({currentTarget:control,isTrusted:true,detail:0});},
+        receive:payload=>f.p.receiveRefresh('JOURNEY_PLAN_RESULT',payload)};
+}
+for(const city of ['bangkok','new-york'])test(city+' targeted Refresh restore depends on actual owned waiting node after a genuine mapped Worker reply',{timeout:18000},async()=>{
+    const network=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    const origin=network.stations[1].geometry.coordinates,destination=network.stations.at(-2).geometry.coordinates;
+    const ask=engine(city,network),plan=payload=>ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',payload);
+    ask.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:60});
+    const first=await plan({request:21,dispatchRevision:1,origin,destination});
+    assert.ok(first.route?.legs.length);
+    assert.equal(first.route.legs[0].fromStationId,2);assert.equal(first.route.legs.at(-1).toStationId,5);
+    for(const variation of ['own','live outside','new endpoint','during paint','blurred','hidden result','closed','explicit new pair']){
+        const trial=mountRefresh(city,network,first,{origin,destination});trial.start();
+        assert.equal(trial.active,trial.spinner());
+        const firstSpinner=trial.spinner(),initialCount=trial.reports.length;
+        assert.deepEqual(trial.posts[0]?.payload,{origin,destination,request:22,dispatchRevision:1});
+        const priorMap=trial.layers.get('journey-points');
+        trial.receive(first);
+        assert.equal(trial.spinner(),firstSpinner,'old reply cannot repaint current spinner');
+        assert.deepEqual(trial.layers.get('journey-points'),priorMap);
+        if(variation==='live outside'){trial.run.focus();trial.render();assert.equal(trial.active,trial.run);}
+        if(variation==='new endpoint')trial.btn('#set-dest-btn').focus();
+        if(variation==='during paint')trial.duringRender(trial.run);
+        if(variation==='blurred'){trial.focusBody();trial.render();assert.equal(trial.active.key,'body');}
+        if(variation==='hidden result')trial.hide('.trip-refresh-button');
+        if(variation==='closed')trial.f.panelOpen=false;
+        if(variation==='explicit new pair'){
+            trial.f.journeyDestination={type:'Point',coordinates:network.stations[2].geometry.coordinates};
+            trial.f.p.planJourney();trial.render();assert.equal(trial.active.key,'body');
+        }
+        if(variation==='own'){
+            trial.render();
+            assert.notEqual(firstSpinner,trial.spinner());
+            assert.equal(trial.active,trial.spinner());
+            assert.equal(trial.reports.length,initialCount+1);
+        }
+        const tail=trial.posts.at(-1);
+        const next=await plan(tail.payload);
+        assert.ok(next.route?.legs.length);
+        trial.receive(next);
+        assert.ok(trial.f.journeyResult.route);
+        assert.equal(trial.f.journeyResult.request,tail.payload.request);
+        if(variation==='own'){
+            assert.equal(trial.active,trial.refresh());assert.equal(trial.reports.at(-1).options.preventScroll,true);
+        }else if(variation==='live outside'||variation==='during paint')assert.equal(trial.active,trial.run);
+        else if(variation==='new endpoint')assert.equal(trial.active,trial.btn('#set-dest-btn'));
+        else assert.equal(trial.active.key,'body',variation);
+        assert.equal(trial.posts.length,variation==='explicit new pair'?2:1);
+        assert.equal(trial.layers.get('journey-route').features.length,next.route.legs.length);
+    }
+
+    // Real stale reply: keep the packed walk graph in flight while the Worker clock changes.
+    let release,loading;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const waiting=new Promise(resolve=>{loading=resolve;});
+    const cold=engine(city,network,async(url,packaged)=>{
+        assert.match(url.pathname,/walk/);loading();await gate;return packaged();
+    });
+    cold.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:60});
+    const retry=mountRefresh(city,network,first,{origin,destination});
+    retry.start();const before=retry.spinner();
+    const started=cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',retry.posts[0].payload);
+    await waiting;
+    cold.send('RESTORE_PROGRESS',{simTime:25260,budget:5e9,fareCents:60});
+    release();
+    const stale=await started;
+    assert.equal(stale.stale,true);
+    retry.receive(stale);
+    assert.equal(retry.posts.length,2);
+    assert.deepEqual(retry.posts[1].payload,{...retry.posts[0].payload,request:23});
+    assert.equal(retry.active,retry.spinner());
+    assert.notEqual(retry.active,before);
+    assert.match(retry.scope.markup,/Service changed. Checking this trip again/);
+    const accepted=await cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',retry.posts[1].payload);
+    assert.equal(accepted.plannedAt,25260);
+    retry.receive(accepted);
+    assert.equal(retry.active,retry.refresh());
+    assert.equal(retry.reports.at(-1).options.preventScroll,true);
+    assert.equal(retry.posts.length,2);
 });
