@@ -77,7 +77,7 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
       ${history?`<details><summary>Recent actual departures</summary><p class="mode-hint">Recorded game time</p>${history}</details>`:''}</section>
       <section aria-label="Station ridership"><h4>Ridership</h4>
       ${byLine.length?byLine.sort((a,b)=>b[1].boarded+b[1].alighted-a[1].boarded-a[1].alighted).map(([id,c])=>`<div class="ai-bar" style="--ai-share:${Math.round(100*(c.boarded+c.alighted)/max)}%"><span>${badge(labels.route(id))}${esc(labels.route(id)?.name??'Line '+id)}</span><strong>${n(c.boarded+c.alighted)}</strong></div>`).join(''):'<p class="mode-hint">No riders counted yet.</p>'}
-      ${row('Boarded today',n(boarded))}${row('Alighted today',n(alighted))}</section>
+      ${row('Recorded boardings',n(boarded))}${row('Recorded alightings',n(alighted))}<p class="mode-hint">Station activity counts reset at midnight or when trains restart after a rebuild or reload.</p></section>
       <section aria-label="Transfer activity"><h4>Current usage</h4>${row('Waiting now',n(info?.waiting??0))}${row('Waiting after a transfer',n(info?.waitingTransfers??0))}${row('Transfer boardings',n(transfers))}${row('Platform wait after walking',transfers?n(transferWait/transfers)+' s':'—')}${row('Left-behind boarding attempts',n(byLine.reduce((v,[,c])=>v+c.denied,0)))}</section>`;
     const detailsOpen=el.querySelector('details')?.open||false;
     const summary=el.querySelector('details > summary');

@@ -91,6 +91,7 @@ export class SchematicMap {
         restoredTerminals?:readonly FittedTerminal[];
     }|null=null;
     private pickingPointer='';
+    private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
     private frame=0;
     private moveTimer=0;
     private lastView='';
@@ -179,9 +180,12 @@ export class SchematicMap {
         },{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
             if(e.button!==0&&e.button!==2) return;
-            if (!this.gesture.size){this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;}
-            if (this.gesture.size) this.cancel=true;
-            this.gesture.set(e.pointerId,this.relative(e)); this.canvas.setPointerCapture(e.pointerId);
+            const rect=this.canvas.getBoundingClientRect();
+            if (!this.gesture.size){
+                this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;
+                this.tapFrame={left:rect.left,top:rect.top,width:rect.width,height:rect.height};
+            }else this.cancel=true;
+            this.gesture.set(e.pointerId,{x:e.clientX-rect.left,y:e.clientY-rect.top}); this.canvas.setPointerCapture(e.pointerId);
         });
         this.canvas.addEventListener('pointermove',e=>{
             const to=this.relative(e), from=this.gesture.get(e.pointerId);
@@ -208,9 +212,17 @@ export class SchematicMap {
         const end=(e:PointerEvent)=>{
             if(!this.gesture.has(e.pointerId)) return;
             this.gesture.delete(e.pointerId);
+            const began=this.tapFrame;
+            if(!this.gesture.size)this.tapFrame=undefined;
             if(e.type==='pointerup'&&!this.cancel&&!this.moved){
+                const rect=this.canvas.getBoundingClientRect();
+                // A responsive layout change can put a different map point
+                // under a captured pointer. Keep the armed pick for a fresh tap.
+                if(!began||began.width<=0||began.height<=0||rect.width<=0||rect.height<=0||
+                    (['left','top','width','height'] as const).some(k=>
+                        !Number.isFinite(began[k])||!Number.isFinite(rect[k])||Math.abs(began[k]-rect[k])>.5))return;
                 this.pickingPointer=e.pointerType;
-                try{this.emit('click',this.relative(e));}finally{this.pickingPointer='';}
+                try{this.emit('click',{x:e.clientX-rect.left,y:e.clientY-rect.top});}finally{this.pickingPointer='';}
             }
         };
         this.canvas.addEventListener('contextmenu',e=>e.preventDefault());

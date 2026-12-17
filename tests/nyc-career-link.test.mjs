@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {parseLaunchSelection} from '../launch-selection.ts';
+import {BANGKOK_MODE_LINK,parseLaunchSelection} from '../launch-selection.ts';
 import {CITY_SANDBOX_NYC} from '../city-profile.ts';
 import {careerSaveKey,CAREER_RULES} from '../career-finance.ts';
 
@@ -14,11 +14,11 @@ const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.Scr
 const formatters=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&['formatBoardingClock','formatCurrency','formatNumber']
  .includes(s.name?.text)).map(s=>s.getText()).join('\n');
 const render=ts.transpile(formatters+'\n'+app.slice(a,b)+'}\nrenderRushEntry();',{target:ts.ScriptTarget.ES2022});
-function entry(url,saved){
- const u=new URL(url),selection=parseLaunchSelection(u.search);
+function entry(url,saved,fallback='bangkok'){
+ const u=new URL(url),selection=parseLaunchSelection(u.search,fallback);
  const links=[],notes=[];
  const context={URL,location:{href:u.href},NYC_MODE:selection.city==='new-york',CAREER_MODE:selection.career,
-  CAREER_RULES,simulationProgress:saved,RUSH_MODE:false,ARL_MODE:false,document:{createElement:tag=>({tag})},
+  CAREER_RULES,BANGKOK_MODE_LINK,simulationProgress:saved,RUSH_MODE:false,ARL_MODE:false,document:{createElement:tag=>({tag})},
   constructionPanel:{appendChild:node=>links.push(node),prepend:node=>notes.push(node)}};
  vm.runInNewContext(render,context);
  return {links,notes};
@@ -50,7 +50,11 @@ test('Bangkok already had both mode links and keeps its ARL and Rush choices unc
  assert.match(start[0].href,/[?&]rules=career/);assert.match(start[0].href,/[?&]map=simple/);
  assert.equal(start[1].href,'?challenge=arl2018');assert.equal(start[2].href,'?challenge=rush&map=simple');
  const [back]=links(start[0].href);
- assert.equal(back.href,sandbox);assert.match(back.textContent,/original save/);
+ const returnUrl=new URL(back.href);assert.match(back.textContent,/original save/);
+ assert.equal(returnUrl.searchParams.get('city'),'bangkok');
+ assert.equal(returnUrl.searchParams.get('map'),'simple');
+ assert.equal(returnUrl.searchParams.get(BANGKOK_MODE_LINK),'sandbox');
+ assert.equal(returnUrl.searchParams.has('rules'),false);
 });
 
 
@@ -69,4 +73,29 @@ test('NYC Career names the finance rules at entry without promising to reset the
  const bkk=entry('https://example.invalid/SUBs/?city=bangkok&rules=career');
  assert.equal(bkk.notes.length,1);
  assert.match(bkk.notes[0].textContent,/Start on the practice route or build your own/);
+});
+
+
+test('Bangkok same-city mode switches pin both destinations despite a changed remembered city',()=>{
+ for(const [current,targetMode] of [
+  ['https://example.invalid/SUBs/?map=simple&reset=1&challenge=typo&view=retained','career'],
+  ['https://example.invalid/SUBs/?map=simple&rules=career','sandbox'],
+  ['https://example.invalid/SUBs/?city=bangkok&map=simple','career'],
+  ['https://example.invalid/SUBs/?city=bangkok&map=simple&rules=career','sandbox'],
+ ]){
+  const [action]=entry(current,undefined,'bangkok').links;
+  const dest=new URL(action.href);
+  const next=parseLaunchSelection(dest.search,'new-york'); // New preference changed after old link was rendered.
+  assert.equal(dest.pathname,'/SUBs/');
+  assert.equal(dest.searchParams.get('map'),'simple');
+  assert.equal(dest.searchParams.get(BANGKOK_MODE_LINK),targetMode);
+  assert.equal(dest.searchParams.has('challenge'),false);assert.equal(dest.searchParams.has('reset'),false);
+  assert.equal(dest.searchParams.get('view'),new URL(current).searchParams.get('view'));
+  assert.equal(next.city,'bangkok');assert.equal(next.career,targetMode==='career');
+  assert.equal(next.rememberCity,false);
+ }
+ const nyc='https://example.invalid/SUBs/?city=new-york&map=simple';
+ const [existing]=links(nyc);
+ assert.equal(new URL(existing.href).searchParams.has(BANGKOK_MODE_LINK),false);
+ assert.equal(parseLaunchSelection(new URL(existing.href).search,'bangkok').rememberCity,true);
 });

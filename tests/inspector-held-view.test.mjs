@@ -62,3 +62,12 @@ test('route inspector distinguishes pending train data, a confirmed empty route,
  assert.match(el.innerHTML,/Train 2.*Toward Uptown · 28 km\/h.*23 \/ 200/s);
  assert.doesNotMatch(el.innerHTML,/Waiting for train data|No trains present/);
 });
+
+test('recorded station activity labels explain midnight and fresh train sessions',()=>{
+    const el=dom();stationLive(el,sample,0,labels);
+    assert.match(el.innerHTML,/Recorded boardings/);
+    assert.match(el.innerHTML,/Recorded alightings/);
+    assert.match(el.innerHTML,/Station activity counts reset at midnight or when trains restart after a rebuild or reload\./);
+    assert.doesNotMatch(el.innerHTML,/Boarded today|Alighted today/);
+    assert.match(el.innerHTML,/Waiting now/);
+});

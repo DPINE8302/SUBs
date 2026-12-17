@@ -34,6 +34,7 @@ import { SchematicMap } from './schematic-map';
 import {captureMapView,currentFittedTerminals,rememberFittedService,sameHandoffCamera,type FittedServiceHandoff,type MapView} from './map-handoff';
 import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { BANGKOK_MODE_LINK } from './launch-selection';
 import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
@@ -838,7 +839,8 @@ function renderFirstService() {
     }
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
-    const passengerDataUnavailable=NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
+    const bangkokUnavailable=goal.stage==='service'&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&catchmentDemand.source==='unavailable';
+    const passengerDataUnavailable=bangkokUnavailable?'bangkok':NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
     const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerDataUnavailable]);
     const step=firstDispatchStep(goal,isPlaying,passengerDataUnavailable);
     if (signature === missionSignature) return;
@@ -2603,7 +2605,10 @@ function renderRushEntry(){
     if(ARL_MODE){createArlPanel();return;}
     if(!RUSH_MODE){
         const career=document.createElement('a');career.className='rush-entry';const target=new URL(location.href);
-        target.searchParams.delete('reset');if(CAREER_MODE)target.searchParams.delete('rules');else target.searchParams.set('rules','career');
+        target.searchParams.set('city','bangkok');
+        target.searchParams.delete('challenge');target.searchParams.delete('reset');
+        if(CAREER_MODE)target.searchParams.delete('rules');else target.searchParams.set('rules','career');
+        target.searchParams.set(BANGKOK_MODE_LINK,CAREER_MODE?'sandbox':'career');
         career.href=target.href;career.textContent=CAREER_MODE?'Return to Sandbox · original save':'Play Career · 365× operations';
         constructionPanel.appendChild(career);
         if(CAREER_MODE){
@@ -2859,7 +2864,7 @@ function renderRouteDetailsPanel() {
                 <details class="departure-log"><summary>Recent terminal departures</summary><div data-departures></div></details>
             </div>
             <button type="button" data-map-ridership aria-pressed="${mapRidership}">${mapRidership?'Hide ridership map':'Show ridership map'}</button>
-            <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
+            <div class="list-item total"><span title="Counts each ride leg on this line when its trip completes.">Legs on this line from trips completed today</span><strong data-line-riders></strong></div>
             <h4>Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
         `;
         const back=container.querySelector<HTMLButtonElement>('[data-station-return]');

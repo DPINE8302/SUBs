@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
-import {parseLaunchSelection} from '../launch-selection.ts';
+import {BANGKOK_MODE_LINK,parseLaunchSelection} from '../launch-selection.ts';
 
 const URLS=[
     ['?city=bangkok&rules=career&challenge=typo','new-york','bangkok',undefined,true,false],
@@ -73,4 +73,34 @@ test('explicit ordinary city link remembers only city preference, not any draft'
     assert.deepEqual(writes(out.events),[['set','metro-atlas.last-city','bangkok']]);
     const old=launch('?city=typo');
     assert.equal(old.key,'metro-atlas.new-york.sandbox.v1');assert.deepEqual(writes(old.events),[]);
+});
+
+
+test('both exact Bangkok mode destinations open their own save without writing another tab’s preference',()=>{
+    for(const [suffix,key,career] of [
+        ['&rules=career&'+BANGKOK_MODE_LINK+'=career','metro-atlas.bangkok.career.v1',true],
+        ['&'+BANGKOK_MODE_LINK+'=sandbox','subway-builder.layout.v1',false],
+    ]){
+        const out=launch('?city=bangkok&map=simple'+suffix,'new-york');
+        assert.equal(out.key,key);assert.equal(out.city,'bangkok');
+        assert.equal(out.career,career);assert.deepEqual(writes(out.events),[]);
+    }
+});
+
+test('ordinary city choices and invalid or foreign mode markers retain normal remember behavior',()=>{
+    const pairs=[
+        ['bangkok','&'+BANGKOK_MODE_LINK+'=unexpected'],
+        ['bangkok','&'+BANGKOK_MODE_LINK+'=career'],
+        ['bangkok','&rules=career&'+BANGKOK_MODE_LINK+'=sandbox'],
+        ['bangkok','&rules=career&'+BANGKOK_MODE_LINK+'=career&'+BANGKOK_MODE_LINK+'=sandbox'],
+        ['bangkok','&city=new-york&'+BANGKOK_MODE_LINK+'=sandbox'],
+        ['bangkok','&rules=career&rules=malformed&'+BANGKOK_MODE_LINK+'=career'],
+        ['bangkok','&reset=all&'+BANGKOK_MODE_LINK+'=sandbox'],
+        ['new-york','&rules=career&'+BANGKOK_MODE_LINK+'=career'],
+    ];
+    for(const [city,suffix] of pairs){
+        const out=launch('?city='+city+suffix);
+        assert.equal(out.city,city);
+        assert.deepEqual(writes(out.events),[['set','metro-atlas.last-city',city]],suffix);
+    }
 });

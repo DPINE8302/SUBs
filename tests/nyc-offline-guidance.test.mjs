@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
 
 const index=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const renderStart=index.indexOf('function renderFirstService('),renderEnd=index.indexOf('function paintStationQueueHalos(',renderStart);
@@ -39,14 +40,14 @@ async function workerState(offline){
     for(let i=0;i<300;i++)tick();
     return {payload,frame};
 }
-function view(){
+function view(city='new-york'){
     const nodes=new Map(),key=s=>{if(!nodes.has(s))nodes.set(s,{});return nodes.get(s);};
     const notices=[],actions=[];
-    const ctx={CAREER_MODE:false,NYC_MODE:true,mode:'none',serviceObjective,firstDispatchStep,
+    const ctx={CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',catchmentDemand:{source:'loading'},mode:'none',serviceObjective,firstDispatchStep,
         completedSessionTrips:0,isPlaying:true,lines:{features:network.lines},stations:{features:network.stations},
         missionMarkup:{querySelector:key,dataset:{}},demoButton:{disabled:true},expressDemoButton:null,blueCorridorCard:null,
         uiContainer:{dataset:{mapReady:'true'}},dispatchGuide:{update:x=>notices.push(x)},missionSignature:'',practiceButton:{},
-        nycDemandState:'loading',document:{querySelector:key},formatNumber:String,practiceMarkers:[],
+        nycDemandState:'loading',document:{querySelector:key,getElementById:key},formatNumber:String,practiceMarkers:[],
         updateDrawingUIState(){},dispatchAction:action=>actions.push(action)};
     vm.runInNewContext(code,ctx);
     return {...ctx.probe,ctx,key,notices,actions};
@@ -81,4 +82,51 @@ test('offline rider guidance leaves the earlier station placing and track drawin
     const track=serviceObjective({lines:[],stations:network.stations},0,false);
     assert.deepEqual(firstDispatchStep(blank,false,true),firstDispatchStep(blank,false));
     assert.deepEqual(firstDispatchStep(track,false,true),firstDispatchStep(track,false));
+});
+
+async function bangkokCheck(problem){
+    let settle,frame,tick;
+    const complete=new Promise(resolve=>{settle=resolve;});
+    const self={postMessage({type,payload}){
+        if(type==='PLACEMAP_DATA'||type==='PLACEMAP_UNAVAILABLE')settle(type);
+        if(type==='TICK')frame=payload;
+    },setInterval(f){tick=f;return 1;},clearInterval(){tick=undefined;},async fetch(url){
+        assert.equal(url.protocol,'file:');
+        return problem&&url.pathname.endsWith(problem)?new Response('',{status:503}):new Response(gunzipSync(readFileSync(url)));
+    }};
+    vm.runInNewContext(workerCode,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const send=(type,payload)=>self.onmessage({data:{type,payload}});
+    send('SET_CITY',{city:'bangkok'});send('UPDATE_NETWORK',{...blueCorridorLayout(),revision:1});
+    send('GET_DEMAND_GRID');
+    assert.equal(await complete,problem?'PLACEMAP_UNAVAILABLE':'PLACEMAP_DATA');
+    send('START');
+    for(let i=0;i<(problem?100:1);i++)tick();
+    return frame;
+}
+test('Bangkok Sandbox guides players honestly only when mapped passenger data is unavailable',{timeout:20000},async()=>{
+    const app=view('bangkok');
+    app.renderFirstService();
+    assert.equal(app.key('.mission-title').textContent,'Deliver your first riders');
+    const healthy=await bangkokCheck();
+    assert.equal(healthy.catchmentDemand.source,'ready');assert.equal(healthy.totalRidership,0);
+    app.ctx.catchmentDemand=healthy.catchmentDemand;app.renderFirstService();
+    assert.equal(app.key('.mission-title').textContent,'Deliver your first riders');
+    for(const problem of ['bangkok-real-places.json.gz','bangkok-walk.json.gz']){
+        const frame=await bangkokCheck(problem);
+        assert.equal(frame.catchmentDemand.source,'unavailable');
+        assert.ok(frame.trains.features.length>0);assert.equal(frame.totalRidership,0);
+        app.ctx.catchmentDemand=frame.catchmentDemand;app.renderFirstService();
+        assert.equal(app.key('.mission-title').textContent,'Bangkok passenger data unavailable');
+        assert.match(app.key('.mission-detail').textContent,/Trains can still run/);
+        assert.equal(app.notices.at(-1).step.status,'Bangkok passenger data unavailable');
+        assert.equal(app.key('[data-first-step]').disabled,false);
+        app.key('[data-first-step]').onclick();assert.equal(app.actions.at(-1),'pause');
+        for(const flag of ['CAREER_MODE','RUSH_MODE','ARL_MODE']){
+            app.ctx[flag]=true;app.renderFirstService();
+            assert.equal(app.key('.mission-title').textContent,'Deliver your first riders');
+            app.ctx[flag]=false;app.renderFirstService();
+        }
+    }
+    app.ctx.lines={features:[]};app.ctx.stations={features:[]};app.renderFirstService();
+    assert.equal(app.key('.mission-title').textContent,'Place two stations');
 });
