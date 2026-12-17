@@ -97,7 +97,9 @@ export class SchematicMap {
     private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
     private paintedTapViewport?:readonly [number,number];
     private paintedTapView?:string;
+    private paintedTapProjection?:readonly number[];
     private keyboardChangedSincePaint=false;
+    private physicalChangedSincePaint=false;
     private normalRailRevision=0;
     private paintedExpressFrame?:{revision:number;view:string;features:readonly Feature[]};
     private frame=0;
@@ -202,7 +204,15 @@ export class SchematicMap {
                 const current=!painted||(painted[0]===w&&painted[1]===h);
                 const cameraCurrent=!this.keyboardChangedSincePaint||this.paintedTapView===undefined||
                     this.paintedTapView===[w,h,this.scale,this.pitch,this.bearing,...this.center].join(':');
-                this.tapFrame=current&&cameraCurrent?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
+                const projection=this.paintedTapProjection;
+                // A physical out-and-back can leave roundoff without moving a painted pixel.
+                const physicalCurrent=!this.physicalChangedSincePaint||!projection||
+                    [w,h,this.scale,this.pitch,this.bearing,...this.center].every((v,i)=>{
+                        const shown=projection[i];
+                        return v===shown||(i>=2&&Number.isFinite(v)&&Number.isFinite(shown)&&
+                            Math.abs(v-shown)<=16*Number.EPSILON*Math.max(1,Math.abs(v),Math.abs(shown)));
+                    });
+                this.tapFrame=current&&cameraCurrent&&physicalCurrent?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
             }else{this.cancel=true;this.orbitFeedbackMoved=undefined;}
             // Keep captured positions in CSS client space: the dock can move the canvas mid-gesture.
             this.gesture.set(e.pointerId,{x:e.clientX,y:e.clientY}); this.canvas.setPointerCapture(e.pointerId);
@@ -228,14 +238,16 @@ export class SchematicMap {
                 this.moving();const prior=Math.atan2(from.y-other.y,from.x-other.x),next=Math.atan2(to.y-other.y,to.x-other.x);
                 // A move can arrive before ResizeObserver updates the projection.
                 if(this.camera.cx*2!==this.canvas.clientWidth||this.camera.cy*2!==this.canvas.clientHeight)this.syncCamera();
-                const anchor=this.unproject(other);
+                const anchor=this.unproject(other),{scale,bearing}=this;
                 this.scale=clamp(this.scale*Math.hypot(to.x-other.x,to.y-other.y)/Math.max(1,Math.hypot(from.x-other.x,from.y-other.y)),this.scaleMin,this.scaleMax);
                 this.bearing=((this.bearing-(next-prior)*180/Math.PI+540)%360)-180;this.syncCamera();
                 const after=this.unproject(other);this.center=[this.center[0]+anchor[0]-after[0],this.center[1]+anchor[1]-after[1]];
+                if(this.scale!==scale||this.bearing!==bearing)this.physicalChangedSincePaint=true;
                 this.syncCamera();this.draw();this.gesture.set(e.pointerId,client); return;
             }
             if(this.moved||Math.hypot(to.x-from.x,to.y-from.y)>5){
                 this.moving();this.syncCamera();const a=this.unproject(from),b=this.unproject(to);
+                if(a[0]!==b[0]||a[1]!==b[1])this.physicalChangedSincePaint=true;
                 this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera(); this.moved=true; this.gesture.set(e.pointerId,client); this.draw();
             }
         });
@@ -779,7 +791,8 @@ export class SchematicMap {
     private paint(){
         const ctx=this.ctx,w=this.canvas.clientWidth,h=this.canvas.clientHeight,dpr=Math.min(2,window.devicePixelRatio||1);
         if(w<=0||h<=0)return;this.syncCamera();
-        const view=[w,h,this.scale,this.pitch,this.bearing,...this.center].join(':');
+        const projection=[w,h,this.scale,this.pitch,this.bearing,...this.center];
+        const view=projection.join(':');
         if(view!==this.lastView){
             this.lastView=view;window.clearTimeout(this.moveTimer);
             this.moveTimer=window.setTimeout(()=>{if(!this.removed)for(const fn of this.listeners.get('moveend')??[])fn({target:this});},95);
@@ -1010,7 +1023,8 @@ export class SchematicMap {
             this.paintedExpressFrame={revision:this.normalRailRevision,view,features:normalRailFeatures};
         const painted=this.paintedTapViewport;
         if(!painted||painted[0]!==w||painted[1]!==h)this.paintedTapViewport=[w,h];
-        this.paintedTapView=view;this.keyboardChangedSincePaint=false;
+        this.paintedTapView=view;this.paintedTapProjection=projection;
+        this.keyboardChangedSincePaint=false;this.physicalChangedSincePaint=false;
     }
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
         const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
