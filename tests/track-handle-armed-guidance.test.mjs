@@ -23,7 +23,7 @@ const app=ts.transpile([
    part('function turfDistance(', '// --- LOGIC ---'),
    part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
    part('function startNycConstructionSurvey()', 'function watchNycBuildingViewport('),
-   part('function updateDrawingUIState()', '// --- UI EVENT HANDLERS ---'),
+   part('function updateDrawingUIState(', '// --- UI EVENT HANDLERS ---'),
    part('function draftOptionsOpen()', 'function selectStationForInspection('),
    part('function dismissInspector()', 'function renderStationDetails('),
    part('function renderMapActions()', 'function setLeftPanelMode('),
