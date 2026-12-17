@@ -74,7 +74,7 @@ const vars={
     },
     prepareRush:prior=>phases.push(prior?'rush-restored':'rush-new'),prepareArl:()=>phases.push('historical'),
     setLeftPanelMode:mode=>phases.push(mode),
-    initMap:async()=>phases.push('map'),
+    initMap:async()=>phases.push('map'),startSchematic:()=>phases.push('map'),
     showErrorBanner:message=>banners.push({message,kind:'error-banner'}),
     showBanner:(message,id,kind,timeout)=>banners.push({message,id,kind,timeout}),
     setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');}

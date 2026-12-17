@@ -1446,9 +1446,13 @@ function setPlaying(play: boolean) {
     }
 }
 
-function setPlayingFromHud(play:boolean,pressed:EventTarget|null){
+function setPlayingFromHud(play:boolean,event:MouseEvent){
     const from=play?playBtn:pauseBtn,to=play?pauseBtn:playBtn;
-    const handoff=!RUSH_MODE&&!ARL_MODE&&pressed===from&&document.activeElement===from;
+    // A compact replay's card handed keyboard focus to HUD Pause. Keep it
+    // on the visible transport control when that player pauses the replay.
+    const compactReplayPause=ARL_MODE&&!play&&isPlaying&&!arlState.done&&event.isTrusted&&event.detail===0&&
+        matchMedia('(max-width:700px)').matches;
+    const handoff=!RUSH_MODE&&(!ARL_MODE||compactReplayPause)&&event.currentTarget===from&&document.activeElement===from;
     const wasPlaying=isPlaying;
     setPlaying(play);
     if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
@@ -1796,7 +1800,12 @@ function onMapClick(e: any) {
     } else if (mode === 'place-station') {
         if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
         if (stations.features.some(station => turfDistance(station.geometry.coordinates, clickedPoint) < 4)) {
-            modeHint.textContent = 'There is already a station here.';
+            const message='There is already a station here.';
+            if(modeHint.textContent!==message)modeHint.textContent=message;
+            if(mapHint){
+                delete mapHint.dataset.stationBudgetRefusal;
+                if(mapHint.textContent!==message)mapHint.textContent=message;
+            }
             return;
         }
         if (STATION_BUILD_COST > simulationProgress.budget) {
@@ -3628,8 +3637,8 @@ function renderUI() {
 
     playBtn.title = 'Run the simulation (R)';
     pauseBtn.title = 'Pause the simulation (R)';
-    playBtn.onclick = event => setPlayingFromHud(true,event.currentTarget);
-    pauseBtn.onclick = event => setPlayingFromHud(false,event.currentTarget);
+    playBtn.onclick = event => setPlayingFromHud(true,event);
+    pauseBtn.onclick = event => setPlayingFromHud(false,event);
     addPlaybackControls(hud);
 
     createApiConfigPanel();
@@ -4408,7 +4417,9 @@ async function main() {
     window.addEventListener('pagehide', () => {
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });
-    await initMap();
+    // An explicit Simple link chooses the starting renderer, not later Settings or Layers actions.
+    if(new URLSearchParams(location.search).get('map')==='simple')startSchematic();
+    else await initMap();
 }
 
 main();
