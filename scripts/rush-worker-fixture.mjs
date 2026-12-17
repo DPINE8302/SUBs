@@ -45,16 +45,21 @@ export function workerFixture({captureChoices=false}={}){
     }:null;
     vm.runInNewContext(code,{URL,Math:math,self,TextDecoder,exports:{},require:n=>n===rushSpec&&observed?observed:deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
-    return (fleet,interval,opening,pauseAt=0,layout=rushStarterLayout())=>{
+    return (fleet,interval,opening,pauseAt=0,layout=rushStarterLayout(),extra={})=>{
         doneTick=false;choices=[];trip=null;
         const {lines,stations}=structuredClone(layout);
         lines[0].properties.fleet=fleet;
         lines[0].properties.interval=interval;
-        send('SET_RUSH',{enabled:true});send('RESTORE_PROGRESS',rushOpeningProgress(opening));
+        for(const [name,payload] of extra.beforeRush??[])send(name,payload);
+        send('SET_RUSH',{enabled:true});send('RESTORE_PROGRESS',{...extra.restoredFields,...rushOpeningProgress(opening)});
         send('UPDATE_NETWORK',{lines,stations,revision:1,persist:false});
         send('START');
         for(let n=0;n<(RUSH_END-RUSH_START)/SIMULATION_STEP_SECONDS;n++){
-            if(n===pauseAt&&pauseAt){send('PAUSE');doneTick=false;send('START');}
+            if(n===pauseAt&&pauseAt){
+                send('PAUSE');doneTick=false;
+                for(const [name,payload] of extra.whilePaused??[])send(name,payload);
+                send('START');
+            }
             tick();
         }
         assert.equal(last.simTime,RUSH_END);assert.equal(doneTick,true);

@@ -19,6 +19,10 @@ export const CORRIDOR=[
 ];
 export type RushScore={rail:number;car:number;walk:number;arrived:number;done:boolean;passed:boolean};
 export const emptyRush=():RushScore=>({rail:0,car:0,walk:0,arrived:0,done:false,passed:false});
+// A queued final worker tick can arrive just after the player presses Pause.
+export function rushResultArrived(started:boolean,previous:RushScore,current:RushScore){
+    return started&&!previous.done&&current.done;
+}
 export function railShare(score:RushScore){
     return score.rail/Math.max(1,score.rail+score.car+score.walk);
 }

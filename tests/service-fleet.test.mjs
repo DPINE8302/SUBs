@@ -1,3 +1,4 @@
+import {stationLive} from '../atlas-inspector-views.ts';
 import * as stopIndex from '../rail-stop-index.ts';
 import {buildQProposal} from '../nyc-q-corridor.ts';
 import * as nycTransfers from '../nyc-interchanges.ts';
@@ -710,6 +711,39 @@ test('watched historical line: physical board/alight counts reconcile and observ
  assert.equal(w.last('INSPECTOR_TELEMETRY').at,at,'no repeated inspector payload after unwatch');
 });
 
+test('paused Express removal publishes a fresh selected-station count before any new tick',{timeout:2000},async()=>{
+ let loaded,failed;
+ const mapped=new Promise((resolve,reject)=>{loaded=resolve;failed=reject;});
+ const w=harness(627,()=>{},async url=>new Response(gunzipSync(readFileSync(new URL('../assets/'+url.pathname.split('/').at(-1),import.meta.url)))),
+  {message:m=>{
+   if(m.type==='PLACEMAP_DATA')loaded();
+   if(m.type==='PLACEMAP_UNAVAILABLE')failed(new Error('Bangkok fixture assets unavailable'));
+  }});
+ const coordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
+ const stops=coordinates.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
+ const network=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates},
+  properties:{id,interval:120,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+ w.send('SET_CITY',{city:'bangkok'});w.send('GET_DEMAND_GRID');await mapped;
+ w.send('UPDATE_NETWORK',{lines:network,stations:stops,revision:10});
+ w.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+ w.send('WATCH_INSPECTOR',{stationId:1});w.send('START');
+ for(let i=0;i<8;i++)w.tick();
+ w.send('PAUSE');
+ const initial=w.last('INSPECTOR_TELEMETRY'),ticks=w.received('TICK').length;
+ assert.equal(initial.revision,10);assert.equal(initial.station.waiting,1);
+ assert.equal(initial.station.waiting,w.last('TICK').stationQueues[1]);
+ // Removing an Express is a non-additive update in the app; the paused
+ // worker publishes station state immediately with the new topology stamp.
+ w.send('UPDATE_NETWORK',{lines:network.slice(0,1),stations:stops,revision:11});
+ const next=w.last('INSPECTOR_TELEMETRY');
+ assert.equal(next.at,initial.at);assert.equal(next.revision,11);assert.equal(next.station.waiting,0);
+ assert.equal(w.received('TICK').length,ticks);assert.equal(w.last('TICK').stationQueues[1],1);
+ w.send('WATCH_INSPECTOR',{});assert.equal(w.last('INSPECTOR_TELEMETRY').revision,11);
+ assert.equal(w.last('INSPECTOR_TELEMETRY').station,null);
+ w.send('WATCH_INSPECTOR',{stationId:1});assert.equal(w.last('INSPECTOR_TELEMETRY').revision,11);
+ assert.equal(w.last('INSPECTOR_TELEMETRY').station.waiting,0);
+});
+
 test('true transfer waits exclude the actual 180s walk; denials count ready, eligible attempts and not wrong directions',()=>{
  const w=harness(),L=nycCorridorLayout(),six=nycSixLayout(7,2);
  w.send('SET_CITY',{city:'new-york'});w.send('UPDATE_NETWORK',{lines:[...L.lines,...six.lines],stations:[...L.stations,...six.stations],revision:2});
@@ -905,6 +939,17 @@ test('inspector reports a shared terminal hold without a fabricated numeric depa
   assert.equal(w.last('TICK').simTime,156);
   assert.equal(w.last('TICK').services[2].dispatchReliability.late,2);
   assert.equal(w.last('INSPECTOR_TELEMETRY').station.heldDepartures,undefined);
+  const released=w.last('INSPECTOR_TELEMETRY'),actual=released.station.recent.filter(e=>e.kind==='departure');
+  assert.deepEqual(Array.from(actual,e=>[e.lineId,e.at,e.toward]),[[2,156,3],[1,120,3]]);
+  const view={innerHTML:'',dataset:{},querySelector:()=>null,ownerDocument:{activeElement:null}};
+  stationLive(view,released.station,released.at,{
+   station:id=>id===3?'East terminal':String(id),
+   route:id=>({name:id===1?'Line 1 · Local':'Express · Line 1',badge:String(id),color:'#007b6b'})
+  });
+  const history=view.innerHTML.match(/<details>.*?<\/details>/s)?.[0];
+  assert.match(history,/Express · Line 1 · Toward East terminal<\/span><strong><time datetime="00:02:36">00:02:36<\/time>/);
+  assert.match(history,/Line 1 · Local · Toward East terminal<\/span><strong><time datetime="00:02:00">00:02:00<\/time>/);
+
 });
 
 const plannerPair=()=>{

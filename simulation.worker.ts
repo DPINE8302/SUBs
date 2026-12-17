@@ -391,8 +391,8 @@ self.onmessage = (e) => {
             break;
         case 'UPDATE_NETWORK':
             fareComparison=emptyFareComparison();
-            updateNetwork(payload.lines, payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
             revision = payload.revision;
+            updateNetwork(payload.lines, payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled);
             if (payload.persist !== false) sendCheckpoint('build');
             break;
         case 'SET_FLEET': {
@@ -742,7 +742,7 @@ function publishInspector(force=false){
     const queue=s?stationQueues[s.id]??[]:[];
     let waiting=0,waitingTransfers=0;
     for(const p of queue)if(p.readyAt<=simTime){waiting++;if(p.currentLegIndex>0)waitingTransfers++;}
-    const packet:InspectorSnapshot={at:simTime,day:Math.floor(simTime/86400)+1,
+    const packet:InspectorSnapshot={revision,at:simTime,day:Math.floor(simTime/86400)+1,
         station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
             ...upcomingAt(s)}:null,
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({

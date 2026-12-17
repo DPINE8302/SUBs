@@ -3,7 +3,7 @@ import {loadNycBrooklynService,type BrooklynPack} from './nyc-brooklyn-services'
 import {NYC_Q_HEADER,buildQProposal} from './nyc-q-corridor';
 import {prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,type TrackAlignment} from './track-blueprint';
 import {loadNycBuildings,NYC_BUILDING_COVERAGE} from './nyc-building-geometry';
-import {stationLive,serviceLive,renderCohortInspector,type CohortInspector,type InspectorTelemetry} from './atlas-inspector-views';
+import {stationQueueHeadline,stationLive,serviceLive,renderCohortInspector,type CohortInspector,type InspectorTelemetry} from './atlas-inspector-views';
 import './atlas-inspector-views.css';
 import {installAtlasConsole,attachLineWorkspaces} from './atlas-console';
 import {ACTIVE_CITY,CITY} from './city-profile';
@@ -21,7 +21,7 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
@@ -858,15 +858,20 @@ function watchInspector(){
     if(key===inspectorWatch)return;
     inspectorWatch=key;inspectorTelemetry=null;
     simulationWorker.postMessage({type:'WATCH_INSPECTOR',payload});
+    if(panelOpen&&leftPanelMode==='station-details')renderLiveInspector();
 }
 function renderLiveInspector(){
     const at=inspectorTelemetry?.at??simulationProgress.simTime;
     const station=inspectorTelemetry?.station,line=inspectorTelemetry?.line;
-    const target=leftPanelMode==='station-details'?stationDetailsPanel?.querySelector<HTMLElement>('[data-observed-station]'):
-        leftPanelMode==='route-details'?routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]'):null;
-    if(!target)return;
-    if(leftPanelMode==='station-details')stationLive(target,station?.id===selectedStationId?station:null,at,atlasLabels);
-    else serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels);
+    if(leftPanelMode==='station-details'&&stationDetailsPanel){
+        const target=stationDetailsPanel.querySelector<HTMLElement>('[data-observed-station]');
+        const current=station?.id===selectedStationId?station:null;
+        stationQueueHeadline(stationDetailsPanel,current);
+        if(target)stationLive(target,current,at,atlasLabels);
+    }else if(leftPanelMode==='route-details'){
+        const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
+        if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels);
+    }
 }
 function showPanel(open:boolean){
     const reveal=open&&!panelOpen;panelOpen=open;
@@ -914,7 +919,7 @@ function renderStationDetails(){
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
           <div><h3>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.length>1?'Interchange':'Station'}</small></div>
-          <p><strong data-station-queue></strong> <small>waiting</small></p></div>
+          <p><strong data-station-queue hidden></strong> <small data-station-queue-label>Count pending</small></p></div>
           <div class="station-services">${routes.map(line=>{
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
             const isExpress=!!line.properties.sharedWith;
@@ -939,9 +944,6 @@ function renderStationDetails(){
             setLeftPanelMode('route-details');setSelectedLine(Number(button.dataset.stationService));
         });
     }
-    const queue=stationDetailsPanel.querySelector('[data-station-queue]');
-    const value=formatNumber(lastStationQueues[String(station.id)]??0);
-    if(queue&&queue.textContent!==value)queue.textContent=value;
     watchInspector();renderLiveInspector();
 }
 
@@ -3595,6 +3597,9 @@ function initSimulationWorker() {
                 storeLayout();
             }
         } else if(type==='INSPECTOR_TELEMETRY'){
+            if(payload.revision!==simulationRevision)return;
+            // A watch for the previous tab may finish after selection changes.
+            if(panelOpen&&leftPanelMode==='station-details'&&payload.station?.id!==selectedStationId)return;
             inspectorTelemetry=payload as InspectorTelemetry;
             if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();else renderLiveInspector();
         } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
@@ -3643,10 +3648,13 @@ function initSimulationWorker() {
                 if(arlState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}
             }
             if(RUSH_MODE&&payload.rush){
+                const finished=rushResultArrived(rushStarted,rushState,payload.rush);
                 rushState=payload.rush;
-                if(rushState.done&&isPlaying){
+                if(finished){
                     if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.['1']?.missed,payload.fareReceipts,payload.operatingSpend);
-                    recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');
+                    recordRushResult(rushState);
+                    if(isPlaying)setPlaying(false);
+                    setLeftPanelMode('construction');
                     // Announce the end at a stable heading rather than announcing every incoming tick.
                     rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();
                 }
@@ -3747,9 +3755,17 @@ function offerEditionMigration() {
         if (current) info.textContent += ' This switches away from your current network and keeps a recovery copy.';
         button.onclick = () => {
             try {
+                const revision=draftWriteGuard?.revisionStatus();
+                if(revision==='conflict')throw new Error('Another tab updated your network. No switch was made.');
+                if(revision!=='current')throw new Error('The current save could not be checked. No switch was made.');
                 const existing=localStorage.getItem(DRAFT_KEY);
-                if(button.dataset.confirm!=='yes'&&existing){
-                    button.dataset.confirm='yes';button.textContent='Confirm switch';return;
+                const hasLocalWork=lines.features.length||stations.features.length||drawingLinePoints.length||
+                    blueprintMemory.summary||isPlaying||simulationProgress.simTime>INITIAL_PROGRESS.simTime||
+                    simulationProgress.budget!==INITIAL_PROGRESS.budget;
+                if(button.dataset.confirm!=='yes'&&(existing||hasLocalWork)){
+                    button.dataset.confirm='yes';button.textContent='Confirm switch';
+                    if(!existing)info.textContent='This tab has unsaved work. Export layout first to keep built tracks and stations. Balance, time, and unfinished drawings are not included.';
+                    return;
                 }
                 const switched=draftWriteGuard?.save(()=>{
                     // This runs only after the first exact check. Save recovery bytes before any overwrite.

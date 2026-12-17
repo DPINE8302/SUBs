@@ -331,3 +331,33 @@ test('browser-denied startup keeps existing bytes after permission returns until
     assert.deepEqual(effects(out),[]);
     assert.deepEqual(out.after,out.prior);
 });
+
+test('earlier edition switch asks before discarding unsaved geometry when no current save exists',()=>{
+    const values=defaults();delete values[BKK];
+    const unsavedLayout=JSON.parse(record(BKK)).layout;
+    const out=play('?city=bangkok&continue','migration',{values,unsavedLayout});
+    assert.equal(out.migration.button,'Confirm switch');
+    assert.match(out.migration.info,/unsaved work.*Export layout.*unfinished drawings are not included/);
+    assert.deepEqual(out.reloads,[]);
+    assert.deepEqual(effects(out),[]);
+    assert.deepEqual(out.after,out.prior);
+
+    const peer=record(BKK,1,2000);
+    const stale=play('?city=bangkok&continue','migration',{values,unsavedLayout,choice:'confirm',attach:peer});
+    assert.match(stale.migration.info,/Another tab updated/);
+    assert.equal(stale.after[BKK],peer);
+    assert.deepEqual(stale.reloads,[]);
+    assert.deepEqual(effects(stale),[]);
+
+    const changedLegacy=oldEdition.replace('Synthetic earlier Bangkok','Changed earlier Bangkok');
+    const changed=play('?city=bangkok&continue','migration',{values,unsavedLayout,choice:'confirm',legacyAttach:changedLegacy});
+    assert.match(changed.migration.info,/earlier network changed/);
+    assert.equal(changed.after[SECOND_EDITION_KEY],changedLegacy);
+    assert.deepEqual(changed.reloads,[]);
+    assert.deepEqual(effects(changed),[]);
+
+    const accepted=play('?city=bangkok&continue','migration',{values,unsavedLayout,choice:'confirm'});
+    assert.equal(accepted.reloads.length,1);
+    assert.equal(accepted.after[recoveryKey],undefined);
+    assert.equal(accepted.after[SECOND_EDITION_KEY],oldEdition);
+});
