@@ -25,6 +25,7 @@ const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.rev
 assert.ok(tickGuard);
 const finishCode=ts.transpile('(function(payload){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
  app.indexOf('            if(RUSH_MODE&&payload.rush){'))+'})(payload)',{target:ts.ScriptTarget.ES2022});
+const setupTip='Before starting, set trains and departures in Service → Line 1. Changes mid-run affect that run. To compare from 07:00, finish and choose Replay same morning.';
 const runCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fns.includes(s.name?.text))
  .map(s=>s.getText()).join('\n')+'\n'+app.match(/    (?:(?:play|pause)Btn\.onclick = event => setPlayingFromHud|playBtn\.onblur =)[^\n]+/g).join('\n')+'\ncreateArlPanel();renderArl();',{target:ts.ScriptTarget.ES2022});
 
@@ -183,12 +184,14 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     }
  }finally{if(original===undefined)delete globalThis.HTMLButtonElement;else globalThis.HTMLButtonElement=original;}
  const result=cx.isPlaying?tick(1):last;
- return {playing:cx.isPlaying,focus:document.activeElement?.id??null,sheet:sheet.hidden,focusCalls,commands,arrived:result?.arl.arrived,
+ const tip=cx.arlCard.innerHTML.match(/<p class="mode-hint">([^<]+)<\/p>/)?.[1];
+ return {tip,playing:cx.isPlaying,focus:document.activeElement?.id??null,sheet:sheet.hidden,focusCalls,commands,arrived:result?.arl.arrived,
     time:result?.simTime,button:run.textContent,pause:pause.style.display,hudRun:hudRun.style.display,hudRunDisabled:hudRun.disabled,completion};
 }
 test('owned compact historical Resume starts actual playback and hands focus to the visible HUD Pause',()=>{
  for(const [width,blur] of [[320,'body'],[700,'keep'],[390,'null']]){
    const r=exercise({width,blur});
+   assert.equal(r.tip,setupTip);
    assert.equal(r.time,27012);
    assert.equal(r.arrived,566);
    assert.equal(r.playing,true);
@@ -226,6 +229,7 @@ test('wide ARL and refused or unowned focus stays unchanged',()=>{
 });
 test('an owned compact Replay hands off only after restarting; wide and externally moved focus stay',()=>{
  const compact=exercise({initial:'finished'});
+ assert.equal(compact.tip,setupTip);
  assert.equal(compact.time,25212);
  assert.equal(compact.focus,'Pause');
  assert.deepEqual(compact.commands,['SET_ARL','RESTORE_PROGRESS','START']);

@@ -589,6 +589,19 @@ function bangkokDemoBuildCost(){
     return demoCoordinates.length*STATION_BUILD_COST+
         demoCoordinates.slice(1).reduce((sum,point,i)=>sum+turfDistance(demoCoordinates[i],point)*5000,0);
 }
+function revealCompactBangkokDemo(scene:SchematicMap,points:number[][],maxZoom:number){
+    const frame=scene.getCanvas().getBoundingClientRect();
+    const dock=uiContainer.querySelector('.transit-dock')?.getBoundingClientRect();
+    const masthead=uiContainer.querySelector('.subway-masthead')?.getBoundingClientRect();
+    const utilities=uiContainer.querySelector('.ap-utilities')?.getBoundingClientRect();
+    if(!dock?.width||!dock.height||dock.right<=frame.left||dock.left>=frame.right||
+        !masthead?.width||!masthead.height||!utilities?.width||!utilities.height)return;
+    const padding={left:Math.max(28,masthead.left-frame.left+15),right:Math.max(57,frame.right-utilities.right+15),
+        top:Math.max(78,Math.max(masthead.bottom,utilities.bottom)-frame.top+22),bottom:Math.max(12,frame.bottom-dock.top+12)};
+    if(![frame.width,frame.height,padding.left,padding.right,padding.top,padding.bottom].every(Number.isFinite)||
+        frame.width-padding.left-padding.right<64||frame.height-padding.top-padding.bottom<64)return;
+    scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2);
+}
 function startDemo(express=false) {
     if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
@@ -605,7 +618,7 @@ function startDemo(express=false) {
     if (cost>simulationProgress.budget) { showErrorBanner('This budget cannot fund the starter line. Use a smaller design.'); return; }
     setPlaying(false);
     payForConstruction(cost);
-    loadScenario(normalizeLayout({
+    const layout=normalizeLayout({
         stations:sites.map((site,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates:site.center},
             properties:{id:i+1,name:site.name,cost:STATION_BUILD_COST}})),
         lines:express?[
@@ -617,15 +630,30 @@ function startDemo(express=false) {
             type:'Feature',id:i+1,geometry:{type:'LineString',coordinates:[coordinates[i],end]},
             properties:{id:i+1,color:i===0?'#007B6B':'#C44E25',cost:turfDistance(coordinates[i],end)*5000,fleet:STARTER_LOCAL_TRAINS}
         }))
-    }));
+    });
+    loadScenario(layout);
     removePracticeSites();
     const bounds = new maplibregl.LngLatBounds();
     for(const point of coordinates)bounds.extend(point as [number,number]);
     const phone=matchMedia('(max-width:700px)').matches;
-    map.fitBounds(bounds,{padding:phone?{top:126,bottom:400,left:42,right:42}:{top:105,bottom:145,left:345,right:110},
-        maxZoom:13.25,duration:0});
+    const padding=phone?{top:126,bottom:400,left:42,right:42}:{top:105,bottom:145,left:345,right:110};
+    const maxZoom=13.25;
+    // On a short Simple canvas the legacy padding can have no usable rectangle at all.
+    // Leave any feasible first fit alone; only the real compact Sandbox Run can reveal this one.
+    const compactScene=phone&&panelOpen&&leftPanelMode==='construction'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&
+        uiContainer.dataset.mapReady==='true'&&map instanceof SchematicMap&&map.getCanvas().clientWidth>0&&
+        map.getCanvas().clientHeight>0&&!map.hasPaddedFitViewport(padding)?map:null;
+    const opening=compactScene&&{source:compactScene.getSource('lines'),canvas:compactScene.getCanvas(),revision:simulationRevision,
+        selectedStop:selectedStationId,selectedRoute:selectedLineId};
+    map.fitBounds(bounds,{padding,maxZoom,duration:0});
     setMode('none');
     setPlaying(true);
+    if(compactScene&&opening?.source&&map===compactScene&&compactScene.getSource('lines')===opening.source&&
+        compactScene.getCanvas()===opening.canvas&&uiContainer.dataset.mapReady==='true'&&uiContainer.dataset.panel==='map'&&
+        isPlaying&&!panelOpen&&leftPanelContainer.hidden&&leftPanelContainer.inert&&leftPanelMode==='construction'&&mode==='none'&&
+        simulationRevision===opening.revision&&lines.features===layout.lines&&stations.features===layout.stations&&
+        selectedStationId===opening.selectedStop&&selectedLineId===opening.selectedRoute)
+        revealCompactBangkokDemo(compactScene,coordinates,maxZoom);
     renderFirstService();
 }
 
@@ -2816,7 +2844,7 @@ function createArlPanel(){
         <div><small>No rail connection</small><strong data-arl-unserved>0</strong></div>
         <div><small>At 08:45 report ends</small><strong data-arl-stage>READY</strong></div>
       </div>
-      <p class="mode-hint">Use Service → choose Line 1 to change trains or departures, then replay the exact same cohort.</p>
+      <p class="mode-hint">Before starting, set trains and departures in Service → Line 1. Changes mid-run affect that run. To compare from 07:00, finish and choose Replay same morning.</p>
       <button type="button" class="demo-button" data-arl-run>Run observed morning</button>
       <div class="arl-links"><a href="?city=bangkok">Back to Bangkok Sandbox</a>
         <a href="https://doi.org/10.3390/su13042178" target="_blank" rel="noopener noreferrer">Observed trip source</a></div>`;

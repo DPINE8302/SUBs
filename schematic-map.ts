@@ -408,6 +408,7 @@ export class SchematicMap {
         }
         return out;
     }
+    hasPaddedFitViewport(padding:Partial<GroundRect>){return this.paddedFitRect(padding)!==null;}
     private paddedFitRect(value?:number|Partial<GroundRect>):GroundRect|null{
         const inset=(edge:keyof GroundRect)=>{const n=typeof value==='number'?value:value?.[edge];return n!==undefined&&Number.isFinite(n)?Math.max(0,n):0;};
         const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
