@@ -52,7 +52,7 @@ function tab(localStorage,{arl=true,rush=false,career=false}={}){
         ARL_MODE:arl,RUSH_MODE:rush,CAREER_MODE:career,NYC_MODE:false,ACTIVE_CITY:'bangkok',
         localStorage,createDraftWriteGuard:saves.createDraftWriteGuard,normalizeProgress:saves.normalizeProgress,
         ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,arlState:null,
-        rushOpeningProgress,rushCapitalBudget:72000000,completedSessionTrips:0,
+        rushOpeningProgress,rushCapitalBudget:72000000,completedSessionTrips:0,playBtn:{disabled:false},
         lines:{features:[]},stations:{features:[]},simulationProgress:{simTime:0,budget:5e9},
         simulationWorker:{postMessage:m=>send(m.type,m.payload)},draftWriteGuard:undefined,draftStatus:{},
         nextLineId:1,nextStationId:1,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,suppressSave:false,isPlaying:false,

@@ -631,6 +631,7 @@ button,input,select { font-family: var(--font-text); }
 .rush-card[data-outcome="pass"] .rush-setup,.rush-card[data-outcome="fail"] .rush-setup { display:none }
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="pass"]) #play-btn,
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="fail"]) #play-btn { visibility:hidden }
+#ui-container[data-experience="arl"] #play-btn:disabled { opacity:.48;cursor:not-allowed }
 
 /* Map-first controls: the inspector is a temporary sheet, never a permanent sidebar. */
 #map-inspector[hidden] { display:none!important; }

@@ -16,7 +16,9 @@ function draw(arlState,isPlaying=false){
   if(!nodes.has(selector))nodes.set(selector,{});
   return nodes.get(selector);
  };
- vm.runInNewContext(replay,{arlCard:{querySelector},arlState,isPlaying,formatNumber:n=>n.toLocaleString('en-US')});
+ const playBtn={disabled:false};
+ vm.runInNewContext(replay,{arlCard:{querySelector},arlState,isPlaying,playBtn,formatNumber:n=>n.toLocaleString('en-US')});
+ assert.equal(playBtn.disabled,arlState.done);
  const read=key=>querySelector('[data-arl-'+key+']').textContent;
  return {stage:read('stage'),action:read('run'),released:read('released'),arrived:read('arrived')};
 }
