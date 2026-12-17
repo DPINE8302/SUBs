@@ -5,9 +5,17 @@ export type MapLabel={
     key:string;text:string;
     kind:'station-label'|'district-label'|'river-label'|'journey-label';
     center:LabelPoint; width:number; height:number;
-    priority:number;station?:readonly [number,number];
+    priority:number;station?:readonly [number,number];bottomLimit?:number;
 };
 export type PlacedLabel=MapLabel&{at:LabelPoint;bounds:LabelBounds;offsetIndex:number};
+
+/** A dock below a cropped landscape map does not occupy the map's bottom band. */
+export function fittedTerminalBottom(canvas:LabelBounds,inspector:LabelBounds|undefined,dock:LabelBounds|undefined,normal:number):number{
+    if(!inspector||!dock||inspector.right<=inspector.left||inspector.bottom<=inspector.top||
+       dock.right<=dock.left||dock.bottom<=dock.top||canvas.left<=inspector.left||inspector.right>canvas.left+1||
+       dock.right<=canvas.left||dock.left>=canvas.right||dock.top<canvas.bottom-1)return normal;
+    return Math.max(normal,canvas.bottom-canvas.top-9);
+}
 const areaOffsets=[{x:0,y:0}];
 // A stop may caption either side of its symbol, but must never look attached to its neighbour.
 const stopOffsets=[{x:0,y:-1},{x:0,y:1},{x:1,y:0},{x:-1,y:0}];
@@ -16,15 +24,16 @@ export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,oc
     const sorted=[...candidates].sort((a,b)=>b.priority-a.priority||(a.key<b.key?-1:a.key>b.key?1:0));
     for(const item of sorted){
         const {center:p,height,width}=item;
+        const bottom=item.bottomLimit??viewport.bottom;
         if(!Number.isFinite(p.x)||!Number.isFinite(p.y)||width<=0||height<=0||
-            p.x<viewport.left||p.x>viewport.right||p.y<viewport.top||p.y>viewport.bottom)continue;
+            p.x<viewport.left||p.x>viewport.right||p.y<viewport.top||p.y>bottom)continue;
         const offsets=item.kind==='station-label'||item.kind==='journey-label'?stopOffsets:areaOffsets;
         const last=prior.get(item.key)??0;
         const order=[...(offsets[last]?[last]:[]),...offsets.map((_,i)=>i).filter(i=>i!==last)];
         for(const i of order){
             const o=offsets[i], x=p.x+o.x*(width/2+9), y=p.y+o.y*(height/2+9);
             const bounds={left:x-width/2,top:y-height/2,right:x+width/2,bottom:y+height/2};
-            if(bounds.left<viewport.left||bounds.top<viewport.top||bounds.right>viewport.right||bounds.bottom>viewport.bottom)continue;
+            if(bounds.left<viewport.left||bounds.top<viewport.top||bounds.right>viewport.right||bounds.bottom>bottom)continue;
             if(boxes.some(b=>bounds.left<b.right+4&&bounds.right>b.left-4&&bounds.top<b.bottom+3&&bounds.bottom>b.top-3))continue;
             placed.push({...item,at:{x,y},bounds,offsetIndex:i});boxes.push(bounds);break;
         }

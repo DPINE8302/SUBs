@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mapLabels,stationLabelTarget} from '../schematic-label-layout.ts';
+import {fittedTerminalBottom,mapLabels,stationLabelTarget} from '../schematic-label-layout.ts';
 import {corridorMetrics,corridorHitRadius,trackPath,paintCorridor,DETAILED_TRACK_SCALE} from '../city-track-render.ts';
 import {CityCamera} from '../city-camera.ts';
 const viewport={left:9,top:62,right:366,bottom:560};
@@ -121,4 +121,23 @@ test('speed strokes preserve quantitative colors, mark shared segments different
  paintSpeedPaths(ctx,ribbons,true);
  assert.deepEqual(strokes,[['#a9eed3',[],8.4],['#15191e',[],4.8],['#65ca64',[],3],['#dfd436',[5,3.5],3]]);
  assert.deepEqual(ctx.dash,[]);
+});
+
+test('landscape fitted terminal can use the actual map below the normal caption cutoff without entering other controls',()=>{
+ const frame={left:297,top:0,right:640,bottom:288},inspector={left:8,top:57,right:290,bottom:283},
+       dock={left:8,top:293,right:632,bottom:342};
+ const pane={left:9,top:62,right:334,bottom:228};
+ const camera={left:244,top:57,right:336,bottom:149},credit={left:7,top:56,right:75,bottom:73};
+ const terminal=item('Atlantic Av-Barclays Ctr',193,240,144,70);
+ assert.equal(fittedTerminalBottom(frame,inspector,dock,pane.bottom),279);
+ assert.equal(fittedTerminalBottom(frame,inspector,{...dock,top:269},pane.bottom),228);
+ assert.equal(fittedTerminalBottom({...frame,left:0},inspector,dock,pane.bottom),228);
+ assert.equal(mapLabels([terminal],pane,[camera,credit]).length,0);
+ const [caption]=mapLabels([{...terminal,bottomLimit:279}],pane,[camera,credit]);
+ assert.equal(caption.key,terminal.key);
+ assert.ok(caption.bounds.bottom<frame.bottom-9);
+ assert.ok(![camera,credit].some(overlay=>intersects(overlay,caption.bounds)));
+ const [selected]=mapLabels([{...terminal,priority:90,bottomLimit:279},item('Any nearby stop',193,220)],pane,[camera,credit]);
+ assert.equal(selected.key,terminal.key);
+ assert.deepEqual(selected.bounds,caption.bounds);
 });
