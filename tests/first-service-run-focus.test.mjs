@@ -49,6 +49,8 @@ function launch(city,{variant='owned',running=false,width=390,height=740,career=
  const noop=()=>{},commands=[],focus=[],fields=new Map();
  class Button{
   constructor(id,owner,display='block'){Object.assign(this,{id,owner,style:{display},isConnected:true,disabled:false});}
+  setAttribute(k,v){(this.attrs??={})[k]=String(v);}
+  removeAttribute(k){if(this.attrs)delete this.attrs[k];}
   getClientRects(){return this.style.display==='none'||this.owner?.hidden||this.owner?.inert?[]:[{}];}
   closest(selector){
     if(selector==='[hidden],[inert]')return this.owner?.hidden||this.owner?.inert?this.owner:null;

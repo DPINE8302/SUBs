@@ -295,7 +295,7 @@ function foregroundReplay(f){
     c.document.querySelectorAll=()=>[];
     Object.assign(c,{timeDisplay:{},budgetDisplay:{},playbackPace:1,gameMinutesPerRealSecond:()=>2,
         updateFundingDisplay:()=>{},fareCents:x=>x,missionMarkup:{dataset:{},querySelector:q=>{
-            if(!widgets.has(q))widgets.set(q,{});
+            if(!widgets.has(q))widgets.set(q,{attrs:{},setAttribute(name,value){this.attrs[name]=value;},removeAttribute(name){delete this.attrs[name];}});
             return widgets.get(q);
         }},demoButton:null,expressDemoButton:null,completedSessionTrips:0,missionSignature:'',dispatchGuide:null,
         practiceButton:{},practiceMarkers:[],serviceObjective,firstDispatchStep});

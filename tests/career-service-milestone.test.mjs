@@ -49,7 +49,7 @@ const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.Scr
 const renderer=ts.transpile(ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='renderFirstService').getText(),{target:ts.ScriptTarget.ES2022});
 function renderMission({career,riders}){
     const nodes=new Map(),querySelector=key=>{
-        if(!nodes.has(key))nodes.set(key,{});
+        if(!nodes.has(key))nodes.set(key,{attrs:{},setAttribute(name,value){this.attrs[name]=value;},removeAttribute(name){delete this.attrs[name];}});
         return nodes.get(key);
     };
     const context={CAREER_MODE:career,NYC_MODE:false,mode:'none',serviceObjective,firstDispatchStep,

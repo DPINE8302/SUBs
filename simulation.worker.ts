@@ -226,21 +226,25 @@ let placesGraph:WalkGraph|null=null;
 let placedAccess:ReturnType<typeof prepareBuildingCatchments>=[];
 let placesState:'loading'|'ready'|'unavailable'='loading';
 let placesLoad:Promise<void>|undefined;
-function loadPlaces(){
+let lastPlacesRetry=0;
+let activePlacesRetry:number|undefined;
+function loadPlaces(retryRequest?:number){
+    const stamp=retryRequest===undefined?{}:{retryRequest};
     return placesLoad??=Promise.all([self.fetch(PLACES_URL).then(async r=>{
         if(!r.ok)throw Error('Mapped buildings missing');
         const bytes=new Uint8Array(await r.arrayBuffer());
         return (bytes[0]===31&&bytes[1]===139?
             await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json():
             JSON.parse(new TextDecoder().decode(bytes))) as PlacePack;
-    }),loadWalkingData()]).then(([data,graph])=>{
+    }),loadWalkingData(retryRequest!==undefined)]).then(([data,graph])=>{
         if(!graph||!data.homes.length||!data.destinations.length)throw Error('Mapped demand needs connected paths');
         places=data;placesGraph=graph;placesState='ready';
         generateMappedDemand();
         refreshBuildingAccess();
-        self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
-        self.postMessage({type:'PLACEMAP_DATA',payload:{bbox:data.meta.bbox,footprints:data.footprints??[],roads:data.roads??[]}});
-    }).catch(()=>{placesState='unavailable';self.postMessage({type:'PLACEMAP_UNAVAILABLE'});});
+        self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID,...stamp});
+        self.postMessage({type:'PLACEMAP_DATA',payload:{bbox:data.meta.bbox,footprints:data.footprints??[],roads:data.roads??[]},...stamp});
+    }).catch(()=>{placesState='unavailable';self.postMessage({type:'PLACEMAP_UNAVAILABLE',...stamp});})
+        .finally(()=>{if(activePlacesRetry===retryRequest)activePlacesRetry=undefined;});
 }
 function generateMappedDemand(){
     const cohort=places!.homes;
@@ -547,6 +551,14 @@ self.onmessage = (e) => {
             nycEnabled=payload?.city==='new-york';
             if(nycEnabled){simTime=25200;self.postMessage({type:'PLACEMAP_UNAVAILABLE'});}
             break;
+        case 'RETRY_BANGKOK_DEMAND': {
+            const request=payload?.request;
+            if(nycEnabled||careerClock||rushEnabled||arlEnabled||typeof self.fetch!=='function'||
+                placesState!=='unavailable'||activePlacesRetry!==undefined||!Number.isSafeInteger(request)||request<=lastPlacesRetry)break;
+            // Initial load and ordinary renderer GETs remain single-shot. Only a player retry may reopen a failed load.
+            lastPlacesRetry=request;activePlacesRetry=request;placesLoad=undefined;void loadPlaces(request);
+            break;
+        }
         case 'GET_DEMAND_GRID':
             if(nycEnabled){
                 if(typeof self.fetch==='function')void loadNycData();

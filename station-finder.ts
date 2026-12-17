@@ -1,7 +1,7 @@
 // Station directory. A native modal keeps type-ahead, map hotkeys and
 // focus separate. Data comes from the active layout, never a fixed city list.
 export type FindPurpose='inspect'|'origin'|'destination';
-type Row={id:string|number;name:string};
+type Row={id:string|number;name:string;anchor:readonly [number,number]};
 type Options={
   host:HTMLElement; stations:()=>Row[];
   canOpen:(purpose:FindPurpose)=>boolean;
@@ -29,8 +29,17 @@ export function createStationFinder({host,stations,canOpen,select,cancel}:Option
     const term=(s:string)=>s.normalize('NFKC').trim().toLocaleLowerCase();
     let purpose:FindPurpose='inspect', all:Row[]=[], matches:Row[]=[], active=0;
     function choose(i:number){
-        if(!matches[i])return;
-        const id=matches[i].id;dialog.close();select(id,purpose);
+        const shown=matches[i];
+        if(!dialog.open||!shown)return;
+        const current=stations(),station=current.find(row=>row.id===shown.id);
+        // A file already being read can replace the layout while the directory is open.
+        if(!station||station.name!==shown.name||station.anchor?.[0]!==shown.anchor?.[0]||station.anchor?.[1]!==shown.anchor?.[1]){
+            all=current;render();
+            status.textContent='The station list changed. Choose a station again. '+status.textContent;
+            input.focus({preventScroll:true});
+            return;
+        }
+        dialog.close();select(shown.id,purpose);
     }
     function dismiss(){
         if(!dialog.open)return;
@@ -52,7 +61,7 @@ export function createStationFinder({host,stations,canOpen,select,cancel}:Option
         matches=filtered.slice(0,40);active=0;list.replaceChildren();
         matches.forEach((r,i)=>{
             const item=document.createElement('div');item.setAttribute('role','option');item.id='sf-result-'+i;
-            item.textContent=r.name;item.onclick=()=>choose(i);list.append(item);
+            item.textContent=r.name;item.onclick=()=>{if(list.children[i]===item)choose(i);};list.append(item);
         });
         status.textContent=!all.length?'No stations built yet. Place a stop or load a corridor.':!matches.length?'No station matches that search.':filtered.length>matches.length?'Showing the first 40 of '+filtered.length+' results. Type to narrow them down.':filtered.length+' station'+(filtered.length===1?'':'s');
         mark();
@@ -69,7 +78,7 @@ export function createStationFinder({host,stations,canOpen,select,cancel}:Option
         if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dismiss();return;}
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){
             e.preventDefault();active=Math.min(matches.length-1,Math.max(0,active+(e.key==='ArrowDown'?1:-1)));mark();
-        }else if(e.key==='Enter'){e.preventDefault();choose(active);}
+        }else if(e.key==='Enter'){e.preventDefault();if(!e.repeat)choose(active);}
     };
     dialog.querySelector<HTMLButtonElement>('.sf-close')!.onclick=dismiss;
     dialog.oncancel=e=>{if(purpose!=='inspect'){e.preventDefault();dismiss();}};

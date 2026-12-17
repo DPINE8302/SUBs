@@ -204,6 +204,7 @@ type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'
 let pendingFareReset:FareResetReceipt|undefined;
 let pendingRetainedFare:{revision:number;stationId:number}|undefined;
 let mappedBuildings:unknown;
+let nextBangkokDemandRetry=0,bangkokDemandRetry:number|undefined;
 let catchmentDemand:{stops:number;attempts:number;rail:number;source:string;readyCoverage?:{revision:number;mappedStops:0|1}}=
     {stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
@@ -1064,6 +1065,14 @@ function startBlueCorridor():StarterResult {
 function dispatchAction(action:DispatchAction){
     if(!map?.getSource('lines'))return;
     if(action==='run'||action==='pause'){setPlaying(action==='run');return;}
+    if(action==='retry-bangkok-demand'){
+        if(NYC_MODE||CAREER_MODE||RUSH_MODE||ARL_MODE||ordinaryResetComplete||uiContainer.dataset.mapReady!=='true'||
+            catchmentDemand.source!=='unavailable'||bangkokDemandRetry!==undefined)return;
+        bangkokDemandRetry=++nextBangkokDemandRetry;
+        simulationWorker.postMessage({type:'RETRY_BANGKOK_DEMAND',payload:{request:bangkokDemandRetry}});
+        renderFirstService();
+        return;
+    }
     if(action==='inspect'){
         setLeftPanelMode('route-details');
         const network={stations:stations.features,lines:[] as typeof lines.features};
@@ -1076,8 +1085,12 @@ function dispatchAction(action:DispatchAction){
     setMode(action==='stop'?'place-station':'draw-track');
 }
 
-function syncBangkokDemandSource(source:'ready'|'unavailable'){
-    if(NYC_MODE||CAREER_MODE||RUSH_MODE||ARL_MODE||catchmentDemand.source===source)return;
+function ownsBangkokDemandPacket(request:unknown){
+    return request===undefined?bangkokDemandRetry===undefined:
+        !ordinaryResetComplete&&request===bangkokDemandRetry;
+}
+function syncBangkokDemandSource(source:'ready'|'unavailable',retry=false){
+    if(NYC_MODE||CAREER_MODE||RUSH_MODE||ARL_MODE||(!retry&&catchmentDemand.source===source))return;
     catchmentDemand={...catchmentDemand,source};
     delete catchmentDemand.readyCoverage;
     renderFirstService();
@@ -1102,7 +1115,7 @@ function renderFirstService(topologyChanged=false) {
     const limited=atReadyCoverage&&atReadyCoverage.revision===simulationRevision?{mappedStops:atReadyCoverage.mappedStops}:undefined;
     const nycLimited=goal.stage==='service'&&NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&nycDemandState==='ready'&&
         nycFirstServiceAccess?.revision===simulationRevision?{nycMaxStops:nycFirstServiceAccess.maxStops}:undefined;
-    const passengerAccess=bangkokDemand?.source==='unavailable'?'bangkok':
+    const passengerAccess=bangkokDemand?.source==='unavailable'?(bangkokDemandRetry===undefined?'bangkok':'bangkok-retrying'):
         limited??nycLimited??(NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service');
     const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerAccess]);
     const step=firstDispatchStep(goal,isPlaying,passengerAccess);
@@ -1114,7 +1127,12 @@ function renderFirstService(topologyChanged=false) {
     const control=missionMarkup.querySelector<HTMLButtonElement>('[data-first-step]')!;
     control.textContent=step.button;
     control.disabled=uiContainer.dataset.mapReady!=='true';
+    if(step.action==='retry-bangkok-demand'&&step.pending)control.setAttribute('aria-disabled','true');
+    else control.removeAttribute('aria-disabled');
     control.onclick=event=>{
+        if(step.action==='retry-bangkok-demand'&&(step.pending||!panelOpen||leftPanelMode!=='construction'||
+            missionMarkup.querySelector('[data-first-step]')!==control||control.disabled||!event?.isTrusted||event.currentTarget!==control||
+            !visibleLayerControl(control)||getComputedStyle(control).visibility!=='visible'))return;
         const ownsRun=step.action==='run'&&!isPlaying&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&
             event?.isTrusted&&event.detail===0&&event.currentTarget===control&&document.activeElement===control&&
             visibleLayerControl(control)&&getComputedStyle(control).visibility==='visible';
@@ -4241,7 +4259,8 @@ function renderUI() {
     masthead.innerHTML='<div class="subway-title">Metro Atlas <small>'+CITY.name+'</small></div><div class="clock-slot"></div>';
     uiContainer.appendChild(masthead);
     finder=createStationFinder({host:masthead,
-        stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name)})),
+        stations:()=>stations.features.filter(s=>s.id!==undefined).map(s=>({id:s.id!,name:String(s.properties.name),
+            anchor:[s.geometry.coordinates[0],s.geometry.coordinates[1]] as const})),
         canOpen:()=>!ordinaryResetComplete&&!!map?.getSource('stations')&&mode==='none'&&!document.querySelector('.modal-backdrop[style*="flex"]')&&
             !document.querySelector('dialog.ac-city-dialog[open]')&&!document.querySelector('dialog.sandbox-save-dialog[open]'),
         cancel:(purpose,dialog)=>{
@@ -5776,15 +5795,21 @@ function initSimulationWorker() {
         } else if (type === 'INCIDENT_EVENT') {
             handleIncidentEvent(payload);
         } else if(type==='PLACEMAP_UNAVAILABLE'){
-            if(!NYC_MODE)constructionSurvey.fail();
-            syncBangkokDemandSource('unavailable');
+            if(!ownsBangkokDemandPacket(e.data.retryRequest))return;
+            const retry=e.data.retryRequest!==undefined;
+            if(retry)bangkokDemandRetry=undefined;
+            if(!NYC_MODE&&!retry)constructionSurvey.fail();
+            syncBangkokDemandSource('unavailable',retry);
         } else if(type==='PLACEMAP_DATA'){
+            if(!ownsBangkokDemandPacket(e.data.retryRequest))return;
+            if(e.data.retryRequest!==undefined)bangkokDemandRetry=undefined;
             initConstructionSurvey(payload.footprints,payload.bbox);
             mappedBuildings={type:'FeatureCollection',features:payload.footprints.map((ring:number[][])=>
                 ({type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}))};
             updateDataSource('mapped-buildings',mappedBuildings);
             syncBangkokDemandSource('ready');
         } else if (type === 'DEMAND_GRID_DATA') {
+            if(e.data.retryRequest!==undefined&&!ownsBangkokDemandPacket(e.data.retryRequest))return;
             updateDataSource('demand-grid', payload);
         } else if (type === 'JOURNEY_PLAN_RESULT') {
             if(payload.request<0){receiveCohortPath(type,payload);return;}

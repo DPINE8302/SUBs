@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
+import {surveyClient} from '../construction-survey-client.ts';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
@@ -15,7 +17,9 @@ const renderStart=index.indexOf('function renderFirstService('),renderEnd=index.
 const eventStart=index.indexOf("        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){"),eventEnd=index.indexOf("        } else if (type === 'SERVICE_STATE')",eventStart);
 assert.ok(renderStart>=0&&renderEnd>renderStart&&eventStart>=0&&eventEnd>eventStart);
 const placeStart=index.indexOf("        } else if(type==='PLACEMAP_UNAVAILABLE'){"),placeEnd=index.indexOf("        } else if (type === 'DEMAND_GRID_DATA')",placeStart);
-const syncStart=index.indexOf('function syncBangkokDemandSource(');
+const syncStart=index.indexOf('function ownsBangkokDemandPacket(');
+const actionStart=index.indexOf('function dispatchAction(');
+const gridEnd=index.indexOf("        } else if (type === 'JOURNEY_PLAN_RESULT')",placeEnd);
 assert.ok(placeStart>=0&&placeEnd>placeStart&&syncStart>=0&&syncStart<renderStart);
 const fareStart=index.indexOf('function renderFareComparison('),fareEnd=index.indexOf('function renderRouteDetailsPanel(',fareStart);
 assert.ok(fareStart>=0&&fareEnd>fareStart);
@@ -24,10 +28,11 @@ const coverageStart=index.indexOf('            if(payload.catchmentDemand){',tic
 const coverageEnd=index.indexOf('            // Earlier same-revision ticks',coverageStart);
 const tickGuard=index.slice(tickStart,coverageStart).match(/if \(payload\.revision !== simulationRevision\) return;/)?.[0];
 assert.ok(tickGuard&&coverageStart>tickStart&&coverageEnd>coverageStart);
-const code=ts.transpile(index.slice(syncStart,renderEnd)+index.slice(fareStart,fareEnd)+'\nfunction receive(type,payload){if(false){'+
-    index.slice(eventStart,eventEnd)+'}}\nfunction receivePlaces(type,payload){if(false){'+index.slice(placeStart,placeEnd)+
+const realDispatch=index.slice(actionStart,syncStart).replace('function dispatchAction(', 'function dispatchActionOnApp(');
+const code=ts.transpile(realDispatch+index.slice(syncStart,renderEnd)+index.slice(fareStart,fareEnd)+'\nfunction receive(type,payload){if(false){'+
+    index.slice(eventStart,eventEnd)+'}}\nfunction receivePlaces(type,payload,stamp={}){const e={data:{type,payload,...stamp}};if(false){'+index.slice(placeStart,gridEnd)+
     '}}\nfunction observeCoverage(payload){'+tickGuard+index.slice(coverageStart,coverageEnd)+'renderFirstService();}'+
-    '\nglobalThis.probe={renderFirstService,renderFareComparison,receive,receivePlaces,observeCoverage};',{target:ts.ScriptTarget.ES2022});
+    '\nglobalThis.probe={renderFirstService,renderFareComparison,receive,receivePlaces,observeCoverage,dispatchActionOnApp};',{target:ts.ScriptTarget.ES2022});
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),worker=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(worker).importedFiles){
@@ -55,19 +60,26 @@ async function workerState(offline){
     return {payload,frame};
 }
 function view(city='new-york',hasFarePanel=false){
-    const nodes=new Map(),key=s=>{if(!nodes.has(s))nodes.set(s,{});return nodes.get(s);};
-    const notices=[],actions=[],survey=[],updates=[];
+    const nodes=new Map(),key=s=>{if(!nodes.has(s))nodes.set(s,{attrs:{},visible:true,
+        setAttribute(k,v){this.attrs[k]=String(v);},removeAttribute(k){delete this.attrs[k];},getAttribute(k){return this.attrs[k]??null;}});
+        return nodes.get(s);};
+    const notices=[],actions=[],survey=[],updates=[],commands=[];
+    let send=()=>{};
+    const linesSource={};
     const ctx={CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',catchmentDemand:{source:'loading'},mode:'none',serviceObjective,firstDispatchStep,
         completedSessionTrips:0,isPlaying:true,simulationRevision:1,lines:{features:network.lines},stations:{features:network.stations},
         missionMarkup:{querySelector:key,dataset:{}},demoButton:{disabled:true},expressDemoButton:null,blueCorridorCard:null,
         uiContainer:{dataset:{mapReady:'true'}},dispatchGuide:{update:x=>notices.push(x)},missionSignature:'',practiceButton:{},
         nycDemandState:'loading',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,routeDetailsPanel:hasFarePanel?{querySelector:selector=>selector==='[data-fare-samples]'?key(selector):null}:null,
         FARE_PLANS,estimateFare:emptyFareComparison(),document:{querySelector:key,getElementById:key},formatNumber:String,practiceMarkers:[],
-        updateDrawingUIState(){},dispatchAction:action=>actions.push(action),
+        updateDrawingUIState(){},dispatchAction(action){actions.push(action);if(action==='retry-bangkok-demand')ctx.probe.dispatchActionOnApp(action);},
+        ordinaryResetComplete:false,nextBangkokDemandRetry:0,bangkokDemandRetry:undefined,map:{getSource:k=>k==='lines'?linesSource:null},
+        visibleLayerControl:target=>target.visible,getComputedStyle:target=>({visibility:target.visible?'visible':'hidden'}),
+        simulationWorker:{postMessage(message){commands.push(structuredClone(message));send(message.type,message.payload);}},
         panelOpen:false,leftPanelMode:'construction',constructionSurvey:{fail(){survey.push('failed');}},
         initConstructionSurvey:()=>survey.push('ready'),mappedBuildings:null,updateDataSource:(id,data)=>updates.push([id,data]),renderRouteDetailsPanel(){updates.push('service');}};
     vm.runInNewContext(code,ctx);
-    return {...ctx.probe,ctx,key,notices,actions,survey,updates};
+    return {...ctx.probe,ctx,key,notices,actions,survey,updates,commands,wire(fn){send=fn;}};
 }
 test('actual unavailable NYC worker keeps train controls useful, and genuine ready data restores the rider milestone',{timeout:10000},async()=>{
     const outage=await workerState(true),ready=await workerState(false);
@@ -137,7 +149,7 @@ test('Bangkok Sandbox guides players honestly only when mapped passenger data is
         assert.match(app.key('.mission-detail').textContent,/Trains can still run/);
         assert.equal(app.notices.at(-1).step.status,'Bangkok passenger data unavailable');
         assert.equal(app.key('[data-first-step]').disabled,false);
-        app.key('[data-first-step]').onclick();assert.equal(app.actions.at(-1),'pause');
+        assert.equal(app.key('[data-first-step]').textContent,'Retry passenger data');
         for(const flag of ['CAREER_MODE','RUSH_MODE','ARL_MODE']){
             app.ctx[flag]=true;app.renderFirstService();
             assert.equal(app.key('.mission-title').textContent,'Deliver your first riders');
@@ -417,7 +429,7 @@ test('paused Bangkok panels receive real demand pack outcomes without waiting fo
     app.renderFirstService();
     app.receivePlaces(failed.placePacket.type,failed.placePacket.payload);
     assert.equal(app.key('.mission-title').textContent,'Bangkok passenger data unavailable');
-    assert.equal(app.notices.at(-1).step.action,'run');
+    assert.equal(app.notices.at(-1).step.action,'retry-bangkok-demand');
     assert.deepEqual({...app.ctx.catchmentDemand},{stops:2,attempts:51,rail:6,source:'unavailable'});
     assert.deepEqual(app.survey,['failed']);assert.deepEqual(app.updates,['service']);
     app.receivePlaces(ready.placePacket.type,ready.placePacket.payload);
@@ -433,7 +445,7 @@ test('paused Bangkok panels receive real demand pack outcomes without waiting fo
 function nycGridRenderer(w){
     const emptySource=index.match(/map\.addSource\('demand-grid',[^;]+;/)?.[0];
     const request=index.match(/simulationWorker\.postMessage\(\{ type: 'GET_DEMAND_GRID' \}\);/)?.[0];
-    const receive=index.match(/else if \(type === 'DEMAND_GRID_DATA'\) \{\s*(updateDataSource\('demand-grid', payload\);)/)?.[1];
+    const receive=index.slice(placeEnd,gridEnd);
     const write=index.slice(index.indexOf('function updateDataSource('),index.indexOf('// --- LOGIC ---'));
     assert.ok(emptySource&&request&&receive&&write.includes('map.getSource(sourceId).setData(data)'));
     const contexts={},emptyFc={type:'FeatureCollection',features:[]};
@@ -441,7 +453,7 @@ function nycGridRenderer(w){
     const map={addSource(id,config){assert.equal(id,'demand-grid');last=config.data;},
         getSource(id){assert.equal(id,'demand-grid');return {setData:packet=>{last=packet;}};}};
     Object.assign(contexts,{map,emptyFc,simulationWorker:{postMessage:m=>w.send(m.type,m.payload)}});
-    vm.runInNewContext(ts.transpile(write+'\nfunction setup(){'+emptySource+request+'}\nfunction accept(payload){'+receive+'}',
+    vm.runInNewContext(ts.transpile(write+'\nfunction setup(){'+emptySource+request+'}\nfunction accept(payload){const type="DEMAND_GRID_DATA",e={data:{retryRequest:undefined}};if(false){'+receive+'}}',
         {target:ts.ScriptTarget.ES2022}),contexts);
     const deliver=()=>{const packets=w.rows('DEMAND_GRID_DATA');for(const packet of packets.slice(cursor))contexts.accept(packet);cursor=packets.length;};
     return {setup(){contexts.setup();deliver();},deliver,count:()=>last.features.length};
@@ -571,4 +583,146 @@ test('NYC optional ground failure keeps estimate mode; missing jobs and Career n
     await career.deliver(basePacks);const careerTick=career.run(10);
     assert.ok(careerTick.careerClock);assert.equal(careerTick.nycDemand.maxSampleAccessStops,undefined);
     assert.equal(career.scopeComputations(),0);
+});
+
+function demandRetryFixture(problem,kind='Sandbox'){
+    const names=[],packets=[],waiters=[],frames=[];
+    let seed=627,timer,releasePlaces,holdBuildings=false,starts=0;
+    const math=Object.create(Math);
+    math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+    const buildings='bangkok-real-places.json.gz',walking='bangkok-walk.json.gz';
+    const unpack=url=>new Response(gunzipSync(readFileSync(url)));
+    const self={
+        setInterval(fn){starts++;timer=fn;return starts;},
+        clearInterval(){timer=undefined;},
+        postMessage(packet){
+            const copy=structuredClone(packet);packets.push(copy);
+            if(copy.type==='TICK')frames.push(copy.payload);
+            for(const finish of [...waiters])finish(copy);
+        },
+        async fetch(url){
+            assert.equal(url.protocol,'file:');
+            const name=url.pathname.split('/').at(-1),initial=!names.includes(name);
+            names.push(name);
+            if(initial&&name===problem)return new Response('',{status:503});
+            if(name===buildings&&holdBuildings)
+                return new Promise(resolve=>{releasePlaces=ok=>resolve(ok?unpack(url):new Response('',{status:503}));});
+            return unpack(url);
+        },
+    };
+    vm.runInNewContext(workerCode,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const send=(type,payload)=>self.onmessage({data:{type,payload:structuredClone(payload)}});
+    const next=(type,retryRequest)=>new Promise(resolve=>{
+        const listener=packet=>{
+            if(packet.type===type&&packet.retryRequest===retryRequest){waiters.splice(waiters.indexOf(listener),1);resolve(packet);}
+        };
+        waiters.push(listener);
+    });
+    const nyc=kind==='NYC',layout=nyc?nycCorridorLayout():blueCorridorLayout();
+    if(kind!=='Sandbox'&&!nyc)send('SET_'+kind.toUpperCase(),{enabled:true});
+    send('SET_CITY',{city:nyc?'new-york':'bangkok'});
+    if(kind==='Sandbox'||nyc)send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+    send('UPDATE_NETWORK',{...layout,revision:1,persist:false});
+    return {layout,send,next,names,packets,frames,walking,buildings,get starts(){return starts;},get running(){return !!timer;},
+        settled:()=>new Promise(resolve=>setImmediate(resolve)),
+        step(n){for(let i=0;i<n;i++){assert.ok(timer);timer();}return frames.at(-1);},
+        hold(){holdBuildings=true;},release(ok){assert.ok(releasePlaces);const fn=releasePlaces;releasePlaces=undefined;fn(ok);}};
+}
+const packetHash=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+
+test('real Bangkok Sandbox Retry recovers either failed physical pack once and cannot alter paid service or apply obsolete packets',{timeout:30000},async()=>{
+    const outcomes=[];
+    for(const problem of ['bangkok-real-places.json.gz','bangkok-walk.json.gz']){
+        const w=demandRetryFixture(problem),app=view('bangkok');
+        app.ctx.lines.features=w.layout.lines;app.ctx.stations.features=w.layout.stations;
+        app.ctx.panelOpen=true;app.wire(w.send);
+        const deliver=packet=>app.receivePlaces(packet.type,packet.payload,packet);
+        const first=w.next('PLACEMAP_UNAVAILABLE');w.send('GET_DEMAND_GRID');deliver(await first);await w.settled();
+        const button=app.key('[data-first-step]'),trusted={isTrusted:true,detail:0,currentTarget:button},foreign={};
+        app.ctx.document.activeElement=foreign;
+        assert.equal(button.textContent,'Retry passenger data');assert.equal(button.disabled,false);
+        button.onclick({...trusted,isTrusted:false});button.onclick({...trusted,currentTarget:foreign});
+        app.ctx.panelOpen=false;button.onclick(trusted);app.ctx.panelOpen=true;button.visible=false;button.onclick(trusted);button.visible=true;
+        assert.equal(app.commands.length,0);
+        const healthyGraphAlready=problem===w.walking;
+        if(healthyGraphAlready){
+            const [origin,destination]=w.layout.stations.slice(3,5).map(s=>s.geometry.coordinates);
+            let result=w.next('FULL_WALK_RESULT');
+            w.send('PLAN_FULL_WALK',{origin,destination,request:17});assert.equal((await result).payload.walk,null);
+            result=w.next('FULL_WALK_RESULT');w.send('PLAN_FULL_WALK',{origin,destination,request:18,retryGraph:true});
+            const walk=(await result).payload.walk;
+            assert.equal(walk.state,'routed');assert.equal(walk.coords.length,133);assert.ok(Math.abs(walk.meters-2746.03)<.02);
+        }
+        const started=w.names.length;w.send('GET_DEMAND_GRID');w.send('GET_DEMAND_GRID');
+        assert.equal(w.names.length,started,'renderer activity does not automatically retry demand');
+        w.send('START');const before=w.step(75);
+        assert.equal(before.simTime,26100);assert.equal(before.totalRidership,0);
+        if(healthyGraphAlready){w.send('PAUSE');app.ctx.isPlaying=false;}
+        const playing=w.running,timerStarts=w.starts;
+        const pendingQuote=[],quote=surveyClient(()=>{});
+        const draft=w.layout.lines[0].geometry.coordinates.slice(8,13);
+        quote.fail();quote.set(draft);
+        app.ctx.initConstructionSurvey=footprints=>{
+            app.survey.push('ready');assert.equal(footprints.length,6177);
+            quote.bind(message=>pendingQuote.push(message));quote.ready();
+        };
+
+        const failure=w.next('PLACEMAP_UNAVAILABLE',1);
+        w.hold();button.onclick(trusted);
+        assert.deepEqual(app.commands,[{type:'RETRY_BANGKOK_DEMAND',payload:{request:1}}]);
+        assert.equal(button.textContent,'Retrying…');assert.equal(button.getAttribute('aria-disabled'),'true');assert.equal(button.disabled,false);
+        button.onclick(trusted);w.send('RETRY_BANGKOK_DEMAND',{request:1});w.send('RETRY_BANGKOK_DEMAND',{request:2});
+        w.send('GET_DEMAND_GRID');assert.equal(w.names.length,started+1);
+        w.release(false);const failed=await failure;await w.settled();deliver(failed);
+        assert.equal(button.textContent,'Retry passenger data');assert.equal(button.getAttribute('aria-disabled'),null);
+        assert.deepEqual(app.survey,['failed'],'another demand failure does not fail the active survey again');
+        w.send('RETRY_BANGKOK_DEMAND',{request:1});assert.equal(w.names.length,started+1);
+
+        const mapGrid=w.next('DEMAND_GRID_DATA',2),places=w.next('PLACEMAP_DATA',2);
+        button.onclick(trusted);deliver(failed);
+        assert.equal(button.textContent,'Retrying…');assert.equal(app.commands.length,2);
+        const beforeRetire=app.updates.length;
+        app.ctx.uiContainer.dataset.mapReady='false';
+        const record=app.ctx.updateDataSource;app.ctx.updateDataSource=()=>{};
+        w.release(true);
+        const mapPacket=await mapGrid,loaded=await places;
+        assert.equal(mapPacket.payload.features.length,6682);assert.equal(loaded.payload.footprints.length,6177);
+        deliver(mapPacket);deliver(loaded);await w.settled();
+        assert.equal(app.updates.length,beforeRetire);
+        assert.equal(app.ctx.mappedBuildings.features.length,6177);
+        assert.equal(app.ctx.catchmentDemand.source,'ready');assert.equal(button.getAttribute('aria-disabled'),null);
+        assert.equal(app.ctx.document.activeElement,foreign);
+        assert.deepEqual(pendingQuote,[{type:'survey',revision:1,points:draft}]);
+        assert.deepEqual(app.survey,['failed','ready']);assert.equal(w.starts,timerStarts);assert.equal(w.running,playing);
+        assert.equal(w.frames.length,75);assert.equal(w.frames.at(-1),before);
+
+        app.ctx.updateDataSource=record;app.ctx.uiContainer.dataset.mapReady='true';
+        const rendererGrid=w.next('DEMAND_GRID_DATA');w.send('GET_DEMAND_GRID');deliver(await rendererGrid);
+        assert.equal(app.updates.at(-1)[1].features.length,6682);
+        assert.equal(w.names.length,started+2);
+        if(!playing)w.send('START');
+        const finished=w.step(75);w.send('PAUSE');
+        assert.equal(finished.simTime,27000);assert.equal(finished.totalRidership,197);
+        assert.ok(Math.abs(finished.fareReceipts-236.4)<1e-7);
+        assert.equal(finished.catchmentDemand.attempts,3779);
+        assert.deepEqual(finished.trains.features.map(x=>x.properties.id),[1,2,3,4]);
+        assert.deepEqual(app.commands.map(x=>x.payload.request),[1,2]);
+        outcomes.push(packetHash(w.frames));
+    }
+    assert.equal(outcomes[0],outcomes[1],'paused/continued recovery and either failed physical pack produce exact TICK bytes');
+});
+
+test('Retry cannot refetch a healthy city or enter Career, Rush, ARL, NYC, or a terminally reset app',{timeout:20000},async()=>{
+    for(const kind of ['Sandbox','Career','Rush','ARL','NYC']){
+        const w=demandRetryFixture(kind==='Sandbox'?null:'bangkok-real-places.json.gz',kind);
+        const result=w.next(kind==='NYC'?'NYC_DATA_STATE':kind==='Sandbox'?'PLACEMAP_DATA':'PLACEMAP_UNAVAILABLE');
+        w.send('GET_DEMAND_GRID');await result;await w.settled();
+        const before=w.names.length;
+        w.send('RETRY_BANGKOK_DEMAND',{request:1});await w.settled();assert.equal(w.names.length,before,kind);
+        const app=view(kind==='NYC'?'new-york':'bangkok');
+        app.ctx.catchmentDemand.source='unavailable';
+        if(kind==='Sandbox')app.ctx.ordinaryResetComplete=true;
+        else if(kind!=='NYC')app.ctx[kind.toUpperCase()+'_MODE']=true;
+        app.dispatchActionOnApp('retry-bangkok-demand');assert.deepEqual(app.commands,[]);
+    }
 });
