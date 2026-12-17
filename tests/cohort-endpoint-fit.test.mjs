@@ -18,7 +18,8 @@ const codecs=['rail','car','walk'],oldMode='demand-details';
 function fixture(width,height){
     const requests=[],fits=[],setSources=[],mapped=[],status={textContent:''};
     const camera=new CityCamera();camera.update([-73.9596,40.7147],21200,.78,0,0,width,height);
-    const ctx={cohortMapRequest:0,cohortOverlayActive:false,panelOpen:true,leftPanelMode:oldMode,maplibregl,
+    const ctx={cohortMapRequest:0,cohortRequest:0,cohortOverlayActive:false,panelOpen:true,leftPanelMode:oldMode,maplibregl,
+        NYC_MODE:true,ACTIVE_CITY:'new-york',nycDemandState:'ready',simulationRevision:1,dispatchRevision:0,
         matchMedia:query=>({matches:query==='(max-width:700px)'&&width<=700}),
         leftPanelContainer:{offsetWidth:285},demandDetailsPanel:{querySelector:()=>status},demandToggle:{checked:true},
         updateDataSource:(name,source)=>setSources.push({name,source}),

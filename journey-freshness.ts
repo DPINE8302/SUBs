@@ -1,3 +1,5 @@
+import type {Itinerary} from './transit-routing.ts';
+
 export type TimingSource='finite-timetable'|'nominal-estimate'|'mixed-estimate';
 type Stamp={request:number;dispatchRevision:number};
 type PlanReply={request:number;dispatchRevision?:number;stale?:boolean};
@@ -26,4 +28,27 @@ export function elapsedEstimate(now:number,plannedAt:number|undefined,firstBoard
     if(typeof plannedAt==='number'&&Number.isFinite(plannedAt)&&now-plannedAt>=600)
         return 'These times were checked at least ten game minutes ago. Refresh times for a current estimate.';
     return '';
+}
+
+// Compare the same rounded duration the player sees, not an estimated train's departure.
+type CutoffEstimate=Partial<Stamp>&{
+    plannedAt?:number;timingSource?:TimingSource;stale?:boolean;reason?:string;
+    walkToStationTime?:number;walkFromStationTime?:number;
+    route?:Pick<Itinerary,'rideTime'|'waitTime'|'transferTime'|'homeWait'>&{legs:readonly {forecastBoarding?:number}[]};
+};
+export function journeyEstimateOverCutoff(reply:CutoffEstimate,expected:Stamp,now:number,cutoff:number){
+    if(!Number.isFinite(now)||now<0||!Number.isFinite(cutoff)||now>=cutoff||reply.plannedAt!==now||
+        !Number.isSafeInteger(reply.request)||!Number.isSafeInteger(reply.dispatchRevision)||
+        reply.request!==expected.request||reply.dispatchRevision!==expected.dispatchRevision||reply.stale||reply.reason||
+        !timingExplanation(reply.timingSource))return false;
+    const route=reply.route;
+    if(!Array.isArray(route?.legs)||!route.legs.length||route.legs.some(leg=>!leg||typeof leg!=='object'))return false;
+    if(reply.timingSource==='finite-timetable'&&route.legs.some(leg=>
+        typeof leg.forecastBoarding!=='number'||!Number.isFinite(leg.forecastBoarding)||leg.forecastBoarding<now))return false;
+    const parts=[route.rideTime,route.waitTime,route.homeWait===undefined?0:route.homeWait,
+        reply.walkToStationTime,reply.walkFromStationTime,route.transferTime];
+    if(!parts.every((part):part is number=>typeof part==='number'&&Number.isFinite(part)&&part>=0))return false;
+    const [ride,wait,homeWait,walkIn,walkOut,transfer]=parts;
+    const duration=ride+wait+homeWait+(walkIn+walkOut+transfer);
+    return Number.isFinite(duration)&&now+Math.round(duration)>cutoff;
 }
