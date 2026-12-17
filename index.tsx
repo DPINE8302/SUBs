@@ -607,7 +607,7 @@ function runManualSave(){
     showBanner(message,'metro-manual-save',result==='saved'?'info-banner':'error-banner',result==='saved'?6000:12000);
 }
 
-function updateProgressDisplay() {
+function updateProgressDisplay(previousTickBudget?:number) {
     const {simTime, budget} = simulationProgress;
     const day = Math.floor(simTime / 86400) + 1;
     const hour = Math.floor((simTime % 86400) / 3600);
@@ -625,7 +625,13 @@ function updateProgressDisplay() {
     if(farePicker&&farePicker.value!==activeFare)farePicker.value=activeFare;
     for(const item of document.querySelectorAll('[data-ledger-budget]'))
         if(item.textContent!==budgetDisplay.textContent)item.textContent=budgetDisplay.textContent;
+    const crossingHint=previousTickBudget!==undefined&&previousTickBudget<STATION_BUILD_COST&&budget>=STATION_BUILD_COST&&
+        mode==='place-station'&&!RUSH_MODE&&!ARL_MODE&&stationsToggle?.checked===false&&mapHint?.isConnected&&
+        mapHint.dataset.stationBudgetRefusal===undefined?mapHint:null;
     clearResolvedStationBudgetHint(budget);
+    // Explicit budget refusals already recover above. A newly affordable hidden Stop
+    // can update only its existing normal guidance, once on the accepted clock change.
+    if(crossingHint&&mapHint===crossingHint&&crossingHint.isConnected&&stationsToggle?.checked===false)refreshStopLayerHint();
 }
 function payForConstruction(cost: number) {
     if(CAREER_MODE)cost=Math.round(cost*100)/100;
@@ -1776,7 +1782,7 @@ function renderTrackLegend(){
         trackLegend.setAttribute('aria-describedby','track-elevation-description');
     }
 }
-function handleLayerToggle() {
+function handleLayerToggle(refreshSpeeds = true) {
     if (!map?.getLayer('lines-main')) return;
     const showDepth = depthToggle.checked,showSpeed=!!speedToggle?.checked;
 
@@ -1793,7 +1799,8 @@ function handleLayerToggle() {
     if(map.getLayer('lines-speed'))map.setLayoutProperty('lines-speed','visibility',showSpeedOverlay?'visible':'none');
     if(map.getLayer('blueprint-speed-dots'))map.setPaintProperty?.('blueprint-speed-dots','circle-color',
         showSpeedOverlay?['coalesce',['get','modeledColor'],DRAFT_EDIT_SPEED_DOT]:DRAFT_EDIT_SPEED_DOT);
-    refreshTrackSpeeds();renderTrackLegend();
+    if(refreshSpeeds)refreshTrackSpeeds();
+    renderTrackLegend();
     updateRidershipVisibility();
 
     if(tracksToggle.checked){
@@ -4173,6 +4180,11 @@ function renderJourneyPlannerPanel() {
     }
 }
 
+function cityHasUnfinishedTrack(){
+    return !!blueprintMemory.summary||
+        (mode==='draw-track'&&(drawingLinePoints.length>0||draftUndo.length>0||draftRedo.length>0));
+}
+
 function renderUI() {
     document.title='Metro Atlas · '+CITY.name;
     document.documentElement.dataset.city=ACTIVE_CITY;
@@ -4632,7 +4644,18 @@ function renderUI() {
     rightPanelHeader.append(closeLayers);
     const cameraControls=document.createElement('div');cameraControls.className='ai-camera';
     cameraControls.setAttribute('aria-label','Map camera');
-    const cameraButton=(label:string,action:()=>void)=>{const btn=document.createElement('button');btn.type='button';btn.textContent=label;btn.onclick=action;cameraControls.append(btn);return btn;};
+    const cameraButton=(label:string,action:()=>void)=>{
+        const btn=document.createElement('button');btn.type='button';btn.textContent=label;
+        btn.onclick=()=>{
+            const renderer=map instanceof SchematicMap?map:null;
+            const before=captureMapView(renderer);
+            action();
+            if(!renderer||map!==renderer||!before)return;
+            const after=captureMapView(renderer);
+            if(after&&!sameHandoffCamera(before,after))renderer.invalidateCameraButtonTap();
+        };
+        cameraControls.append(btn);return btn;
+    };
     const north=cameraButton('⌖',()=>{if(map?.setBearing)map.setBearing(0);});north.setAttribute('aria-label','Reset north');
     const cameraMode=cameraButton('3D',()=>{
         if(!map?.setPitch)return;
@@ -4670,12 +4693,12 @@ function renderUI() {
         return input;
     }
     tracksToggle = createToggle('Tracks', true, handleLayerToggle);
-    stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle();if(mode==='place-station')refreshStopLayerHint();});
-    trainsToggle = createToggle('Trains', true, handleLayerToggle);
+    stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle(false);if(mode==='place-station')refreshStopLayerHint();});
+    trainsToggle = createToggle('Trains', true, ()=>handleLayerToggle(false));
     depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;handleLayerToggle();});
     speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;handleLayerToggle();});
-    demandToggle = createToggle('Demand', false, handleLayerToggle);
-    buildingsToggle=createToggle('Mapped buildings',NYC_MODE,handleLayerToggle);
+    demandToggle = createToggle('Demand', false, ()=>handleLayerToggle(false));
+    buildingsToggle=createToggle('Mapped buildings',NYC_MODE,()=>handleLayerToggle(false));
     attachNetworkPrint(rightPanel,()=>({city:ACTIVE_CITY,lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox'}));
 
     const dock=document.createElement('nav');dock.className='transit-dock';dock.setAttribute('aria-label','Map tools');
@@ -4755,7 +4778,7 @@ function renderUI() {
     createAboutPanel();
     updateApiBanner();
     renderMapActions();
-    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
+    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),hasUnfinishedTrack:cityHasUnfinishedTrack,buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
     setLeftPanelMode('construction');
     showPanel(RUSH_MODE);
     renderJourneyPlannerPanel(); // Initial render
@@ -5244,6 +5267,16 @@ function startSchematic() {
         renderer.onPointerOrbitRelease=recheckBuildPointerFeedback;
         uiContainer.dataset.mapMode='simple';
         mapModeButton.disabled=false;
+        // Outside NYC there is no building-viewport listener to update this control.
+        if(!NYC_MODE&&!RUSH_MODE&&!ARL_MODE)renderer.on('moveend',()=>{
+            if(map!==renderer)return;
+            const control=document.getElementById('atlas-camera-mode');
+            if(!control)return;
+            const pitched=renderer.getPitch()>=1;
+            const action=pitched?'2D':'3D',pressed=String(pitched);
+            if(control.textContent!==action)control.textContent=action;
+            if(control.getAttribute('aria-pressed')!==pressed)control.setAttribute('aria-pressed',pressed);
+        });
         initializeLayers();
         if(!continuingView&&NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
             map.setSceneView(lines.features.length?{pitch:40,bearing:0}:
@@ -5514,8 +5547,9 @@ function initSimulationWorker() {
             if(runningText)runningText.textContent=formatLedger(operatingSpend);
             if(netText)netText.textContent=formatLedger(fareReceipts+servicePayments-operatingSpend,true);
             const newGrant=!RUSH_MODE&&fundingEarned(normalizeFunding(payload.funding))>fundingEarned(normalizeFunding(simulationProgress.funding));
+            const previousTickBudget=simulationProgress.budget;
             simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock });
-            updateProgressDisplay();
+            updateProgressDisplay(previousTickBudget);
             updateJourneyAge();
             if(ARL_MODE&&payload.arl){
                 const compactFinish=payload.arl.done&&matchMedia('(max-width:700px)').matches;

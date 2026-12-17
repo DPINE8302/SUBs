@@ -284,10 +284,10 @@ test('native NYC early build save restores accrued upkeep, while clockless legac
 // Keep the exact production progress/milestone writes in the foreground replay.
 const foregroundFns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&
     ['formatBudget','updateProgressDisplay','renderFirstService'].includes(s.name?.text)).map(s=>s.getText());
-const applyTick=app.match(/simulationProgress = normalizeProgress\(\{ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock \}\);\s*updateProgressDisplay\(\);/)?.[0];
+const applyTick=app.match(/const previousTickBudget=simulationProgress\.budget;\s*simulationProgress = normalizeProgress\(\{ simTime, budget, funding:payload.funding, fareCents:payload.fareCents,careerClock:payload.careerClock \}\);\s*updateProgressDisplay\(previousTickBudget\);/)?.[0];
 assert.ok(applyTick,'replay the actual accepted TICK budget and HUD assignment');
 const foreground=ts.transpile(foregroundFns.join('\n'),{target:ts.ScriptTarget.ES2022});
-const tickDisplay=new vm.Script(ts.transpile(applyTick+'\nrenderFirstService();',{target:ts.ScriptTarget.ES2022}));
+const tickDisplay=new vm.Script(ts.transpile('{'+applyTick+'\nrenderFirstService();}',{target:ts.ScriptTarget.ES2022}));
 function foregroundReplay(f){
     const c=f.ctx,widgets=new Map(),hintWrites=[];
     let text=c.mapHint.textContent;
