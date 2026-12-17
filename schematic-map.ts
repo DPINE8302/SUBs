@@ -1,7 +1,9 @@
-import {CityCamera} from './city-camera';
+import {CityCamera,DEG_M} from './city-camera';
+import {mapLabels, stationLabelAnchor, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
+import './schematic-access.css';
 import {reprojectBackdrop} from './city-motion';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
-import {paintCorridor,paintPlatform,trackPath} from './city-track-render';
+import {paintCorridor,paintPlatform,trackPath,corridorMetrics,corridorHitRadius} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
 import {CITY,ACTIVE_CITY} from './city-profile';
 // Lightweight fallback. The same game features, hit targets and coordinates
@@ -77,6 +79,10 @@ export class SchematicMap {
     private readonly scaleMax=370000;
     private removed=false;
     private labels=new Map<string,HTMLSpanElement>();
+    private labelOffsets=new Map<string,number>();
+    private labelWidths=new Map<string,number>();
+    private stationLabelTargets:StationLabelTarget[]=[];
+    private pickingPointer='';
     private frame=0;
     private moveTimer=0;
     private lastView='';
@@ -89,6 +95,7 @@ export class SchematicMap {
         this.motionTimer=window.setTimeout(()=>{this.motionUntil=0;this.draw();},121);
     }
     private observer:ResizeObserver;
+    private panelObserver?:MutationObserver;
     private layers:Layer[]=[];
     private sources=new Map<string,{data:Data;setData:(d:Data)=>void}>();
     private states=new Map<string,Record<string,any>>();
@@ -106,7 +113,7 @@ export class SchematicMap {
         this.canvas=document.createElement('canvas');
         this.canvas.className='schematic-canvas';
         this.canvas.tabIndex=0;
-        this.canvas.setAttribute('aria-label',CITY.name+' map. Drag to pan, pinch to zoom, twist two fingers to rotate. Shift-drag to orbit. Arrow keys pan; plus and minus zoom.');
+        this.canvas.setAttribute('aria-label',CITY.name+' map. Drag to pan, pinch to zoom, twist two fingers to rotate. Shift-drag to orbit. Arrow keys pan; plus and minus zoom; Home resets the map to north up.');
         const ctx=this.canvas.getContext('2d');
         if(!ctx) throw new Error('Canvas unavailable');
         this.ctx=ctx;
@@ -148,23 +155,25 @@ export class SchematicMap {
         for (const [symbol,label,action] of [
             ['+','Zoom in',()=>this.changeZoom(1.35)],
             ['−','Zoom out',()=>this.changeZoom(1/1.35)],
-            ['⌂','Center on '+CITY.name,()=>{this.center=[...HOME];this.scale=CITY.scale;this.draw();}]
+            ['⌂','Reset '+CITY.name+' map to north up',()=>this.resetView()]
         ] as const) {
             const b=document.createElement('button'); b.type='button'; b.textContent=symbol;
-            b.setAttribute('aria-label',label); b.onclick=action; this.zoom.append(b);
+            b.setAttribute('aria-label',label);b.title=label;if(symbol==='⌂')b.setAttribute('aria-keyshortcuts','Home');b.onclick=action; this.zoom.append(b);
         }
         host.append(this.zoom);
         this.observer=new ResizeObserver(()=>this.draw()); this.observer.observe(host);
+        const ui=host.ownerDocument.getElementById('ui-container');
+        if(ui){this.panelObserver=new MutationObserver(()=>this.draw());this.panelObserver.observe(ui,{attributes:true,attributeFilter:['data-panel','data-inspector','data-tool']});}
         this.canvas.addEventListener('wheel',e=>{e.preventDefault();this.moving();this.changeZoom(Math.exp(-e.deltaY*.0015),this.relative(e));},{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
             if(e.button!==0&&e.button!==2) return;
-            if (!this.gesture.size){this.moved=false;this.cancel=false;this.orbit=e.button===2||e.shiftKey;}
+            if (!this.gesture.size){this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;}
             if (this.gesture.size) this.cancel=true;
             this.gesture.set(e.pointerId,this.relative(e)); this.canvas.setPointerCapture(e.pointerId);
         });
         this.canvas.addEventListener('pointermove',e=>{
             const to=this.relative(e), from=this.gesture.get(e.pointerId);
-            if(!from) {this.emit('mousemove',to);return;}
+            if(!from) {this.emit('mousemove',this.inspectPoint(to));return;}
             if(this.orbit&&this.gesture.size===1){
                 this.cancel=true;this.moved=true;this.moving();
                 this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
@@ -187,20 +196,24 @@ export class SchematicMap {
         const end=(e:PointerEvent)=>{
             if(!this.gesture.has(e.pointerId)) return;
             this.gesture.delete(e.pointerId);
-            if(e.type==='pointerup'&&!this.cancel&&!this.moved) this.emit('click',this.relative(e));
+            if(e.type==='pointerup'&&!this.cancel&&!this.moved){
+                this.pickingPointer=e.pointerType;
+                try{this.emit('click',this.inspectPoint(this.relative(e)));}finally{this.pickingPointer='';}
+            }
         };
         this.canvas.addEventListener('contextmenu',e=>e.preventDefault());
         this.canvas.addEventListener('keydown',e=>{
             if(e.altKey||e.metaKey||e.ctrlKey)return;
             if(e.key==='+'||e.key==='='){e.preventDefault();this.zoomIn();return;}
             if(e.key==='-'){e.preventDefault();this.zoomOut();return;}
-            if(e.key==='Home'){e.preventDefault();this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});return;}
+            if(e.key==='Home'){e.preventDefault();this.resetView();return;}
             const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
             if(delta){e.preventDefault();if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
                 const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});this.setSceneView({center:g});}
         });
         this.canvas.addEventListener('pointerup',end);
         this.canvas.addEventListener('pointercancel',end);
+        this.canvas.addEventListener('lostpointercapture',end);
         this.syncCamera();this.draw();
     }
     getCanvas(){return this.canvas;}
@@ -212,10 +225,16 @@ export class SchematicMap {
     }
     off(event:string,callback:(event:any)=>void){this.listeners.get(event)?.delete(callback);}
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
+    private inspectPoint(point:XY):XY{
+        const tool=this.host.ownerDocument.getElementById('ui-container')?.dataset.tool;
+        // Never turn a caption into a placement, drawing or deletion target.
+        return stationLabelAnchor(point,this.stationLabelTargets,tool)??point;
+    }
     private emit(event:string,point:XY){
         const c=this.unproject(point);
         for(const cb of this.listeners.get(event)??[])cb({point,lngLat:{lng:c[0],lat:c[1]}});
     }
+    private resetView(){this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});}
     private syncCamera(){
         this.camera.update(this.center,this.scale,CITY.longitudeScale,this.pitch,this.bearing,this.canvas.clientWidth,this.canvas.clientHeight);
     }
@@ -317,19 +336,24 @@ export class SchematicMap {
             for(const f of this.features(l)){
                 const coords=f.geometry.coordinates;
                 let distance=Infinity;
+                let tolerance=id==='demand-bubbles'?18:this.pickingPointer==='touch'?22:14;
                 if(f.geometry.type==='Point'){
                     const p=this.project(coords);distance=Math.hypot(point.x-p.x,point.y-p.y);
                     const angle=this.headingIndex.get(coords.map((n:number)=>n.toFixed(5)).join(','));
                     if(id==='stations-points'&&this.scale>=18000&&angle!==undefined){
-                        const len=Math.min(280,Math.max(30,Number(f.properties?.platformLengthM)||102))/2/111320;
+                        const len=Math.min(280,Math.max(30,Number(f.properties?.platformLengthM)||102))/2/DEG_M;
                         const dx=Math.sin(angle)*len/CITY.longitudeScale,dy=Math.cos(angle)*len;
                         distance=Math.min(distance,segment(point,this.project([coords[0]-dx,coords[1]-dy]),this.project([coords[0]+dx,coords[1]+dy])));
                     }
                 }else if(f.geometry.type==='LineString'){
-                    const path=trackPath(this.camera,coords,f.properties?.sharedWith?Math.max(4.95,Math.min(27,this.scale/111320*12)):0);
+                    // Picking follows the same corridor centre and half-width as its visible rails.
+                    const thin=id==='lines-speed';
+                    const corridor=corridorMetrics(this.scale,thin?1:f.properties?.trackCount??2,!thin&&!!f.properties?.sharedWith);
+                    const path=trackPath(this.camera,coords,corridor.center);
+                    tolerance=Math.max(tolerance,corridorHitRadius(corridor,this.pickingPointer==='touch'));
                     for(let j=1;j<path.length;j++)distance=Math.min(distance,segment(point,path[j-1],path[j]));
                 }
-                if(distance<=(id==='demand-bubbles'?18:14))hits.push({...f,source:l.source,distance});
+                if(distance<=tolerance)hits.push({...f,source:l.source,distance});
             }
         }
         return hits.sort((a,b)=>a.distance-b.distance);
@@ -437,20 +461,6 @@ export class SchematicMap {
         ];
         if(this.atlas)this.paintAtlas(ctx,w,h,dpr);else if(ACTIVE_CITY==='bangkok')for(const spine of spines){line(spine,'#ded1bd',2.1);line(spine,'#fff9ee',.85);}
         this.drawCityVolumes(ctx,w,h,dpr,night);
-        const present=new Set<string>();
-        const showLabel=(key:string,name:string,geo:number[],kind:string,offset=0)=>{
-            const p=this.project(geo);
-            if(p.x<9||p.x>w-9||p.y+offset<62||p.y+offset>h-120)return;
-            let el=this.labels.get(key);
-            if(!el){el=document.createElement('span');this.labels.set(key,el);this.labelLayer.append(el);}
-            el.className=kind;
-            if(el.textContent!==name)el.textContent=name;
-            el.style.left=p.x+'px';el.style.top=(p.y+offset)+'px';
-            present.add(key);
-        };
-        for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)showLabel('district:'+name,name,c,'district-label');
-        if(ACTIVE_CITY==='new-york')showLabel('river','East River',[-73.9702,40.7293],'river-label');
-        else showLabel('river','Chao Phraya',[100.484,13.806],'river-label');
         const journeyData=this.getSource('journey-points')?.data;
         const journeySelected=!!(journeyData&&('features' in journeyData?journeyData.features.length:1))||this.host.ownerDocument.querySelector('#ui-container[data-inspector="demand-details"][data-panel="open"]');
         const annotationRects:number[][]=[];
@@ -574,23 +584,76 @@ export class SchematicMap {
                 if(outline){ctx.lineWidth=2;ctx.strokeStyle=outline;ctx.stroke();}
             }
         }
-        const stationLayer=this.getLayer('stations-points');
-        if(stationLayer&&stationLayer.layout?.visibility!=='none'){
-            const features=this.features(stationLayer);
-            const placed:XY[]=[];
-            if(features.length<=40&&!this.markers.size)for(const f of features){
-                const name=String(f.properties?.name??'').slice(0,25);
-                const p=this.project(f.geometry.coordinates);
-                if(!name||placed.some(q=>Math.abs(q.x-p.x)<64&&Math.abs(q.y-p.y)<16))continue;
-                const bounds=this.unproject({x:clamp(p.x,45,w-45),y:p.y});
-                showLabel('station:'+f.id,name,bounds,'station-label',-18);placed.push(p);
-            }
-        }
-        for(const [key,el] of this.labels)if(!present.has(key)){el.remove();this.labels.delete(key);}
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
+        this.paintLabels(ctx,w,h,night,annotationRects);
+    }
+    private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
+        const viewport={left:9,top:62,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
+        const candidates:MapLabel[]=[];
+        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number)=>{
+            if(!text||!Number.isFinite(location[0])||!Number.isFinite(location[1]))return;
+            const center=this.project(location);
+            if(center.x<viewport.left||center.x>viewport.right||center.y<viewport.top||center.y>viewport.bottom)return;
+            const font=(priority>=80||kind==='district-label'?'750':kind==='station-label'?'650':'600')+' 11px system-ui,sans-serif';
+            const keyWidth=font+'\n'+text;
+            let measured=this.labelWidths.get(keyWidth);
+            if(measured===undefined){
+                if(this.labelWidths.size>=2048)this.labelWidths.clear();
+                ctx.font=font;measured=ctx.measureText(text).width+14;this.labelWidths.set(keyWidth,measured);
+            }
+            const width=Math.ceil(Math.min(200,w*.49,measured));
+            candidates.push({key,text,kind,priority,center,width,height:kind==='station-label'?20:18});
+        };
+        for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)
+            collect('district:'+name,name,c,'district-label',25);
+        if(ACTIVE_CITY==='new-york')collect('river','East River',[-73.9702,40.7293],'river-label',28);
+        else collect('river','Chao Phraya',[100.484,13.806],'river-label',28);
+        const layer=this.getLayer('stations-points');
+        if(layer&&layer.layout?.visibility!=='none')for(const f of this.features(layer)){
+            if(f.geometry.type!=='Point')continue;
+            const state=this.state(layer,f);
+            collect('station:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',state.selected?90:state.hover?80:50);
+        }
+        // The first-run plan uses the already bundled starter geometry and names.
+        // Proposed stops are display-only: they are not part of station picking.
+        const preview=this.getLayer('starter-preview-stops');
+        if(preview&&preview.layout?.visibility!=='none')for(const f of this.features(preview)){
+            if(f.geometry.type!=='Point')continue;
+            collect('proposal:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',37);
+        }
+        const canvasBox=this.canvas.getBoundingClientRect(),zoom=this.zoom.getBoundingClientRect();
+        const relativeRect=(r:DOMRect):LabelBounds=>({left:r.left-canvasBox.left,top:r.top-canvasBox.top,right:r.right-canvasBox.left,bottom:r.bottom-canvasBox.top});
+        const obstacles:LabelBounds[]=annotationRects.map(([left,top,right,bottom])=>({left,top,right,bottom}));
+        if(zoom.width&&zoom.height)obstacles.push(relativeRect(zoom));
+        const ui=this.host.ownerDocument.getElementById('ui-container');
+        // Protect only the visible rectangles of the console, leaving the canvas interactive below them.
+        if(ui)for(const selector of ['[aria-label="Map camera"]','.ac-start:not([hidden])',...(ui.dataset.panel==='open'?['#map-inspector']:[])]){
+            const el=ui.querySelector(selector),r=el?.getBoundingClientRect();
+            if(r?.width&&r.height)obstacles.push(relativeRect(r));
+        }
+        for(const el of this.markers.keys()){
+            const r=el.getBoundingClientRect();if(r.width&&r.height)obstacles.push(relativeRect(r));
+        }
+        const placed=mapLabels(candidates,viewport,obstacles,this.labelOffsets);
+        this.stationLabelTargets=placed.filter(p=>p.key.startsWith('station:')).map(p=>({bounds:p.bounds,anchor:p.center}));
+        const present=new Set<string>();
+        this.labelLayer.toggleAttribute('data-night',night);
+        for(const {key,text,kind,priority,at,width,height,offsetIndex} of placed){
+            let el=this.labels.get(key);
+            if(!el){el=document.createElement('span');this.labels.set(key,el);this.labelLayer.append(el);}
+            const className=kind+' atlas-map-label'+(key.startsWith('proposal:')?' proposed-map-stop':'');if(el.className!==className)el.className=className;
+            if(el.textContent!==text){el.textContent=text;el.title=text;}
+            const positions={width:Math.round(width)+'px',height:Math.round(height)+'px',left:Math.round(at.x)+'px',top:Math.round(at.y)+'px'};
+            for(const [prop,val] of Object.entries(positions))if(el.style.getPropertyValue(prop)!==val)el.style.setProperty(prop,val);
+            if(priority===90)el.dataset.priority='selected';else if(el.dataset.priority)delete el.dataset.priority;
+            present.add(key);this.labelOffsets.set(key,offsetIndex);
+        }
+        for(const [key,el] of this.labels)if(!present.has(key)){
+            el.remove();this.labels.delete(key);this.labelOffsets.delete(key);
+        }
     }
     remove(){
-        this.removed=true;window.clearTimeout(this.moveTimer);window.clearTimeout(this.motionTimer);window.removeEventListener('metro-atlas:palette',this.paletteChanged);this.observer.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
+        this.removed=true;window.clearTimeout(this.moveTimer);window.clearTimeout(this.motionTimer);window.removeEventListener('metro-atlas:palette',this.paletteChanged);this.observer.disconnect();this.panelObserver?.disconnect();if(this.frame)cancelAnimationFrame(this.frame);delete this.host.dataset.atlasReady;delete this.host.dataset.corridorReady;
         this.canvas.remove();this.zoom.remove();this.labelLayer.remove();this.credit.remove();for(const el of this.markers.keys())el.remove();
     }
 }

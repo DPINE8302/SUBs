@@ -1,0 +1,40 @@
+/** Bounds and anchors are in CSS pixels, regardless of the canvas backing-store ratio. */
+export type LabelBounds={left:number;top:number;right:number;bottom:number};
+export type LabelPoint={x:number;y:number};
+export type MapLabel={
+    key:string;text:string;
+    kind:'station-label'|'district-label'|'river-label';
+    center:LabelPoint; width:number; height:number;
+    priority:number;
+};
+export type PlacedLabel=MapLabel&{at:LabelPoint;bounds:LabelBounds;offsetIndex:number};
+const areaOffsets=[{x:0,y:0}];
+// A stop may caption either side of its symbol, but must never look attached to its neighbour.
+const stopOffsets=[{x:0,y:-1},{x:0,y:1},{x:1,y:0},{x:-1,y:0}];
+export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,occupied:readonly LabelBounds[]=[],prior:ReadonlyMap<string,number>=new Map()):PlacedLabel[]{
+    const boxes=[...occupied],placed:PlacedLabel[]=[];
+    const sorted=[...candidates].sort((a,b)=>b.priority-a.priority||(a.key<b.key?-1:a.key>b.key?1:0));
+    for(const item of sorted){
+        const {center:p,height,width}=item;
+        if(!Number.isFinite(p.x)||!Number.isFinite(p.y)||width<=0||height<=0||
+            p.x<viewport.left||p.x>viewport.right||p.y<viewport.top||p.y>viewport.bottom)continue;
+        const offsets=item.kind==='station-label'?stopOffsets:areaOffsets;
+        const last=prior.get(item.key)??0;
+        const order=[...(offsets[last]?[last]:[]),...offsets.map((_,i)=>i).filter(i=>i!==last)];
+        for(const i of order){
+            const o=offsets[i], x=p.x+o.x*(width/2+9), y=p.y+o.y*(height/2+9);
+            const bounds={left:x-width/2,top:y-height/2,right:x+width/2,bottom:y+height/2};
+            if(bounds.left<viewport.left||bounds.top<viewport.top||bounds.right>viewport.right||bounds.bottom>viewport.bottom)continue;
+            if(boxes.some(b=>bounds.left<b.right+4&&bounds.right>b.left-4&&bounds.top<b.bottom+3&&bounds.bottom>b.top-3))continue;
+            placed.push({...item,at:{x,y},bounds,offsetIndex:i});boxes.push(bounds);break;
+        }
+    }
+    return placed;
+}
+
+export type StationLabelTarget={bounds:LabelBounds;anchor:LabelPoint};
+/** Inspecting a caption is equivalent to inspecting its built stop. Edits never use caption geometry. */
+export function stationLabelAnchor(p:LabelPoint,targets:readonly StationLabelTarget[],tool:string|undefined):LabelPoint|undefined {
+    if(tool!=='none')return;
+    return targets.find(({bounds:b})=>p.x>=b.left&&p.x<=b.right&&p.y>=b.top&&p.y<=b.bottom)?.anchor;
+}
