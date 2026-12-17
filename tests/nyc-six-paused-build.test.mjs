@@ -26,7 +26,7 @@ const {connectedTrackCount}=await import('../first-service.ts');
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
-const fns=['renderCityLaunch','addNewYorkSix','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency','turfDistance','nycLayoutInterchanges','onMapClick','removableMapHit'];
+const fns=['renderCityLaunch','selectAndFitNYCExtension','addNewYorkSix','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency','turfDistance','nycLayoutInterchanges','onMapClick','removableMapHit'];
 const identifiers=['unionL','samePoint','usesUnion','matchesQ'];
 const bindings=identifiers.map(n=>ast.statements.find(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText(ast)===n)).getText(ast));
 const functions=fns.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));

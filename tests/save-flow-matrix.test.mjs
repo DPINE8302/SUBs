@@ -185,6 +185,30 @@ test('interleaved newer Bangkok data or corrupt earlier edition makes migration 
     assert.deepEqual(corrupt.after,corrupt.prior);
 });
 
+test('legacy replacement explains when it cannot make a new current backup and keeps existing recovery data',()=>{
+    const search='?city=bangkok&continue&map=simple';
+    const current=defaults()[BKK],older=record(BKK,10,700),peer=record(BKK,12,1000);
+    for(const savedRecovery of [undefined,current,older]){
+        const values={...defaults(),...(savedRecovery===undefined?{}:{[recoveryKey]:savedRecovery})};
+        const offered=play(search,'migration',{values});
+        assert.equal(offered.migration.button,'Confirm switch');
+        assert.equal(offered.after[BKK],current);assert.deepEqual(effects(offered),[]);
+        assert.match(offered.migration.info,/replaces your current Bangkok Sandbox save/);
+        assert.match(offered.migration.info,/only if none exists when you switch.*existing copy will be kept instead/);
+        assert.match(offered.migration.info,/tracks and stations, not balance or clock/);
+        const confirmed=play(search,'migration',{values,choice:'confirm',pagehide:true});
+        assert.equal(confirmed.after[recoveryKey],savedRecovery??current);
+        assert.notEqual(confirmed.after[BKK],current);
+        assert.equal(confirmed.after[SECOND_EDITION_KEY],oldEdition);
+        assert.equal(confirmed.reloads.length,1);
+        assert.equal(effects(confirmed).filter(([,key])=>key===recoveryKey).length,Number(savedRecovery===undefined));
+    }
+    const blocked=play(search,'migration',{values:{...defaults(),[recoveryKey]:older},choice:'confirm',attach:peer});
+    assert.equal(blocked.after[BKK],peer);assert.equal(blocked.after[recoveryKey],older);
+    assert.equal(blocked.after[MIGRATION_KEY],undefined);assert.deepEqual(effects(blocked),[]);
+    assert.deepEqual(blocked.reloads,[]);assert.match(blocked.migration.info,/Another tab updated.*No switch was made/);
+});
+
 test('quota during confirmed migration keeps the current save, the legacy source and the recovery copy',()=>{
     const out=play('?city=bangkok&continue','migration',{choice:'confirm',fault:{op:'set',key:BKK}});
     assert.equal(out.after[BKK],out.prior[BKK]);assert.equal(out.after[NYC],out.prior[NYC]);

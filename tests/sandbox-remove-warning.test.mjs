@@ -32,17 +32,19 @@ function startMode(flags={}){
     refresh();
     return {scope,modeHint,mapHint,written,refresh};
 }
-test('the confirmed Bangkok Sandbox Remove action warns both existing surfaces before a map hit',()=>{
-    const a=startMode();
-    assert.equal(a.modeHint.textContent,notice);assert.equal(a.mapHint.textContent,notice);
-    assert.deepEqual(a.written,[['inspector',notice],['map',notice]]);
-    a.refresh();assert.equal(a.written.length,2,'unchanged status is not re-announced');
-    a.scope.mode='none';a.refresh();
-    assert.equal(a.mapHint.textContent,'Tap a station or line to inspect it');
-    assert.doesNotMatch(a.modeHint.textContent,/restart|clears/);
+test('both Sandbox cities warn on both existing surfaces before a Remove hit',()=>{
+    for(const NYC_MODE of [false,true]){
+        const a=startMode({NYC_MODE});
+        assert.equal(a.modeHint.textContent,notice);assert.equal(a.mapHint.textContent,notice);
+        assert.deepEqual(a.written,[['inspector',notice],['map',notice]]);
+        a.refresh();assert.equal(a.written.length,2,'unchanged status is not re-announced');
+        a.scope.mode='none';a.refresh();
+        assert.equal(a.mapHint.textContent,'Tap a station or line to inspect it');
+        assert.doesNotMatch(a.modeHint.textContent,/restart|clears/);
+    }
 });
-test('unverified city, Career and protected challenge guidance remains exactly as before',()=>{
-    for(const flags of [{NYC_MODE:true},{CAREER_MODE:true},{RUSH_MODE:true},{ARL_MODE:true}]){
+test('Career and protected challenge guidance remains exactly as before',()=>{
+    for(const flags of [{NYC_MODE:true,CAREER_MODE:true},{CAREER_MODE:true},{RUSH_MODE:true},{ARL_MODE:true}]){
         const a=startMode(flags);
         assert.equal(a.modeHint.textContent,old);assert.equal(a.mapHint.textContent,old);
     }
