@@ -9,6 +9,7 @@ import {blueCorridorLayout} from '../blue-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {captureMapView} from '../map-handoff.ts';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from '../track-elevation.ts';
+import {TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor} from '../track-speed-style.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(raw).importedFiles){
@@ -186,7 +187,7 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=7
     class Street extends Renderer {constructor(opts){super(opts.container);native.push(this);}}
     const document={activeElement:null,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
     const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
-       captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,
+       captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,
        document,
        localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://app.invalid/?map=simple'},URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://source.invalid/',
        fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),setTimeout:()=>1,matchMedia:q=>({matches:q==='(max-width:1099px)'&&width<=1099}),
