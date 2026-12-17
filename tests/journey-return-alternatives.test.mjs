@@ -123,6 +123,7 @@ const rendererLifecycle=ts.transpile([
     part('function mapDrivingRoute(','function requestDrive('),
     part('function hideTripMap(','function clearJourney('),
     part('function resumeTripView(', 'type JourneyFocusMap'),
+    part('type JourneyFocusMap', 'function fitJourney()'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
     'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null;',
     app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
@@ -132,8 +133,14 @@ const rendererLifecycle=ts.transpile([
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const paths=['journey-road','journey-full-walk','journey-route','journey-walk','journey-points'];
 const inactive=['mapped-buildings','lines-main','lines-glow','lines-depth','lines-speed','stations-points','station-selected','station-queues','trains-layer','demand-bubbles'];
-function fixture(city,layout,journeyResult,drive,walk,origin,destination){
-    const noop=()=>{},calls=[],native=[];
+function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=768){
+    const noop=()=>{},calls=[],native=[],focusMoves=[],fit={dataset:{}};
+    const refresh={focus(options){focusMoves.push({...options});document.activeElement=refresh;}};
+    const journeyPlannerPanel={querySelector(q){
+        if(q==='.journey-map-controls .sf-fit')return journeyResult.route?fit:null;
+        if(q==='.journey-map-controls .trip-refresh-button')return refresh;
+        return null;
+    }};
     class Node { style={};attrs={};children=[];dataset={};className='';append(child){child.parent=this;this.children.push(child);}remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);}setAttribute(k,v){this.attrs[k]=v;}removeAttribute(k){delete this.attrs[k];}getContext(){return null;}addEventListener(){} }
     const root=new Node(),uiContainer=new Node(),mapModeButton=new Node(),tilt=new Node();
     class Renderer{
@@ -147,19 +154,21 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination){
         setLayoutProperty(id,k,v){const layer=this.getLayer(id);assert.ok(layer,id);layer.layout={...layer.layout,[k]:v};}
         on(k,f){this.handlers.set(k,f);}fire(k,e={}){this.handlers.get(k)?.(e);}remove(){this.surface.remove();}
     }
-    class SchematicMap extends Renderer{}
+    class SchematicMap extends Renderer{focusJourney(){throw Error('renderer readiness must not fit or move the existing plan');}}
     class Street extends Renderer {constructor(opts){super(opts.container);native.push(this);}}
+    const document={activeElement:null,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
     const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
        captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,
-       document:{createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null},
+       document,
        localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://app.invalid/?map=simple'},URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://source.invalid/',
-       fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),setTimeout:()=>1,matchMedia:()=>({matches:false}),
+       fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),setTimeout:()=>1,matchMedia:q=>({matches:q==='(max-width:1099px)'&&width<=1099}),
        showBanner:noop,showErrorBanner:noop,showApiConfigPanel:noop,watchNycBuildingViewport:noop,updateDrawingUIState:noop,renderFirstService:noop,
        removePracticeSites:noop,onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,fitCityCorridor:noop,refreshSix:noop,paintStationQueueHalos:noop,currentStationQueues:()=>null,
        mappedBuildings:null,trackLegend:null,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',journeyPlannerPanel:{},routeDetailsPanel:{querySelector:()=>null},
        journeyResult,driveResult:drive,fullWalk:walk,journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination},
        tripNeedsRefresh:false,tripChecking:false,tripRefreshFocus:false,driveVisible:true,fullWalkVisible:false,simulationWorker:{postMessage:m=>calls.push(m.type)}};
-    vm.runInNewContext(rendererLifecycle,ctx);return {p:ctx.p,ctx,native,calls};
+    ctx.journeyPlannerPanel=journeyPlannerPanel;
+    vm.runInNewContext(rendererLifecycle,ctx);return {p:ctx.p,ctx,native,calls,focusMoves,fit,refresh,document};
 }
 const snapshot=settings=>Object.fromEntries(inactive.map((id,i)=>[id,settings[i]??null]));
 
@@ -208,4 +217,33 @@ for(const city of ['new-york','bangkok'])test(`${city}: renderer handoff redraws
     assert.equal(f.ctx.tripNeedsRefresh,true);
     f.p.close();await switchAndRecover([0,0,0,0,0]);
     assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'),'renderer hydration must not post a new trip request');
+});
+
+test('renderer readiness updates the existing Journey Fit capability without stealing usable or external focus',{timeout:10000},async()=>{
+    const city='new-york',layout=nycCorridorLayout(),origin=layout.stations[0].geometry.coordinates,destination=layout.stations.at(-1).geometry.coordinates;
+    const plan=await options(city,origin,destination,layout);
+    const css=readFileSync(new URL('../station-finder.css',import.meta.url),'utf8');
+    assert.match(css,/@media\s*\(max-width:1099px\)\s*\{[^}]*[^]*?\.sf-fit\[data-compact-fit\]/);
+    for(const [width,fitFocused] of [[768,true],[768,false],[1120,true]]){
+        const f=fixture(city,layout,plan.journey,plan.drive,plan.walk,origin,destination,width);
+        f.p.resumeTripView();
+        const fit=f.fit,foreign={};
+        f.document.activeElement=fitFocused?fit:foreign;
+        assert.equal(fit.dataset.compactFit,'true');
+        await f.p.switchMapRenderer();
+        const street=f.native.at(-1);
+        assert.equal(fit.dataset.compactFit,'true','the flag is held until the new renderer is ready');
+        street.fire('style.load');
+        assert.equal(fit.dataset.compactFit,undefined);
+        const moved=width===768&&fitFocused;
+        const expected=moved?f.refresh:fitFocused?fit:foreign;
+        assert.strictEqual(f.document.activeElement,expected);
+        assert.deepEqual(f.focusMoves,moved?[{preventScroll:true}]:[]);
+        street.fire('webglcontextlost');
+        assert.strictEqual(f.fit,fit);
+        assert.equal(fit.dataset.compactFit,'true');
+        assert.strictEqual(f.document.activeElement,expected);
+        assert.equal(f.focusMoves.length,moved?1:0);
+        assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+    }
 });

@@ -1405,6 +1405,18 @@ function setPlaying(play: boolean) {
     }
 }
 
+function setPlayingFromHud(play:boolean,pressed:EventTarget|null){
+    const from=play?playBtn:pauseBtn,to=play?pauseBtn:playBtn;
+    const handoff=!RUSH_MODE&&!ARL_MODE&&pressed===from&&document.activeElement===from;
+    const wasPlaying=isPlaying;
+    setPlaying(play);
+    if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
+    const active=document.activeElement;
+    // The browser may already have blurred the hidden button; respect any other focus.
+    if((active===from||active===document.body||active===null)&&visibleLayerControl(to)&&getComputedStyle(to).visibility==='visible')
+        to.focus({preventScroll:true});
+}
+
 // --- ANALYTICS & JOURNEY PLANNER ---
 
 function setSelectedLine(lineId: number | string | null, fromStation=false) {
@@ -1528,6 +1540,18 @@ function mapJourneyPoints(){
 type JourneyFocusMap=SchematicMap&{focusJourney:()=>boolean};
 function canFitSchematicJourney(value:unknown):value is JourneyFocusMap{
     return value instanceof SchematicMap&&'focusJourney' in value&&typeof value.focusJourney==='function';
+}
+function syncJourneyFitCapability(){
+    const fit=journeyPlannerPanel?.querySelector<HTMLButtonElement>('.journey-map-controls .sf-fit');
+    if(!fit)return;
+    if(canFitSchematicJourney(map)){
+        fit.dataset.compactFit='true';
+    }else if(fit.dataset.compactFit==='true'){
+        if(panelOpen&&leftPanelMode==='journey-planner'&&document.activeElement===fit&&matchMedia('(max-width:1099px)').matches){
+            journeyPlannerPanel.querySelector<HTMLButtonElement>('.journey-map-controls .trip-refresh-button')?.focus({preventScroll:true});
+        }
+        delete fit.dataset.compactFit;
+    }
 }
 function fitJourney(){
     const route=journeyResult?.route;
@@ -1682,7 +1706,14 @@ function onMapClick(e: any) {
             modeHint.textContent = 'There is already a station here.';
             return;
         }
-        if (STATION_BUILD_COST > simulationProgress.budget) { modeHint.textContent = 'Not enough funds for a station.'; return; }
+        if (STATION_BUILD_COST > simulationProgress.budget) {
+            const gap=STATION_BUILD_COST-simulationProgress.budget;
+            const short=gap<.005?'Less than $0.01 short.':`${formatLedger(gap)} short.`;
+            const message=`Station costs ${formatCurrency(STATION_BUILD_COST)}. ${short}`;
+            modeHint.textContent=message;
+            if(mapHint)mapHint.textContent=message;
+            return;
+        }
         payForConstruction(STATION_BUILD_COST);
 
         const newStation: Feature<Point> = {
@@ -1695,6 +1726,7 @@ function onMapClick(e: any) {
         updateDataSource('stations', stations);
         nextStationId++;
         updateSimulationNetwork(true,true);
+        updateDrawingUIState();
     } else if (mode === 'delete') {
         const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
         if (features.length === 0) return;
@@ -3450,8 +3482,8 @@ function renderUI() {
 
     playBtn.title = 'Run the simulation (R)';
     pauseBtn.title = 'Pause the simulation (R)';
-    playBtn.onclick = () => setPlaying(true);
-    pauseBtn.onclick = () => setPlaying(false);
+    playBtn.onclick = event => setPlayingFromHud(true,event.currentTarget);
+    pauseBtn.onclick = event => setPlayingFromHud(false,event.currentTarget);
     addPlaybackControls(hud);
 
     createApiConfigPanel();
@@ -3754,6 +3786,7 @@ function initializeLayers() {
         map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
     }
     restoreRendererContext();
+    syncJourneyFitCapability();
     if(panelOpen&&leftPanelMode==='journey-planner'){
         // Renderer sources were recreated. Redraw this open plan without replanning or stealing focus.
         mapCurrentJourneyPaths();
