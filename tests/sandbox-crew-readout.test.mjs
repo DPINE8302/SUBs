@@ -218,7 +218,7 @@ const inspectorCode=ts.transpile(ast.statements.find(node=>ts.isFunctionDeclarat
 function inspectorMarkup(board,packet,{ARL_MODE=true,revision=1,selected=1,station=null}={}){
     const body={dataset:{},innerHTML:'',querySelector:()=>null,ownerDocument:{activeElement:null}};
     const byId=new Map(board.stations.map(s=>[String(s.id),s.properties.name]));
-    const context={ARL_MODE,RUSH_MODE:false,panelOpen:true,isPlaying:false,simulationRevision:revision,inspectorTelemetry:packet,simulationProgress:{simTime:ARL_START},selectedLineId:selected,selectedStationId:station,
+    const context={ARL_MODE,RUSH_MODE:false,arlState:{done:false},panelOpen:true,isPlaying:false,simulationRevision:revision,inspectorTelemetry:packet,simulationProgress:{simTime:ARL_START},selectedLineId:selected,selectedStationId:station,
         leftPanelMode:station===null?'route-details':'station-details',routeDetailsPanel:{querySelector:()=>body},
         stationDetailsPanel:{querySelector:key=>key==='[data-observed-station]'?body:null},serviceLive,stationLive,stationQueueHeadline,
         atlasLabels:{station:id=>byId.get(String(id))??String(id),route:()=>({name:'Airport Rail Link',badge:'ARL',color:'#994441'})}};

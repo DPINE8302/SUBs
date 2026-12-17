@@ -436,6 +436,10 @@ function clearTrackAnchorCue(){
     trackAnchorCue=undefined;
     if(mode==='draw-track')paintDraftMarker();
 }
+function trackLayoutAtLimit(){
+    return lines.features.length+stations.features.length>=1000;
+}
+const TRACK_LAYOUT_CAP_HINT='Layout limit reached. Remove a station or track before building.';
 function updateCostDisplay() {
     if(!costDisplay)return;
     // Share the current alignment for this synchronous review, not across editor events.
@@ -463,17 +467,20 @@ function updateCostDisplay() {
         ...alignment.curves.map(c=>`Curve at handle ${c.controlIndex+1}: ${formatDraftSpeed(c.speedKph)} modeled, radius ${Math.round(c.radiusMeters)} m.`),
         ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
     ].slice(0,7).join(' '):'';
-    const blockedFinish=guidance.reason!=='ready';
+    const layoutCapped=mode==='draw-track'&&trackLayoutAtLimit()&&!RUSH_MODE&&!ARL_MODE;
+    const blockedFinish=layoutCapped||guidance.reason!=='ready';
     if(finishLineBtn)finishLineBtn.disabled=blockedFinish;
     if(quickFinish)quickFinish.disabled=blockedFinish;
     if(mode==='draw-track'){
-        let instructions=guidance.instructions+(alignment.editGuide?' Dashed line shows editable handles only.':'');
+        let instructions=(layoutCapped&&guidance.reason==='ready'?'':guidance.instructions)+
+            (alignment.editGuide?' Dashed line shows editable handles only.':'');
         if(moveDraftHandle>=0&&moveDraftHandle<drawingLinePoints.length){
             const moveHint=`Tap the new position for handle ${moveDraftHandle+1}.`;
             instructions=guidance.reason==='ready'||guidance.reason==='points'?moveHint:`${instructions} ${moveHint}`;
-        }else if(drawingLinePoints.length>=500&&guidance.reason!=='ready'){
+        }else if(drawingLinePoints.length>=500&&(layoutCapped||guidance.reason!=='ready')){
             instructions+=' 500-point limit. Undo to add more.';
         }
+        if(layoutCapped)instructions=TRACK_LAYOUT_CAP_HINT+(instructions?' '+instructions.trimStart():'');
         if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
         if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
     }
@@ -1174,20 +1181,31 @@ function renderBlueprintMemory(){
 function rushStationRestartHint(){
     return `Placing a new ${formatCurrency(STATION_BUILD_COST)} station restarts Rush Hour at 07:00.`;
 }
-function stationPlacementHint(includeRushRestart=true){
+const HIDDEN_STOP_LAYER_HINT=' Stations are hidden in Layers.';
+function stationPlacementHint(includeRushRestart=true,stationsHidden=false){
     if(includeRushRestart&&RUSH_MODE&&rushStarted&&!rushState.done&&simulationWorker&&map?.getLayer('lines-main')&&
         simulationProgress.budget>=STATION_BUILD_COST&&lines.features.length+stations.features.length<1000)return rushStationRestartHint();
     const readyToConnect=stations.features.length>=2&&!lines.features.length;
     if(!RUSH_MODE&&!ARL_MODE){
         const price=formatCurrency(STATION_BUILD_COST);
-        if(lines.features.length)return `Tap to place a station (${price} in-game). Use Track to connect new stops.`;
-        return readyToConnect
+        const ordinary=lines.features.length?`Tap to place a station (${price} in-game). Use Track to connect new stops.`:readyToConnect
             ? `Two stops are ready. Choose Track to connect them, or add a stop for ${price}.`
             : `Tap the map to place a station (${price} in-game).`;
+        return ordinary+(stationsHidden&&simulationProgress.budget>=STATION_BUILD_COST&&
+            lines.features.length+stations.features.length<1000?HIDDEN_STOP_LAYER_HINT:'');
     }
     return readyToConnect
         ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
         : 'Tap a location on the map to place a station.';
+}
+
+function refreshStopLayerHint(){
+    if(mode!=='place-station'||RUSH_MODE||ARL_MODE)return;
+    const plain=stationPlacementHint(),next=stationPlacementHint(true,stationsToggle.checked===false);
+    const hints=[modeHint,mapHint].filter(node=>node!=null);
+    // A layer toggle describes the current view, not a new placement attempt.
+    if(hints.some(node=>node.textContent!==plain&&node.textContent!==plain+HIDDEN_STOP_LAYER_HINT))return;
+    for(const node of hints)if(node.textContent!==next)node.textContent=next;
 }
 
 function clearResolvedStationBudgetHint(budget:number){
@@ -1196,7 +1214,7 @@ function clearResolvedStationBudgetHint(budget:number){
     if(refusal!==undefined){
         if(budget<STATION_BUILD_COST)return;
         delete mapHint.dataset.stationBudgetRefusal;
-        const hint=stationPlacementHint();
+        const hint=stationPlacementHint(true,!RUSH_MODE&&!ARL_MODE&&stationsToggle?.checked===false);
         if(mapHint.textContent===refusal)mapHint.textContent=hint;
         if(modeHint?.textContent===refusal)modeHint.textContent=hint;
         return;
@@ -1247,7 +1265,7 @@ function updateDrawingUIState(removeHintOnly=false) {
             ? 'Add another station to grow the network, or tap Analyze to inspect a route.'
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
-        'place-station': stationPlacementHint(),
+        'place-station': stationPlacementHint(true,mode==='place-station'&&!RUSH_MODE&&!ARL_MODE&&stationsToggle?.checked===false),
         delete: removeHint,
         'set-origin': 'Tap the map to set your starting point.',
         'set-destination': 'Tap the map to set your destination.'
@@ -1298,7 +1316,8 @@ function renderLiveInspector(){
         const target=stationDetailsPanel.querySelector<HTMLElement>('[data-observed-station]');
         const current=station?.id===selectedStationId?station:null;
         stationQueueHeadline(stationDetailsPanel,current);
-        if(target)stationLive(target,current,at,atlasLabels);
+        const ended=ARL_MODE&&arlState.done?'Replay ended':RUSH_MODE&&rushState.done?'Rush Hour ended':undefined;
+        if(target)stationLive(target,current,at,atlasLabels,ended);
     }else if(leftPanelMode==='route-details'){
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
         const currentObservation=inspectorTelemetry?.revision===simulationRevision;
@@ -1629,7 +1648,18 @@ function setBuildToolFromInspector(source:HTMLButtonElement,target:'draw-track'|
 
 function handleFinishLineClick(event?:MouseEvent) {
     if (drawingLinePoints.length < 2) return;
-    if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before building.'; return; }
+    if(trackLayoutAtLimit()){
+        if(RUSH_MODE||ARL_MODE||mode!=='draw-track'){
+            modeHint.textContent='Layout limit reached. Remove something before building.';
+        }else{
+            if(finishLineBtn)finishLineBtn.disabled=true;
+            if(quickFinish)quickFinish.disabled=true;
+            // A direct keyboard attempt still hits the same hard cap. Retain a rendered specific refusal.
+            for(const hint of [modeHint,mapHint])if(hint&&!hint.textContent?.startsWith(TRACK_LAYOUT_CAP_HINT))
+                hint.textContent=TRACK_LAYOUT_CAP_HINT;
+        }
+        return;
+    }
     const alignment=seekAlignment();
     constructionSurvey.set(alignment.coordinates);
     const review=placedQuote(alignment),q=review.quote;
@@ -1852,7 +1882,7 @@ function setPlaying(play: boolean) {
     }
 }
 
-function setPlayingFromHud(play:boolean,event:MouseEvent){
+function setPlayingFromHud(play:boolean,event:MouseEvent|KeyboardEvent){
     const from=play?playBtn:pauseBtn,to=play?pauseBtn:playBtn;
     // Keep owned keyboard focus on the visible playback control in compact historical replay.
     const compactReplay=ARL_MODE&&!arlState.done&&event.isTrusted&&event.detail===0&&
@@ -1869,6 +1899,17 @@ function setPlayingFromHud(play:boolean,event:MouseEvent){
         to.focus({preventScroll:true});
         if(compactReplay&&!play)arlHudPauseHandoff=document.activeElement===to;
     }
+}
+
+function handleHudPlaybackKey(event:KeyboardEvent){
+    if(RUSH_MODE||ARL_MODE||!event.isTrusted||event.defaultPrevented||event.repeat||event.isComposing||
+        event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.key.toLowerCase()!=='r'||
+        !map?.getSource('lines')||document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
+    const control=isPlaying?pauseBtn:playBtn;
+    if(event.currentTarget!==control||document.activeElement!==control||!visibleLayerControl(control)||
+        getComputedStyle(control).visibility!=='visible')return;
+    event.preventDefault();
+    setPlayingFromHud(!isPlaying,event);
 }
 
 // --- ANALYTICS & JOURNEY PLANNER ---
@@ -2395,7 +2436,15 @@ function onMapClick(e: any) {
             refreshDraftEditor(snappedStation,next[move<0?next.length-1:move]);
         }catch{modeHint.textContent='That point could not be placed on the blueprint.';}
     } else if (mode === 'place-station') {
-        if (lines.features.length + stations.features.length >= 1000) { modeHint.textContent = 'Layout limit reached. Remove something before placing a station.'; return; }
+        if(lines.features.length+stations.features.length>=1000){
+            const message='Layout limit reached. Remove something before placing a station.';
+            if(RUSH_MODE||ARL_MODE||modeHint.textContent!==message)modeHint.textContent=message;
+            if(!RUSH_MODE&&!ARL_MODE&&mapHint){
+                delete mapHint.dataset.stationBudgetRefusal;
+                if(mapHint.textContent!==message)mapHint.textContent=message;
+            }
+            return;
+        }
         if (stations.features.some(station => turfDistance(station.geometry.coordinates, clickedPoint) < 4)) {
             const message='There is already a station here.';
             if(modeHint.textContent!==message)modeHint.textContent=message;
@@ -4594,7 +4643,7 @@ function renderUI() {
         return input;
     }
     tracksToggle = createToggle('Tracks', true, handleLayerToggle);
-    stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle();});
+    stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle();if(mode==='place-station')refreshStopLayerHint();});
     trainsToggle = createToggle('Trains', true, handleLayerToggle);
     depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;handleLayerToggle();});
     speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;handleLayerToggle();});
@@ -4673,6 +4722,7 @@ function renderUI() {
     playBtn.onblur = () => {arlHudPauseHandoff=false;};
     pauseBtn.onclick = event => setPlayingFromHud(false,event);
     addPlaybackControls(hud);
+    playBtn.onkeydown = pauseBtn.onkeydown = handleHudPlaybackKey;
 
     createApiConfigPanel();
     createAboutPanel();

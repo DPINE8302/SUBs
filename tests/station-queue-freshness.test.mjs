@@ -20,7 +20,7 @@ function appFixture(){
     const count={textContent:'',hidden:true},label={textContent:'Count pending'},
         body={dataset:{},innerHTML:'',ownerDocument:{activeElement:null},querySelector:()=>null};
     const writes=[];
-    const context={stationDetailsPanel:{querySelector:s=>({
+    const context={ARL_MODE:false,RUSH_MODE:false,stationDetailsPanel:{querySelector:s=>({
         '[data-station-queue]':count,'[data-station-queue-label]':label,'[data-observed-station]':body
     }[s])},routeDetailsPanel:null,atlasLabels:{station:id=>String(id),route:()=>null},
         simulationWorker:{postMessage:m=>writes.push(m)},simulationProgress:{simTime:25_296},

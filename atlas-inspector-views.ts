@@ -31,7 +31,7 @@ export function stationQueueHeadline(el:HTMLElement,station:LiveStation|null){
     const caption=known?'waiting':'Count pending';
     if(label.textContent!==caption)label.textContent=caption;
 }
-export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,labels:Labels){
+export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,labels:Labels,ended?:'Replay ended'|'Rush Hour ended'){
     if(!info){
         const html='<p class="mode-hint">Waiting for the simulation to report station activity.</p>';
         if(el.dataset.telemetrySnapshot!==html){el.innerHTML=html;el.dataset.telemetrySnapshot=html;}
@@ -45,7 +45,7 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
     const row=(k:string,v:string)=>`<div class="ai-stat"><span>${k}</span><strong>${v}</strong></div>`;
     const held=info?.heldDepartures??[];
     const heldIds=new Set(held.map(train=>train.trainId));
-    const upcoming=(info?.upcoming??[]).filter(train=>!heldIds.has(train.trainId)),departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
+    const upcoming=(ended?[]:info.upcoming??[]).filter(train=>!heldIds.has(train.trainId)),departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
     const actual=departures.map(d=>({
         service:labels.route(d.lineId)?.name??'Service '+d.lineId,
         toward:labels.station(d.toward),clock:actualTime(d.at),trainId:d.trainId
@@ -65,14 +65,14 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
         if(direction.length<2)direction.push(event);
     }
     // Station identity stays in the inspector header. Put live operations before totals.
-    const html=`<section aria-label="Departures"><h4>Departures</h4>
+    const html=`<section aria-label="Departures"><h4>Departures</h4>${ended?`<p class="mode-hint" data-station-ended>${esc(ended)}.</p>`:''}
       ${held.length?`<div class="ai-departures ai-held-departures" aria-label="Trains held by signals"><strong>Signal holds</strong>${held.map(train=>{
         const route=labels.route(train.lineId);
         const name=esc(route?.name??'Line '+train.lineId);
         const label=String(train.heldAt)===String(info?.id)?'Held at signal':'Held upstream';
         return row(badge(route)+' '+name+' · Train '+n(train.trainId),label);
-      }).join('')}<p class="mode-hint">Release time is not known.</p></div>`:''}
-      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):held.length?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
+      }).join('')}${ended?'':'<p class="mode-hint">Release time is not known.</p>'}</div>`:''}
+      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):ended||held.length?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
       ${groups.size?'<p class="mode-hint">Estimated from active trains. Signals, dwell and capacity may change times.</p>':''}
       ${history?`<details><summary>Recent actual departures</summary><p class="mode-hint">Recorded game time</p>${history}</details>`:''}</section>
       <section aria-label="Station ridership"><h4>Ridership</h4>

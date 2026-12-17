@@ -103,7 +103,7 @@ function app(width,{historical=false}={}){
         'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork',
         ...(historical?['setSelectedLine']:[])].map(get);
-    const code=ts.transpile([...fn,dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
+    const code=ts.transpile([part('const HIDDEN_STOP_LAYER_HINT=','function stationPlacementHint('),...fn,dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
         'globalThis.actions={useTool,onMapClick,dismissInspector,setLeftPanelMode,undo:handleUndoPointClick,clear:handleCancelDrawClick,show:showPanel,enterRemove:()=>setMode(mode==="delete"?"none":"delete")};'].join('\n'),
         {target:ts.ScriptTarget.ES2022});
     vm.runInNewContext(code,ctx);

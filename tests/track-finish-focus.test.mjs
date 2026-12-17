@@ -8,7 +8,8 @@ import {pickLayerFocus} from '../layers-focus.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const start=app.indexOf('function handleFinishLineClick('),end=app.indexOf('function refreshDraftEditor(',start);
 assert.ok(start>=0&&end>start);
-const code=ts.transpile(app.slice(start,end)+'\nglobalThis.finish=handleFinishLineClick;', {target:ts.ScriptTarget.ES2022});
+const limit=app.slice(app.indexOf('function trackLayoutAtLimit('),app.indexOf('function updateCostDisplay('));
+const code=ts.transpile(limit+'\n'+app.slice(start,end)+'\nglobalThis.finish=handleFinishLineClick;', {target:ts.ScriptTarget.ES2022});
 function fixture(s={active:'quick'}){
  const document={activeElement:null,body:{kind:'body'}},calls=[];
  const node=(kind,visible=true)=>({kind,visible,focus(o){calls.push(['focus',kind,o.preventScroll]);document.activeElement=this;}});
