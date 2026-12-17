@@ -865,3 +865,79 @@ html.atlas-console #map-inspector #station-details-panel .ai-observed section[ar
   height:min(clamp(248px,40dvh,276px),var(--atlas-sheet-cap));
  }
 }
+
+/* NYC cohort decisions: make the work/direction inputs and map actions
+   usable at small widths, while the original data caveats remain visible. */
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel{
+ overscroll-behavior-y:contain;scrollbar-width:thin;scrollbar-color:var(--ap-soft) transparent;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel>h3{
+ font:730 18px/1.18 var(--ap-font);letter-spacing:-.025em;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed{
+ margin-top:0;gap:9px;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section{
+ min-width:0;row-gap:4px;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section[aria-label="Commute cohort"]{
+ row-gap:2px;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section[aria-label="Commute cohort"]>strong{
+ font:730 14px/1.18 var(--ap-font);font-variant-numeric:tabular-nums;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-cohort-label{
+ min-width:0;margin:0;gap:5px;color:var(--ap-ink);font:700 11px/1.23 var(--ap-font);
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-cohort-label>span{
+ min-width:0;text-align:right;overflow-wrap:anywhere;color:var(--ap-sub);
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section h4{
+ font:730 13px/1.2 var(--ap-font);letter-spacing:.01em;text-transform:none;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed p.mode-hint{
+ margin:0 0 3px;color:var(--ap-sub);font-size:11px;line-height:1.35;overflow-wrap:anywhere;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section>:is(select,[data-cohort-journey]),
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-cohort-modes button,
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel summary{
+ min-height:44px;box-sizing:border-box;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section>select{
+ max-width:100%;min-width:0;padding:4px 7px;color:var(--ap-ink);background:var(--ap-inset);font:650 12px/1.2 var(--ap-font);
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-observed section[aria-label="Transportation choices"]{
+ background:var(--ap-inset);border:1px solid var(--ap-rule);border-radius:5px;padding:7px 8px;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel :is(.ai-mode-row,.ai-stat)>strong{
+ color:var(--ap-ink);font-variant-numeric:tabular-nums;text-align:right;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-mode-row progress{
+ height:6px;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-cohort-modes button{
+ min-width:0;white-space:normal;overflow-wrap:anywhere;
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel .ai-cohort-modes button[aria-pressed="true"]{
+ border-color:var(--ap-focus);
+}
+html.atlas-console[data-city="new-york"] #map-inspector #demand-details-panel [data-cohort-overlay]:empty{
+ margin:0;padding:0;
+}
+@media(max-width:700px){
+ html.atlas-console[data-city="new-york"] #ui-container[data-inspector="demand-details"][data-panel="open"] #map-inspector .ac-panel-bar{
+  height:51px;
+ }
+ html.atlas-console[data-city="new-york"] #ui-container[data-inspector="demand-details"][data-panel="open"] #map-inspector .ac-panel-bar small{
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+ }
+ html.atlas-console[data-city="new-york"] #ui-container[data-inspector="demand-details"][data-panel="open"] #map-inspector .inspector-tabs{
+  top:3px;left:5px;right:51px;gap:3px;border:0;padding:0;background:transparent;
+ }
+ html.atlas-console[data-city="new-york"] #ui-container[data-inspector="demand-details"][data-panel="open"] #map-inspector .map-dismiss{
+  right:3px;top:3px;
+ }
+ html.atlas-console[data-city="new-york"] #ui-container[data-inspector="demand-details"][data-panel="open"] #map-inspector #demand-details-panel{
+  inset:56px 11px 9px;gap:4px;
+ }
+}
