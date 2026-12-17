@@ -5,7 +5,7 @@ import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './ra
 import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
-import {forecastRuns,indexTimetable,chooseTimetableJourney} from './timetable-profile';
+import {forecastRuns,indexTimetable,chooseTimetableJourney,hasForecastBoarding} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
 import arlSource from './assets/arl-2018-02-01-0700.json' with {type:'json'};
@@ -1390,6 +1390,7 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
     const finite=route.timetableCandidates!==undefined&&route.legs.every(l=>l.forecastBoarding!==undefined);
     const types=new Set(route.legs.map(l=>simLines[l.lineId]?.interval>0?
         terminalDispatcher.protected(l.lineId)?'shared timetable estimate':'independent timetable estimate':'frequency estimate'));
+    const checkMixedSlot=!finite&&types.size>1&&!rushEnabled&&!arlEnabled;
     reply({
         timingSource:finite?'finite-timetable':types.size>1?'mixed-estimate':'nominal-estimate',
         walkAccess:[access.routes.get(trip.origin),egress.routes.get(trip.destination)],
@@ -1399,6 +1400,12 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
             const {coords}=simLines[leg.lineId];
             const path=coords.slice(Math.min(leg.fromIndex,leg.toIndex),Math.max(leg.fromIndex,leg.toIndex)+1);
             if(leg.fromIndex>leg.toIndex)path.reverse();
+            // A train ready now may have left before a later nominal slot is
+            // reached. Keep fallback routing and costs, but don't show that
+            // clock time unless this ride also has a modeled boarding call.
+            if(checkMixedSlot&&leg.scheduledBoarding!==undefined&&
+                (!timedProfile||!hasForecastBoarding(timedProfile.table,leg,leg.scheduledBoarding)))
+                return {...leg,scheduledBoarding:undefined,coords:path};
             return {...leg,coords:path};
         })}
     });

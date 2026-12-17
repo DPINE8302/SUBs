@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseTimetableJourney,forecastRuns,indexTimetable} from '../timetable-profile.ts';
+import {chooseTimetableJourney,forecastRuns,hasForecastBoarding,indexTimetable} from '../timetable-profile.ts';
 const run=(line,train,stops)=>({line,train,calls:stops.map(([stop,at],i)=>({stop,at,vertex:i*3}))});
+test('a fallback clock marker needs the same ride on a modeled departure, not another line or direction',()=>{
+ const ride={lineId:'L',fromStationId:'B',toStationId:'A',fromIndex:3,toIndex:0};
+ const timed=(line,train,calls)=>({line,train,calls:calls.map(([stop,vertex,at])=>({stop,vertex,at}))});
+ const wrong=[timed('Q',1,[['B',3,120],['A',0,132]]),timed('L',2,[['A',0,108],['B',3,120],['C',6,132]]),
+    timed('L',3,[['B',15,120],['A',0,132]]),timed('L',4,[['B',3,120],['A',12,132]]),
+    timed('L',5,[['B',3,132],['A',0,144]])];
+ assert.equal(hasForecastBoarding(indexTimetable(wrong),ride,120),false);
+ const table=indexTimetable([...wrong,timed('L',6,[['B',3,120],['X',1,132],['A',0,144]])]);
+ assert.equal(hasForecastBoarding(table,ride,120),true);
+ assert.equal(hasForecastBoarding(table,ride,119.99999999),false);
+ assert.equal(hasForecastBoarding(table,{...ride,fromStationId:'A',toStationId:'B',fromIndex:0,toIndex:3},120),false);
+});
 test('examines every actual origin boarding, including simultaneous events and a winning 25th later express',()=>{
  const runs=Array.from({length:26},(_,i)=>run('L'+i,i,[['A',10+i*3],['D',1200+i]]));
  runs[24]=run('Express',24,[['A',82],['D',115]]);

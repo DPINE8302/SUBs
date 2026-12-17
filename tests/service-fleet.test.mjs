@@ -1589,3 +1589,49 @@ test('manual Journey walking fallback keeps direction and admits a real 16th can
     assert.match(reverse.reply.reason,/No connected rail trip/);
     assert.deepEqual(reverse.checked.filter(x=>x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[12,1800]]);
 });
+
+test('manual NYC mixed Journey only shows a boarding clock backed by a usable train call after an L fleet edit',async()=>{
+    const l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const broadway=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
+    const {layout:q}=buildQProposal(broadway,17,3);
+    const mapped=gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-walk.pack.gz',import.meta.url)));
+    const awaited=new Map();
+    // The shipped platform and walking graphs are real. Isolate the off-peak
+    // operations scenario from passenger dwell to identify the missed slot.
+    const w=harness(627,undefined,async url=>url.pathname.endsWith('/nyc-walk.pack.gz')?new Response(mapped):{ok:false},
+        {message:m=>{if(m.type==='JOURNEY_PLAN_RESULT')awaited.get(m.payload.request)?.(structuredClone(m.payload));}});
+    w.send('SET_CITY',{city:'new-york'});
+    w.send('RESTORE_PROGRESS',{simTime:79204,budget:5e9});
+    w.send('UPDATE_NETWORK',{lines:[...l.lines,...six.lines,...q.lines],stations:[...l.stations,...six.stations,...q.stations],revision:20});
+    w.send('START');for(let n=0;n<11;n++)w.tick();w.send('PAUSE');
+    assert.equal(w.last('TICK').simTime,79336);
+    w.send('SET_FLEET',{id:1,count:2});
+    assert.equal(w.last('SERVICE_STATE')[1].active,3);assert.equal(w.last('SERVICE_STATE')[1].retiring,1);
+    const bedford=l.stations[5].geometry.coordinates,grandCentral=six.stations[0].geometry.coordinates,atlantic=q.stations[4].geometry.coordinates;
+    const nearBedford=[-73.952872,40.716304];
+    async function ask(request,origin,destination,dispatchRevision){
+        const reply=new Promise(resolve=>awaited.set(request,resolve));
+        w.send('PLAN_JOURNEY',{origin,destination,request,dispatchRevision});
+        try{const result=await reply;assert.equal(result.plannedAt,79336);assert.equal(result.dispatchRevision,dispatchRevision);return result;}
+        finally{awaited.delete(request);}
+    }
+    const timed=await ask(641,nearBedford,atlantic,1),peerBefore=await ask(642,bedford,grandCentral,1);
+    assert.deepEqual(timed.route.legs.map(r=>[r.lineId,r.fromStationId,r.forecastBoarding]),[[1,6,80284],[3,18,80728]]);
+    w.send('SET_INTERVAL',{id:3,interval:0,request:1,revision:20});
+    const mixed=await ask(643,nearBedford,atlantic,2),peer=await ask(644,bedford,grandCentral,2),
+        readyMixed=await ask(645,bedford,atlantic,2);
+    assert.equal(mixed.timingSource,'mixed-estimate');
+    assert.deepEqual(mixed.route.legs.map(r=>[r.lineId,r.fromStationId,r.toStationId,r.transferTime]),[[1,6,3,0],[3,18,21,180]]);
+    assert.equal(mixed.walkAccess[0].state,'routed');assert.ok(Math.abs(mixed.walkToStationTime-358.54487390393047)<1e-7);
+    assert.ok(Math.abs(mixed.route.legs[0].waitTime-229.45512609606953)<1e-7,'preserve the frequency-derived wait estimate');
+    assert.equal(readyMixed.route.legs[0].scheduledBoarding,79564,'a modeled matching departure remains visible');
+    const {request:a,dispatchRevision:b,...previous}=peerBefore,{request:c,dispatchRevision:d,...current}=peer;
+    assert.equal(JSON.stringify(current),JSON.stringify(previous),'the unrelated finite L to 6 reply is byte-for-byte unchanged except correlation');
+    assert.equal(peer.timingSource,'finite-timetable');
+    w.send('START');for(let n=0;n<79;n++)w.tick();w.send('PAUSE');
+    const resumed=w.received('TICK'),atMissed=resumed.find(t=>t.simTime===79924),beforeMissed=resumed.find(t=>t.simTime===79912);
+    assert.equal(atMissed.services[1].dispatchReliability.canceled-beforeMissed.services[1].dispatchReliability.canceled,2);
+    assert.deepEqual(Array.from(w.last('TICK').services[1].recent.filter(d=>d.stationId===6),d=>d.at),[79564,80284]);
+    assert.equal(mixed.route.legs[0].scheduledBoarding,undefined,'the displayed 22:12:04 marker never had an L train');
+    assert.equal(mixed.route.legs[0].forecastBoarding,undefined,'a nominal leg does not become a finite forecast');
+});

@@ -212,7 +212,11 @@ export class SchematicMap {
             if(e.key==='-'){e.preventDefault();this.zoomOut();return;}
             if(e.key==='Home'){e.preventDefault();this.resetView();return;}
             const delta=({ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]} as Record<string,number[]>)[e.key];
-            if(delta){e.preventDefault();if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
+            if(delta){
+                e.preventDefault();
+                // Keyboard pan/orbit keeps the same quick live backdrop and exact idle redraw as dragging.
+                this.moving();
+                if(e.shiftKey){this.setSceneView({bearing:this.bearing+delta[0]/4,pitch:this.pitch-delta[1]/4});return;}
                 const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});this.setSceneView({center:g});}
         });
         this.canvas.addEventListener('pointerup',end);
