@@ -47,12 +47,12 @@ const code=ts.transpile([
     'globalThis.p={get map(){return map;},original,renderActions,fitJourney,refresh(){mapCurrentJourneyPaths();mapJourneyPoints();syncJourneyFitCapability();},street(){map=new Street();},simple(){map=new SchematicMap();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const paths=['journey-road','journey-full-walk','journey-route','journey-walk','journey-points'];
-function fixture(city,width,options){
+function fixture(city,width,options,frame){
     const noop=()=>{},fitNodes=[],created=[];
     const focusMoves=[],foreign={};
     const toggle={focus(o){focusMoves.push({...o});document.activeElement=toggle;}};
     const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
-    const rect=box(0,0,width,844),obstacles={
+    const rect=frame?.rect??box(0,0,width,844),obstacles=frame?.obstacles??{
         '#map-inspector':width<701?box(8,432,width-8,835):box(8,100,313,676),
         '[aria-label="Map camera"]':box(width-56,224,width-7,392)};
     const planner={querySelector(q){
@@ -119,5 +119,74 @@ for(const city of ['bangkok','new-york'])test(`${city}: opted-in mapped alternat
         assert.equal(p.map.getSource('journey-points').data.features.length,2);
         assert.equal(p.map.focusJourney(),false,'pins-only is not a path');
         f.fitNodes.length=0;p.renderActions();assert.equal(f.fitNodes.length,0,'no affordance when every alternative is opted out');
+    }
+});
+
+const compactCss=readFileSync(file('atlas-appearance.css'),'utf8');
+assert.match(compactCss,/@media\(min-width:540px\) and \(max-width:700px\) and \(max-height:500px\)/);
+assert.match(compactCss,/--atlas-short-panel:clamp\(246px,44vw,306px\)/);
+assert.match(compactCss,/left:calc\(var\(--atlas-short-panel\) \+ 15px\);right:0;bottom:var\(--atlas-stack\)/);
+const shortBox=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
+function shortFrame(width,height,form='below'){
+    const landscape=width>=540;
+    const panelWidth=landscape?Math.min(306,Math.max(246,width*.44)):width-16;
+    const panelHeight=Math.min(250,Math.max(166,height*.58),height-102-58);
+    const rect=shortBox(landscape?panelWidth+15:0,0,width,landscape||form==='cropped-portrait'?height-102:height);
+    const obstacles={
+        '#map-inspector':shortBox(8,height-107-panelHeight,8+panelWidth,height-107),
+        '[aria-label="Map camera"]':shortBox(width-99,57,width-7,149),
+    };
+    if(form==='inspector-covers')obstacles['#map-inspector']=shortBox(rect.left,0,rect.right,rect.bottom);
+    if(form==='overlap')obstacles['.transit-dock']=shortBox(0,rect.bottom-1,width,rect.bottom+53);
+    else if(form==='above')obstacles['.transit-dock']=shortBox(0,rect.bottom-56,width,rect.bottom-2);
+    else if(form==='beside')obstacles['.transit-dock']=shortBox(0,rect.bottom,rect.left-1,rect.bottom+54);
+    else if(form==='unmeasurable')obstacles['.transit-dock']=shortBox(0,rect.bottom,width,rect.bottom);
+    else if(form!=='missing')obstacles['.transit-dock']=shortBox(0,height-102,width,height-48);
+    return {rect,obstacles};
+}
+function cameraWindow(frame,inset){
+    const {rect,obstacles}=frame;
+    const covered=Object.entries(obstacles).filter(([id])=>id!=='.transit-dock')
+        .map(([,r])=>shortBox(r.left-rect.left,r.top-rect.top,r.right-rect.left,r.bottom-rect.top));
+    const clear=clearGroundRect({left:19,top:56,right:rect.width-19,bottom:rect.height-inset},covered);
+    return clear&&{left:clear.left+19,top:clear.top+18,right:clear.right-19,bottom:clear.bottom-18};
+}
+test('actual L Journey short landscape fits only with a measurable dock wholly below its side-by-side canvas',async()=>{
+    const layout=nycCorridorLayout(),origin=layout.stations[0].geometry.coordinates,destination=layout.stations.at(-1).geometry.coordinates;
+    const send=engine('new-york',layout),journeyResult=await send('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',
+        {request:57,dispatchRevision:0,origin,destination});
+    assert.deepEqual([...journeyResult.route.legs.map(l=>l.lineId)],[layout.lines[0].id]);
+    const vertices=[origin,destination,...journeyResult.route.legs.flatMap(l=>l.coords),...(journeyResult.walkAccess??[]).flatMap(w=>w.coords)];
+    assert.ok(vertices.length>6);
+    const source={journeyResult,driveResult:null,fullWalk:null,driveVisible:false,fullWalkVisible:false,
+        lines:{features:layout.lines},journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination}};
+    for(const [width,height,form,expected] of [
+        [640,300,'below',true],[667,310,'below',true],[667,320,'below',true],[667,375,'below',true],
+        [667,320,'overlap',false],[667,320,'above',false],[667,320,'beside',false],
+        [667,320,'unmeasurable',false],[667,320,'missing',false],[667,320,'inspector-covers',false],
+        [390,320,'cropped-portrait',false],[390,740,'overlap',true],
+    ]){
+        const frame=shortFrame(width,height,form);
+        const f=fixture('new-york',width,source,frame);
+        const map=f.p.map,oldCamera=[...map.center,map.scale,map.pitch,map.bearing];
+        f.p.refresh();f.p.renderActions();
+        const fit=f.fitNodes.at(-1);
+        assert.equal(fit.textContent,'Show whole trip on map');
+        assert.equal(fit.dataset.compactFit,'true');
+        fit.onclick();
+        const status=f.ctx.journeyPlannerPanel.querySelector('[data-journey-fit-state]').textContent;
+        if(!expected){
+            assert.match(status,/Not enough map is visible/);
+            assert.deepEqual([...map.center,map.scale,map.pitch,map.bearing],oldCamera);
+            assert.equal(cameraWindow(frame,104),null);
+            if(form==='inspector-covers')assert.equal(cameraWindow(frame,24),null);
+            continue;
+        }
+        assert.equal(status,'');assert.notDeepEqual([...map.center,map.scale,map.pitch,map.bearing],oldCamera);
+        assert.deepEqual([map.pitch,map.bearing],oldCamera.slice(-2));
+        const area=cameraWindow(frame,width>=540?24:104);
+        assert.ok(area);
+        assert.ok(vertices.every(v=>{const p=map.project(v);return p.x>=area.left&&p.x<=area.right&&p.y>=area.top&&p.y<=area.bottom;}));
+        if(height===375)assert.ok(Math.abs(map.scale-5274.206161499023)<.001,'normal-height landscape fit matches the original camera scale');
     }
 });

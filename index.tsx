@@ -1549,20 +1549,35 @@ let driveVisible=false;
 let fullWalk:WalkJourney|null|undefined;
 let fullWalkPending=false;
 let fullWalkVisible=false;
+// Ground comparisons depend on the ordered city pins, not the rail clock or service revision.
+let groundPair:string|undefined;
+let groundRequest=0,roadRequest:number|undefined,walkRequest:number|undefined;
+function groundComparisonPair(){
+    return journeyOrigin&&journeyDestination
+        ?JSON.stringify([ACTIVE_CITY,journeyOrigin.coordinates,journeyDestination.coordinates]):undefined;
+}
+function syncGroundComparisonPair(){
+    const pair=groundComparisonPair();
+    if(pair===groundPair)return;
+    clearDrive();
+    groundPair=pair;
+}
 function mapFullWalk(){
     const path=fullWalk?.state==='routed'?fullWalk.coords:[];
     updateDataSource('journey-full-walk',{type:'FeatureCollection',features:fullWalkVisible&&path.length>1?
         [{type:'Feature',geometry:{type:'LineString',coordinates:path},properties:{}}]:[]});
 }
 function requestFullWalk(){
+    syncGroundComparisonPair();
     if(!journeyOrigin||!journeyDestination||fullWalkPending)return;
-    fullWalkPending=true;
-    simulationWorker.postMessage({type:'PLAN_FULL_WALK',payload:{request:journeyRequest,
+    fullWalkPending=true;walkRequest=++groundRequest;
+    simulationWorker.postMessage({type:'PLAN_FULL_WALK',payload:{request:walkRequest,
         origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates,...(fullWalk===null?{retryGraph:true}:{})}});
     renderJourneyPlannerPanel();
 }
 
 function clearDrive(){
+    groundPair=undefined;roadRequest=undefined;walkRequest=undefined;
     driveResult=undefined;drivePending=false;driveVisible=false;
     fullWalk=undefined;fullWalkPending=false;fullWalkVisible=false;mapFullWalk();
     updateDataSource('journey-road',{type:'FeatureCollection',features:[]});
@@ -1573,9 +1588,10 @@ function mapDrivingRoute(){
         [{type:'Feature',geometry:{type:'LineString',coordinates:path},properties:{}}]:[]});
 }
 function requestDrive(){
+    syncGroundComparisonPair();
     if(!journeyOrigin||!journeyDestination||drivePending)return;
-    drivePending=true;
-    simulationWorker.postMessage({type:'PLAN_DRIVE',payload:{request:journeyRequest,
+    drivePending=true;roadRequest=++groundRequest;
+    simulationWorker.postMessage({type:'PLAN_DRIVE',payload:{request:roadRequest,
         origin:journeyOrigin.coordinates,destination:journeyDestination.coordinates,...(driveResult===null?{retryGraph:true}:{})}});
     renderJourneyPlannerPanel();
 }
@@ -1611,6 +1627,18 @@ function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:b
     const target=toggle??(ownsComparison?journeyComparisonButton(mode)??note:null);
     if(target&&target!==active)target.focus({preventScroll:true});
 }
+function renderJourneyRailReply(){
+    const before=document.activeElement;
+    const ownsGroundFocus=panelOpen&&leftPanelMode==='journey-planner'&&groundPair!==undefined&&groundPair===groundComparisonPair()&&before;
+    const selector=ownsGroundFocus?[
+        '[data-toggle-driving]','[data-toggle-fullwalk]',
+        '[data-graph-result-note="drive"]','[data-graph-result-note="walk"]',
+    ].find(key=>journeyPlannerPanel.querySelector(key)===before):undefined;
+    renderJourneyPlannerPanel();
+    const active=document.activeElement;
+    if(selector&&before?.isConnected===false&&(!active||active===document.body||!active.isConnected))
+        journeyPlannerPanel.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
+}
 function hideTripMap(){
     for(const source of ['journey-points','journey-walk','journey-route','journey-road','journey-full-walk'])
         updateDataSource(source,{type:'FeatureCollection',features:[]});
@@ -1627,10 +1655,10 @@ function clearJourney() {
 }
 
 function planJourney(retry=false,refreshing=false) {
+    syncGroundComparisonPair();
     if (!journeyOrigin || !journeyDestination) return;
     if(!retry)tripAutoRetry=true;
     journeyResult=null;tripChecking=true;tripNeedsRefresh=refreshing;
-    clearDrive();
     updateDataSource('journey-walk',{type:'FeatureCollection',features:[]});
     updateDataSource('journey-route',{type:'FeatureCollection',features:[]});
     simulationWorker.postMessage({
@@ -1646,9 +1674,8 @@ function invalidateTrip(){
     dispatchRevision++;
     if(!journeyOrigin||!journeyDestination)return;
     journeyRequest++;journeyResult=null;tripChecking=false;tripNeedsRefresh=true;
-    clearDrive();hideTripMap();
     if(leftPanelMode==='journey-planner'&&panelOpen)resumeTripView();
-    else renderJourneyPlannerPanel();
+    else{hideTripMap();renderJourneyPlannerPanel();}
 }
 function updateJourneyAge(){
     if(leftPanelMode!=='journey-planner'||!journeyResult?.route||!panelOpen)return;
@@ -3161,7 +3188,7 @@ function renderJourneyPlannerPanel() {
             <p class="mode-hint">${route.timetableCandidates!==undefined?`Compared ${route.timetableCandidates} forecast boarding opportunities over 30 minutes at your starting station. Later starts cost less than waiting on the platform. Crowds or delays can change these times.`:timing?'':route.legs.some(l=>l.scheduledBoarding!==undefined)?'Times shown beside a leg are estimated from planned terminal slots.':'Waiting time is estimated from the fleet and service frequency.'}</p>
           </div>`;
     }
-    if(hasBoth&&journeyResult&&!RUSH_MODE){
+    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){
         let carInfo='';
         if(driveResult?.state==='routed')carInfo=`<div class="car-plan-metric"><strong>${formatJourneyTime(driveResult.seconds)}</strong>
             <span>${(driveResult.meters/1000).toFixed(2)} km on mapped roads</span></div>
@@ -3174,7 +3201,7 @@ function renderJourneyPlannerPanel() {
         else carInfo=`<button type="button" data-compare-driving aria-disabled="${drivePending}">${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
         resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · ${CITY.name.toUpperCase()}</small>${carInfo}</section>`;
     }
-    if(hasBoth&&journeyResult&&NYC_MODE){
+    if(hasBoth&&(journeyResult||fullWalk!==undefined||fullWalkPending)&&NYC_MODE){
         let walkInfo='';
         if(fullWalk?.state==='routed'){
             const drawable=hasDrawableJourneyPath(fullWalk.coords);
@@ -3718,7 +3745,7 @@ function renderUI() {
         <span id="budget-display"><small>Budget</small><span class="value">$5.00B</span></span>
         <span id="cashflow-display"${CAREER_MODE?' title="Operating net at the last hourly close: fares collected minus operating charges posted. Shows $0 until the first close; the first sample after loading may be shorter than an hour. Construction is separate."':''}><small>${CAREER_MODE?'Net at close':'Last hour'}</small><span class="value">${formatCashflow(0,!CAREER_MODE)}</span></span>
         <span id="ridership-display"><small>Arrivals</small><span class="value">0</span></span>
-        <span id="wait-time-display" title="Average time from appearing at a station to arriving at the destination"><small>Trip time</small><span class="value">0s</span></span>
+        <span id="wait-time-display" title="Average time for completed rail trips, from simulated trip start to arrival at the final station. Includes any walk to the first station, but not the final walk."><small>Trip time</small><span class="value">0s</span></span>
         <span><small>Trains</small><span class="value" id="trains-count">0</span></span>
         <span id="time-display" title="Game time: one real second is two game minutes">00:00</span>
         <div class="play-controls">
@@ -4375,25 +4402,25 @@ function initSimulationWorker() {
             if(outcome==='refresh'){
                 journeyResult=null;tripNeedsRefresh=true;
                 if(viewing&&panelOpen&&tripAutoRetry){tripAutoRetry=false;planJourney(true,true);}
-                if(viewing)renderJourneyPlannerPanel();
+                if(viewing)renderJourneyRailReply();
                 return;
             }
             tripNeedsRefresh=false;journeyResult=payload;
             if(viewing){
-                renderJourneyPlannerPanel();
+                renderJourneyRailReply();
                 if(payload.route)showJourneyOnMap(payload.route,payload.walkAccess??[]);
             }
         } else if(type==='FULL_WALK_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
-            if(payload.request!==journeyRequest)return;
-            const wasPending=fullWalkPending,retrying=wasPending&&fullWalk===null;
-            fullWalk=payload.walk;fullWalkPending=false;
+            if(!fullWalkPending||payload.request!==walkRequest||groundPair!==groundComparisonPair())return;
+            const wasPending=fullWalkPending,retrying=fullWalk===null;
+            fullWalk=payload.walk;fullWalkPending=false;walkRequest=undefined;
             renderJourneyGraphReply('walk',retrying,wasPending);
         } else if(type==='DRIVE_PLAN_RESULT'){
             if(payload.request<0){receiveCohortPath(type,payload);return;}
-            if(payload.request!==journeyRequest)return;
-            const wasPending=drivePending,retrying=wasPending&&driveResult===null;
-            driveResult=payload.road;drivePending=false;
+            if(!drivePending||payload.request!==roadRequest||groundPair!==groundComparisonPair())return;
+            const wasPending=drivePending,retrying=driveResult===null;
+            driveResult=payload.road;drivePending=false;roadRequest=undefined;
             renderJourneyGraphReply('drive',retrying,wasPending);
         } else if(type==='NYC_COHORT_RESULT'){
             if(payload.request===cohortRequest&&leftPanelMode==='demand-details'&&panelOpen)showCohort(payload.cohort??null);

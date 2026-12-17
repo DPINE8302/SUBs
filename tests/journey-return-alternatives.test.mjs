@@ -7,6 +7,8 @@ import ts from 'typescript';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
+import {planReply} from '../journey-freshness.ts';
+import {fleetSize,MAX_FLEET,departureInterval} from '../service-fleet.ts';
 import {captureMapView} from '../map-handoff.ts';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR} from '../track-elevation.ts';
 import {TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor} from '../track-speed-style.ts';
@@ -31,26 +33,28 @@ function engine(city,layout={lines:[],stations:[]},fetchGraph){
     vm.runInNewContext(worker,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     send('SET_CITY',{city});send('UPDATE_NETWORK',{revision:1,...layout,persist:false});
-    return (type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);});
+    return Object.assign((type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);}),{send});
 }
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const part=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i+a.length);assert.ok(i>=0&&j>i);return app.slice(i,j);};
 const lifecycle=ts.transpile([
-    part('function mapFullWalk(', 'function hideTripMap('),
-    part('function hideTripMap(', 'function clearJourney('),
-    part('function planJourney(', 'function invalidateTrip('),
+    part('function groundComparisonPair(', 'function hideTripMap('),
+    part('function hideTripMap(', 'function planJourney('),
+    part('function planJourney(', 'function updateJourneyAge('),
+    part('function changeFleet(', 'function recordRushResult('),
+    part('function changeInterval(', 'function updateFundingDisplay('),
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
     part('function hasDrawableJourneyPath(', 'function renderJourneyPlannerPanel('),
     'function renderJourneyPlannerPanel(){let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
     part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
-    part('    if(hasBoth&&journeyResult&&!RUSH_MODE){', '    const example=demoCoordinates'),
+    part('    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){', '    const example=demoCoordinates'),
     'witness.render(resultHtml);',
     part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
     '}',
     'function receive(type,payload){if(false){',
-    part("        } else if(type==='FULL_WALK_RESULT'){","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
-    'globalThis.harness={hideTripMap,resumeTripView,planJourney,receive,requestDrive,requestFullWalk};',
+    part("        } else if (type === 'JOURNEY_PLAN_RESULT') {","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
+    'globalThis.harness={hideTripMap,resumeTripView,planJourney,clearJourney,receive,requestDrive,requestFullWalk,changeFleet,changeInterval};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function view({city,journey,drive,walk,origin,destination,lines=[]}){
     const layers={},requests=[],ny=city==='new-york';
@@ -72,13 +76,18 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
                 controls.set('['+key[1]+(key[2]?'="'+key[2]+'"':'')+']',node);
             }
         }
+        if(this.acquireFocus)document.activeElement=this.acquireFocus;
     }};
     const ctx={journeyResult:journey,tripNeedsRefresh:false,tripChecking:false,tripAutoRetry:true,
         journeyRequest:5,dispatchRevision:0,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
+        ACTIVE_CITY:city,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
         RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},
         panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
         simulationWorker:{postMessage:m=>requests.push(m)},formatJourneyTime:n=>n+'s',
+        planReply,fleetSize,MAX_FLEET,departureInterval,rushState:{done:false},serviceCounts:{},fleetChangeMessage:'',estimateFare:null,
+        simulationRevision:1,serviceScheduleFeedback:{begin:(revision,id,interval)=>({revision,id,interval,request:1})},
+        emptyFareComparison:()=>({}),storeLayout(){},renderRush(){},renderRouteDetailsPanel(){},
         updateDataSource:(id,fc)=>{layers[id]=fc.features;}};
     vm.runInNewContext(lifecycle,ctx);
     return {...ctx.harness,ctx,witness,layers,requests,controls,focus,document,counts:()=>({
@@ -337,9 +346,10 @@ test('comparison retry preserves a healthy rail + sibling, retains only owned fo
             assert.equal(f.requests.length,1);assert.equal(f.requests[0].payload.retryGraph,true);
             const foreign={isConnected:true,label:'Map layers'};
             if(focused!=='retry')f.document.activeElement=focused==='external'?foreign:f.controls.get(focused);
-            f.receive(reply,response(4));
+            const activeRequest=f.requests[0].payload.request;
+            f.receive(reply,response(activeRequest+100));
             assert.equal(f.controls.has(toggle),false,'late reply from a different trip changes nothing');
-            f.receive(reply,response(5));
+            f.receive(reply,response(activeRequest));
             assert.equal(f.document.activeElement,focused==='retry'?f.controls.get(toggle):focused==='external'?foreign:f.controls.get(focused));
             assert.equal(f.ctx.journeyResult,original);
             assert.equal(isRoad?f.ctx.fullWalk:f.ctx.driveResult,sibling);
@@ -350,14 +360,14 @@ test('comparison retry preserves a healthy rail + sibling, retains only owned fo
         const hiddenControl={isConnected:true,label:'Map layers'};
         closed.ctx.panelOpen=false;closed.document.activeElement=hiddenControl;
         const painted=closed.counts();
-        closed.receive(reply,response(5));
+        closed.receive(reply,response(closed.requests[0].payload.request));
         assert.equal(closed.document.activeElement,hiddenControl);
         assert.equal(isRoad?closed.ctx.driveResult:closed.ctx.fullWalk,isRoad?p.drive:p.walk);
         assert.deepEqual(closed.counts(),painted,'a completed comparison never auto-enables its overlay');
         const canceled=view({...p,...failed});canceled.resumeTripView();canceled[post]();
         const freshDestination=[destination[0]+.001,destination[1]];
         canceled.ctx.journeyDestination={coordinates:freshDestination};canceled.planJourney();
-        canceled.receive(reply,response(5));
+        canceled.receive(reply,response(canceled.requests[0].payload.request));
         assert.equal(canceled.ctx.journeyDestination.coordinates,freshDestination);
         assert.equal(canceled.ctx.journeyRequest,6);
         assert.equal(canceled.ctx.driveResult,undefined);assert.equal(canceled.ctx.fullWalk,undefined);
@@ -432,7 +442,7 @@ test('first focused Compare stays keyboard reachable through 503 and hands to it
                 f.ctx.journeyDestination={coordinates:[destination[0]+.001,destination[1]]};
                 f.planJourney();f.resumeTripView();
             }
-            f.receive(reply,failure);
+            f.receive(reply,{...failure,request:f.requests[0].payload.request});
             if(focused==='new pins'){
                 assert.equal(f.controls.has(retry),false);
                 assert.equal(f.ctx.journeyRequest,6);
@@ -450,7 +460,7 @@ test('first focused Compare stays keyboard reachable through 503 and hands to it
                 online=true;
                 const success=await workerCall(true);
                 assert.equal(success[key].state,'routed');
-                f.receive(reply,success);
+                f.receive(reply,{...success,request:f.requests.at(-1).payload.request});
                 assert.equal(f.document.activeElement,f.controls.get(isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]'));
             }
         }
@@ -458,7 +468,7 @@ test('first focused Compare stays keyboard reachable through 503 and hands to it
         healthy.resumeTripView();healthy.controls.get(compare).focus();healthy[post]();
         const available=await workerCall(undefined);
         assert.equal(available[key].state,'routed');
-        healthy.receive(reply,available);
+        healthy.receive(reply,{...available,request:healthy.requests[0].payload.request});
         assert.equal(healthy.document.activeElement,healthy.controls.get(isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]'));
         assert.equal(healthy.controls.has(retry),false);
         assert.equal(fetches,2,'one first request and one explicit Retry only');
@@ -491,7 +501,7 @@ test('owned same-node success moves to the current non-tab-stop result note, not
             f.controls.get(compare).focus();
             if(phase!=='idle')f[post]();
             if(!['first','idle'].includes(phase)){
-                f.receive(reply,first);
+                f.receive(reply,{...first,request:f.requests[0].payload.request});
                 assert.equal(f.document.activeElement,f.controls.get(retry));
                 f[post]();
                 assert.equal(f.requests.at(-1).payload.retryGraph,true);
@@ -503,9 +513,9 @@ test('owned same-node success moves to the current non-tab-stop result note, not
             if(phase==='stale'){
                 f.ctx.journeyDestination={coordinates:[destination[0]+.001,destination[1]]};f.planJourney();f.resumeTripView();
             }
-            f.receive(reply,ready);
-            if(phase==='stale'){
-                assert.equal(f.ctx.journeyRequest,6);assert.equal(f.controls.has(note),false);continue;
+            f.receive(reply,{...ready,request:f.requests.filter(m=>m.type===msg).at(-1)?.payload.request??0});
+            if(phase==='stale'||phase==='idle'){
+                assert.equal(f.ctx.journeyRequest,phase==='stale'?6:5);assert.equal(f.controls.has(note),false);continue;
             }
             const output=f.controls.get(note);
             assert.equal(output.tag,'p');assert.match(output.attrs,/tabindex="-1"/);
@@ -514,6 +524,211 @@ test('owned same-node success moves to the current non-tab-stop result note, not
             assert.deepEqual(f.counts(),{road:0,walk:0,rail:0});
             assert.equal(f.document.activeElement,phase==='first'||phase==='retry'?output:
                 phase==='external'||phase==='closed'?foreign:f.document.body);
+        }
+    }
+});
+
+
+test('paused Service edits and Refresh times keep exact mapped comparisons and independent map preferences',{timeout:15000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+    const engineRequest=engine('new-york',network);
+    let next=40;
+    const graph=async(type,event)=>await engineRequest(type,event,{request:next++,origin,destination});
+    const p={city:'new-york',origin,destination,lines:structuredClone(network.lines),
+        journey:await engineRequest('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{request:5,dispatchRevision:0,origin,destination}),
+        drive:(await graph('PLAN_DRIVE','DRIVE_PLAN_RESULT')).road,walk:(await graph('PLAN_FULL_WALK','FULL_WALK_RESULT')).walk};
+    assert.ok(p.journey.route);assert.equal(p.drive.state,'routed');assert.equal(p.walk.state,'routed');
+    const proofs=[];
+    for(const action of ['refresh','fleet','interval']){
+        const f=view(p);
+        f.ctx.fullWalkVisible=false;f.resumeTripView();
+        const before={clock:p.journey.plannedAt,rail:p.journey.route.legs[0].lineId,cards:[
+            /Hide car route/.test(f.witness.html),/Show walking route/.test(f.witness.html)],map:f.counts()};
+        assert.deepEqual(before.cards,[true,true]);assert.deepEqual(before.map,{road:1,walk:0,rail:1});
+        if(action==='refresh'){
+            f.planJourney();
+        }else{
+            f.ctx.leftPanelMode='route-details';f.hideTripMap();
+            if(action==='fleet')f.changeFleet(f.ctx.lines.features[0],1);
+            else f.changeInterval(f.ctx.lines.features[0],240);
+            const edit=f.requests.at(-1);assert.equal(edit.type,action==='fleet'?'SET_FLEET':'SET_INTERVAL');
+            engineRequest.send(edit.type,edit.payload);
+            f.ctx.leftPanelMode='journey-planner';f.resumeTripView();
+        }
+        const request=f.requests.at(-1);
+        assert.equal(request.type,'PLAN_JOURNEY');assert.deepEqual([...request.payload.origin],origin);
+        assert.deepEqual([...request.payload.destination],destination);
+        assert.equal(f.ctx.journeyResult,null,'old rail plan is never shown as fresh');
+        assert.deepEqual(f.counts(),{road:1,walk:0,rail:0});
+        assert.equal(f.ctx.driveResult,p.drive);assert.equal(f.ctx.fullWalk,p.walk);
+        assert.ok(f.requests.every(m=>m.type!=='PLAN_DRIVE'&&m.type!=='PLAN_FULL_WALK'));
+        const plan=await engineRequest('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',request.payload);
+        assert.equal(plan.plannedAt,before.clock);assert.ok(plan.route);
+        f.receive('JOURNEY_PLAN_RESULT',plan);
+        const after={road:f.ctx.driveResult,walk:f.ctx.fullWalk,map:f.counts(),cards:[
+            /Hide car route/.test(f.witness.html),/Show walking route/.test(f.witness.html)]};
+        assert.deepEqual(after,{road:p.drive,walk:p.walk,map:{road:1,walk:0,rail:1},cards:[true,true]});
+        const cmpRoad=(await graph('PLAN_DRIVE','DRIVE_PLAN_RESULT')).road,cmpWalk=(await graph('PLAN_FULL_WALK','FULL_WALK_RESULT')).walk;
+        assert.equal(JSON.stringify(cmpRoad),JSON.stringify(p.drive));
+        assert.equal(JSON.stringify(cmpWalk),JSON.stringify(p.walk));
+        proofs.push({action,before,after:{map:after.map,cards:after.cards},pins:[origin,destination],refetchNeeded:false,
+            road:[cmpRoad.meters,cmpRoad.seconds,cmpRoad.coords.length],walk:[cmpWalk.meters,cmpWalk.coords.length]});
+    }
+    // Even without a rail-state change a changed pin must not inherit either comparison.
+    const f=view(p);f.resumeTripView();
+    f.ctx.journeyDestination={coordinates:[destination[0]+.004,destination[1]+.001]};
+    f.planJourney();
+    f.receive('DRIVE_PLAN_RESULT',{request:5,road:p.drive});
+    f.receive('FULL_WALK_RESULT',{request:5,walk:p.walk});
+    assert.deepEqual(f.counts(),{road:0,walk:0,rail:0});
+    assert.equal(f.ctx.driveResult,undefined);assert.equal(f.ctx.fullWalk,undefined);
+    assert.equal(proofs.length,3);
+});
+
+test('pending comparisons keep their own ordered-pin token through a rail refresh; duplicates, wrong mode and new context do not apply',{timeout:15000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+    const p=await options('new-york',origin,destination,network);
+    assert.ok(p.journey.route);
+    const f=view({...p,drive:undefined,walk:undefined});
+    f.resumeTripView();
+    const wait={};const requests=[];
+    const actual=engine('new-york',network,(url,packaged)=>{
+        const mode=url.pathname.includes('-drive.')?'drive':'walk';
+        requests.push(mode);
+        return new Promise(resolve=>{wait[mode]=()=>resolve(packaged());});
+    });
+    f.requestDrive();f.requestFullWalk();
+    const [roadPost,walkPost]=f.requests;
+    assert.notEqual(roadPost.payload.request,walkPost.payload.request);
+    const road=actual(roadPost.type,'DRIVE_PLAN_RESULT',roadPost.payload);
+    const walk=actual(walkPost.type,'FULL_WALK_RESULT',walkPost.payload);
+    f.planJourney();f.resumeTripView();
+    assert.match(f.witness.html,/Finding mapped car route/);
+    assert.match(f.witness.html,/Finding mapped walking route/);
+    assert.equal(f.ctx.journeyResult,null);assert.deepEqual(f.counts(),{rail:0,road:0,walk:0});
+    f.requestDrive();f.requestFullWalk();
+    assert.deepEqual(f.requests.map(m=>m.type),['PLAN_DRIVE','PLAN_FULL_WALK','PLAN_JOURNEY']);
+    f.receive('FULL_WALK_RESULT',{request:roadPost.payload.request,walk:null});
+    assert.equal(f.ctx.fullWalk,undefined);assert.equal(f.ctx.fullWalkPending,true);
+    const untouched={isConnected:true,label:'external Map layers'};
+    f.document.activeElement=untouched;
+    wait.walk();const walked=await walk;f.receive('FULL_WALK_RESULT',walked);
+    assert.equal(f.ctx.fullWalk,walked.walk);assert.equal(f.ctx.fullWalkPending,false);
+    wait.drive();const driven=await road;f.receive('DRIVE_PLAN_RESULT',driven);
+    assert.equal(f.ctx.driveResult,driven.road);assert.equal(f.ctx.drivePending,false);
+    assert.equal(f.document.activeElement,untouched);
+    assert.deepEqual(requests,['drive','walk']);
+    assert.deepEqual(f.counts(),{rail:0,road:0,walk:0},'completed checks should not auto-show paths');
+    f.receive('DRIVE_PLAN_RESULT',{request:driven.request,road:null});
+    f.receive('FULL_WALK_RESULT',{request:walked.request,walk:null});
+    assert.equal(f.ctx.driveResult,driven.road);assert.equal(f.ctx.fullWalk,walked.walk);
+    const late=f.requests.at(-1).payload;
+    f.clearJourney();
+    f.receive('JOURNEY_PLAN_RESULT',{...p.journey,...late});f.receive('DRIVE_PLAN_RESULT',driven);f.receive('FULL_WALK_RESULT',walked);
+    assert.equal(f.ctx.journeyResult,null);assert.equal(f.ctx.driveResult,undefined);assert.equal(f.ctx.fullWalk,undefined);
+    for(const changed of ['swap','city']){
+        const next=view(p);next.resumeTripView();next.requestDrive();next.requestFullWalk();
+        const [oldRoad,oldWalk]=next.requests.map(m=>m.payload.request);
+        if(changed==='swap'){
+            next.ctx.journeyOrigin={coordinates:destination};next.ctx.journeyDestination={coordinates:origin};
+        }else next.ctx.ACTIVE_CITY='bangkok';
+        next.planJourney();
+        next.receive('DRIVE_PLAN_RESULT',{...driven,request:oldRoad});
+        next.receive('FULL_WALK_RESULT',{...walked,request:oldWalk});
+        assert.equal(next.ctx.driveResult,undefined);assert.equal(next.ctx.fullWalk,undefined);
+        assert.deepEqual(next.counts(),{rail:0,road:0,walk:0});
+    }
+});
+
+test('same-pin rail refresh retains an honest graph failure without retrying it; one explicit Retry requests a new token',{timeout:12000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+    const p=await options('new-york',origin,destination,network);
+    const hits=[];let healthy=false;
+    const engineRequest=engine('new-york',network,(url,packaged)=>{
+        hits.push(healthy?200:503);return healthy?packaged():new Response(null,{status:503});
+    });
+    const f=view({...p,drive:undefined});
+    f.resumeTripView();f.requestDrive();
+    const first=f.requests[0];
+    const failure=await engineRequest(first.type,'DRIVE_PLAN_RESULT',first.payload);
+    f.receive('DRIVE_PLAN_RESULT',failure);
+    assert.equal(f.ctx.driveResult,null);
+    f.planJourney();f.resumeTripView();
+    assert.match(f.witness.html,/The local road graph could not be loaded/);
+    assert.match(f.witness.html,/Retry mapped driving/);
+    assert.equal(f.ctx.fullWalk,p.walk);assert.deepEqual(hits,[503]);
+    const retry='[data-graph-retry="drive"]';
+    f.controls.get(retry).focus();f.requestDrive();
+    const retried=f.requests.at(-1);assert.equal(retried.payload.retryGraph,true);
+    assert.notEqual(retried.payload.request,first.payload.request);
+    f.receive('DRIVE_PLAN_RESULT',failure);
+    assert.equal(f.ctx.drivePending,true);
+    assert.equal(f.document.activeElement,f.controls.get(retry));
+    healthy=true;
+    const answer=await engineRequest(retried.type,'DRIVE_PLAN_RESULT',retried.payload);
+    f.receive('DRIVE_PLAN_RESULT',answer);
+    assert.deepEqual(hits,[503,200]);assert.equal(f.ctx.driveResult.state,'routed');
+    assert.equal(f.ctx.fullWalk,p.walk);assert.equal(f.ctx.journeyResult,null);
+    assert.equal(f.document.activeElement,f.controls.get('[data-toggle-driving]'));
+});
+
+test('the genuine later rail reply leaves focus on the exact owned same-pin ground toggle or result note',{timeout:18000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates;
+    const end=network.stations.at(-1).geometry.coordinates;
+    const cases=[
+        ['drive',end,'[data-toggle-driving]'],
+        ['walk',end,'[data-toggle-fullwalk]'],
+        ['drive',[-74.002678,40.739977],'[data-graph-result-note="drive"]'],
+        ['walk',[-74.002778,40.739877],'[data-graph-result-note="walk"]'],
+    ];
+    const worker=engine('new-york',network);
+    for(const [mode,destination,control] of cases){
+        const road=mode==='drive',field=road?'road':'walk',compare=road?'[data-compare-driving]':'[data-compare-walk]';
+        const older=await worker('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{request:5,dispatchRevision:0,origin,destination});
+        for(const circumstance of ['owned','external','new focus after render','closed','different workspace','old reply','changed pins']){
+            const f=view({city:'new-york',journey:older,lines:network.lines,origin,destination});
+            f.resumeTripView();
+            f.controls.get(compare).focus();
+            road?f.requestDrive():f.requestFullWalk();
+            f.planJourney();f.resumeTripView();
+            const [groundPost,railPost]=f.requests;
+            const graphEvent=road?'DRIVE_PLAN_RESULT':'FULL_WALK_RESULT';
+            const current=await worker('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',railPost.payload);
+            const grounded=await worker(groundPost.type,graphEvent,groundPost.payload);
+            const result=grounded[field];
+            assert.equal(result.state,'routed');
+            assert.equal(result.coords.length===1,control.includes('result-note'));
+            f.receive(graphEvent,grounded);
+            const groundControl=f.controls.get(control);
+            assert.equal(f.document.activeElement,groundControl);
+            const external={isConnected:true,label:'Map layers'};
+            if(circumstance==='external')f.document.activeElement=external;
+            if(circumstance==='new focus after render')f.witness.acquireFocus=external;
+            if(circumstance==='different workspace'){f.ctx.leftPanelMode='route-details';f.document.activeElement=external;}
+            if(circumstance==='closed')f.ctx.panelOpen=false;
+            if(circumstance==='old reply'){
+                f.receive('JOURNEY_PLAN_RESULT',older);
+                assert.equal(groundControl.isConnected,true);
+                assert.equal(f.document.activeElement,groundControl);
+                assert.equal(f.ctx.journeyResult,null);
+            }
+            if(circumstance==='changed pins'){
+                f.ctx.journeyDestination={coordinates:[destination[0]+.002,destination[1]]};
+                f.planJourney();f.resumeTripView();f.document.activeElement=external;
+            }
+            f.receive('JOURNEY_PLAN_RESULT',current);
+            if(circumstance==='changed pins'){
+                assert.equal(f.ctx.journeyResult,null);assert.equal(f.controls.has(control),false);
+                assert.equal(f.document.activeElement,external);continue;
+            }
+            assert.equal(f.ctx.journeyResult,current);
+            assert.equal(road?f.ctx.driveResult:f.ctx.fullWalk,result);
+            if(circumstance==='different workspace')assert.equal(groundControl.isConnected,true);
+            else assert.equal(groundControl.isConnected,false);
+            if(circumstance==='owned'||circumstance==='old reply'){
+                assert.equal(f.document.activeElement,f.controls.get(control));
+                assert.notEqual(f.document.activeElement,groundControl);
+            }else assert.equal(f.document.activeElement,circumstance==='closed'?f.document.body:external);
         }
     }
 });

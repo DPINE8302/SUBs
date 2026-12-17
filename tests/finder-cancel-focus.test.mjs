@@ -94,14 +94,14 @@ function replay({purpose='destination',reply=true,station=false,cancel='input',e
         masthead,journeyPlannerPanel:journey,hasVisibleJourneyAlternative:()=>false,focusedJourneyComparison:()=>undefined,stationDetailsPanel:stationPanel,finder:null,map:{getSource:()=>({})},mode:'none',
         stations:{features:network.stations},journeyOrigin:station?null:network.stations[0].geometry,
         journeyDestination:station?null:network.stations.at(-1).geometry,journeyResult:null,CITY:{name:'New York'},NYC_MODE:true,RUSH_MODE:false,
-        journeyRequest:14,dispatchRevision:2,tripChecking:!station,tripNeedsRefresh:false,tripAutoRetry:true,tripRefreshFocus:false,
+        journeyRequest:14,dispatchRevision:2,groundPair:undefined,tripChecking:!station,tripNeedsRefresh:false,tripAutoRetry:true,tripRefreshFocus:false,
         panelOpen:true,leftPanelMode:station?'station-details':'journey-planner',
         demoCoordinates:[],planReply,escapeHtml:String,driveResult:undefined,fullWalk:undefined,drivePending:false,fullWalkPending:false,
         setMode(){},mapJourneyPoints(){},clearDrive(){},hideTripMap(){},resumeTripView(){},requestDrive(){},requestFullWalk(){},
         setLeftPanelMode(m){ctx.leftPanelMode=m;journey.hidden=m!=='journey-planner';stationPanel.hidden=m!=='station-details';if(active?.visibility==='hidden')active=body;},
         planJourney(){worker.push('PLAN_JOURNEY');},
     };
-    const code=finder+'\n'+fn('clearJourney')+'\n'+fn('renderJourneyPlannerPanel')+
+    const code=finder+'\n'+fn('clearJourney')+'\n'+fn('renderJourneyPlannerPanel')+'\n'+fn('renderJourneyRailReply')+
         '\nfunction deliver(type,payload){if(false){}'+source.slice(start+1,end)+'}}'+
         '\n'+source.slice(create,createEnd)+'\nconst station=stations.features[0];'+source.slice(plan,planEnd)+
         '\nrenderJourneyPlannerPanel();';

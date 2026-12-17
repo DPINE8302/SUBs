@@ -325,8 +325,12 @@ export class SchematicMap {
         const map=this.canvas.getBoundingClientRect(),w=map.width,h=map.height;
         const ui=this.host.ownerDocument.getElementById('ui-container');
         const obstacles=this.consoleObstacles(ui);
+        const dock=ui?.querySelector('.transit-dock')?.getBoundingClientRect();
+        // A compact side-by-side canvas can already end above its dock.
+        const separateDock=map.left>0&&dock&&dock.width>0&&dock.height>0&&dock.top>=map.bottom&&dock.left<map.right&&dock.right>map.left;
+        const footerInset=w<701?(separateDock?24:104):52;
         // Reserve space for the endpoint tags and path casing as well as their coordinates.
-        const rect=clearGroundRect({left:19,top:56,right:w-19,bottom:h-(w<701?104:52)},obstacles);
+        const rect=clearGroundRect({left:19,top:56,right:w-19,bottom:h-footerInset},obstacles);
         if(!rect)return false;
         const space={left:rect.left+19,top:rect.top+18,right:rect.right-19,bottom:rect.bottom-18};
         this.syncCamera();
