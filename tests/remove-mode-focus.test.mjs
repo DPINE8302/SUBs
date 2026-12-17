@@ -75,7 +75,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     const layout=blueCorridorLayout();
     const ctx={document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
-        NYC_MODE:false,RUSH_MODE:protectedRush,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
+        NYC_MODE:false,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:new Node('journey'),routeDetailsPanel:new Node('service'),
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,

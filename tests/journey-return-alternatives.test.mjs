@@ -89,7 +89,7 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
         journeyRequest:5,dispatchRevision:0,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
         ACTIVE_CITY:city,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
-        RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},
+        RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},mode:'none',
         panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
         visibleLayerControl:node=>node.isConnected&&!node.hidden&&!node.disabled,
         getComputedStyle:node=>({visibility:node.hidden?'hidden':'visible'}),
@@ -884,6 +884,88 @@ test('native keyboard Clear keeps focus on its visible replacement and never cha
         assert.deepEqual(f.counts(),{rail:0,road:0,walk:0});
         assert.equal(f.ctx.journeyOrigin,null);assert.equal(f.ctx.journeyDestination,null);
         assert.equal(f.ctx.journeyResult,null);assert.equal(f.ctx.driveResult,undefined);assert.equal(f.ctx.fullWalk,undefined);
+        assert.equal(f.requests.length,0);
+    }
+});
+
+
+const armedPickLifecycle=ts.transpile([
+    part('function setLeftPanelMode(', 'function handleFinishLineClick('),
+    part('function nearestBuildStation(', 'function removableMapHit('),
+    part('function onMapClick(', 'async function handleSaveApiConfig('),
+    'globalThis.armedTest={setMode,setLeftPanelMode,onMapClick};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+
+function mountedPick(plan,network){
+    const f=view(plan),noop=()=>{};
+    const node={classList:{toggle(){}},setAttribute(){},scrollTo(){}};
+    const canvas={style:{cursor:''}},optionsControl={style:{}};
+    const point=([lng,lat])=>({x:lng*100000,y:lat*100000});
+    const selected=[];
+    Object.assign(f.ctx,{
+        map:{getLayer:()=>true,getCanvas:()=>canvas,project:point,queryRenderedFeatures:()=>[]},
+        stations:{features:network.stations},stationsToggle:{checked:true},SNAP_THRESHOLD:15,
+        panelOpen:true,leftPanelMode:'journey-planner',ARL_MODE:false,matchMedia:()=>({matches:false}),
+        clearStationService:()=>false,selectStationForInspection:id=>selected.push(id),setSelectedLine:noop,
+        clearStationHover:noop,startNycConstructionSurvey:noop,updateDraftOptionsToggle:noop,updateDrawingUIState:noop,
+        blueprintMemory:{summary:null},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,costDisplay:null,
+        buildTrackBtn:node,buildStationBtn:node,deleteBtn:node,constructionBtn:node,plannerBtn:node,analyticsBtn:node,
+        constructionPanel:node,routeDetailsPanel:node,demandDetailsPanel:node,stationDetailsPanel:node,
+        leftPanelContainer:{querySelector:()=>node},renderStationDetails:noop,
+        showPanel(open){f.ctx.panelOpen=open;},
+    });
+    f.ctx.journeyPlannerPanel.classList=node.classList;
+    f.document.getElementById=key=>key==='construction-options'?optionsControl:null;
+    vm.runInContext(armedPickLifecycle,f.ctx);
+    f.resumeTripView();
+    return {...f,...f.ctx.armedTest,canvas,selected,point};
+}
+
+test('explicit Clear disarms either active Journey map pick for pointer and keyboard; next station click inspects normally',{timeout:10000},async()=>{
+    const network=nycCorridorLayout(),first=network.stations[0],last=network.stations.at(-1);
+    const p=await options('new-york',first.geometry.coordinates,last.geometry.coordinates,network);
+    for(const mode of ['set-origin','set-destination']){
+        for(const activation of ['keyboard','pointer','pointer with outside focus','scripted','helper','closed pane']){
+            const f=mountedPick(p,network),layout=JSON.stringify([f.ctx.lines.features,f.ctx.stations.features]);
+            f.setMode(mode);
+            assert.equal(f.ctx.panelOpen,false);
+            assert.equal(f.canvas.style.cursor,'crosshair');
+            f.setLeftPanelMode('journey-planner'); // Same-workspace fast path leaves the pick armed.
+            assert.equal(f.ctx.mode,mode);
+            const clear=f.controls.get('#clear-journey-btn'),external={isConnected:true,label:'external'};
+            if(activation==='keyboard'||activation==='pointer')clear.focus();else f.document.activeElement=external;
+            if(activation==='closed pane')f.ctx.panelOpen=false;
+            if(activation==='helper')f.clearJourney();
+            else clear.onclick({isTrusted:activation!=='scripted',detail:activation==='keyboard'?0:1,currentTarget:clear});
+            const intentional=!['scripted','helper','closed pane'].includes(activation);
+            assert.equal(f.ctx.mode,intentional?'none':mode);
+            assert.equal(f.canvas.style.cursor,intentional?'':'crosshair');
+            assert.equal(f.ctx.panelOpen,activation!=='closed pane');
+            assert.equal(f.ctx.journeyOrigin,null);assert.equal(f.ctx.journeyDestination,null);
+            assert.deepEqual(f.counts(),{rail:0,road:0,walk:0});assert.equal(f.requests.length,0);
+            assert.equal(f.document.activeElement,activation==='keyboard'?f.controls.get('#clear-journey-btn'):
+                activation==='pointer'?f.document.body:external);
+            const [lng,lat]=last.geometry.coordinates;
+            f.onMapClick({point:f.point(last.geometry.coordinates),lngLat:{lng,lat}});
+            assert.equal(JSON.stringify([f.ctx.lines.features,f.ctx.stations.features]),layout);
+            assert.equal(f.requests.length,0);
+            if(intentional){
+                assert.equal(f.ctx.leftPanelMode,'station-details');
+                assert.ok(f.selected.includes(last.id));assert.equal(f.ctx.journeyOrigin,null);assert.equal(f.ctx.journeyDestination,null);
+            }else{
+                assert.equal(f.ctx.leftPanelMode,'journey-planner');
+                assert.deepEqual([...(mode==='set-origin'?f.ctx.journeyOrigin:f.ctx.journeyDestination).coordinates],last.geometry.coordinates);
+            }
+        }
+    }
+    for(const mode of ['draw-track','place-station','delete']){
+        const f=mountedPick(p,network);
+        f.setMode(mode);f.setLeftPanelMode('journey-planner');
+        f.ctx.drawingLinePoints=[[1,2],[3,4]];
+        const draft=f.ctx.drawingLinePoints,cursor=f.canvas.style.cursor,clear=f.controls.get('#clear-journey-btn');
+        clear.focus();clear.onclick({isTrusted:true,detail:0,currentTarget:clear});
+        assert.equal(f.ctx.mode,mode);assert.equal(f.ctx.drawingLinePoints,draft);assert.equal(f.canvas.style.cursor,cursor);
+        assert.equal(f.document.activeElement,f.controls.get('#clear-journey-btn'));
         assert.equal(f.requests.length,0);
     }
 });
