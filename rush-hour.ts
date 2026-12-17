@@ -131,6 +131,23 @@ export function finishedRun(value:unknown,plan?:RushPlan,operations?:RushOperati
     const checked=validPlan(plan??s.plan),ops=validOperations(operations??s.operations,checked);
     return {arrived:s.arrived,rail:s.rail,car:s.car,walk:s.walk,...(checked?{plan:checked}:{}),...(ops?{operations:ops}:{})};
 }
+// A TICK counts riders ready to board, not everyone who has yet to arrive.
+export function rushFinalPlatformWaiting(score:RushScore,simTime:number,ridership:number,counts:unknown,stations:readonly {id?:number|string}[]){
+    if(score.done!==true||simTime!==RUSH_END||ridership!==score.arrived||!finishedRun(score)||score.rail<=score.arrived||
+        !stations.length||!counts||typeof counts!=='object'||Array.isArray(counts))return null;
+    const queues=counts as Record<string,unknown>;
+    if(Object.keys(queues).length!==stations.length)return null;
+    const seen=new Set<string>();
+    let waiting=0;
+    for(const {id} of stations){
+        const key=String(id),count=queues[key];
+        if(id===undefined||seen.has(key)||!Object.hasOwn(queues,key)||typeof count!=='number'||!Number.isSafeInteger(count)||count<0)return null;
+        seen.add(key);
+        waiting+=count;
+        if(waiting>score.rail-score.arrived)return null;
+    }
+    return waiting;
+}
 export function rushDifference(first:RushRun,current:RushRun){
     return {arrivals:current.arrived-first.arrived,railPoints:(current.rail-first.rail)*100/RUSH_COHORT,
         avoidedCarTrips:first.car-current.car};

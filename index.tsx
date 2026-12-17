@@ -21,7 +21,7 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushChallengeLine,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushFinalPlatformWaiting,rushResultArrived,rushDifference,rushReport,rushEmptyReserveGap,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushChallengeLine,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
 import './rush-briefing.css';
 import {adviseRush,rushStarterLayout,previewRushSetup,rushStudyMatched} from './rush-advisor';
 import {matchedRushCoverage} from './rush-coverage';
@@ -177,6 +177,7 @@ let rushCapitalBudget=RUSH_BUDGET;
 let rushStarted=false;
 let rushPlan:(RushPlan&{lineId:number|string})|undefined;
 let rushOperations:RushOperations|undefined;
+let rushFinalWaiting:{rail:number;arrived:number;count:number}|null=null;
 let rushFirstStudy:ReturnType<typeof previewRushSetup>=null;
 let rushPreparedReplay:PreparedRushReplay|undefined;
 let rushCard:HTMLElement|undefined;
@@ -2180,6 +2181,7 @@ function handleExportScenario() {
         ?'This file is over Metro Atlas’s 2 MiB import limit. You can still keep the download.':'';
 }
 
+let latestImportSelection=0;
 function handleImportScenario() {
     if(ARL_MODE||CAREER_MODE||NYC_MODE)return;
     const input = document.createElement('input');
@@ -2188,9 +2190,14 @@ function handleImportScenario() {
     input.onchange = (e) => {
         const file = (e.target as HTMLInputElement).files[0];
         if (!file) return;
+        const attempt=++latestImportSelection;
         if (file.size > MAX_IMPORT_BYTES) { draftStatus.textContent = 'Choose a JSON layout under 2 MB.'; return; }
         const reader = new FileReader();
+        reader.onerror=()=>{
+            if(attempt===latestImportSelection)draftStatus.textContent='Could not read the selected layout file. This file was not imported.';
+        };
         reader.onload = (event) => {
+            if(attempt!==latestImportSelection)return;
             try {
                 const scenario = normalizeLayout(JSON.parse(event.target.result as string));
                 loadScenario(scenario);
@@ -2351,7 +2358,11 @@ function renderRush(){
         write('[data-rush-cashdetail]',o.netCents!==null?`Fares ${formatLedger(o.fareCents!/100)} · Operating costs ${formatLedger(o.costCents!/100)} · Net ${formatLedger(o.netCents/100,true)}`:
             'Operating totals were unavailable.');
     }
-    write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.`:
+    const deadline=rushFinalWaiting;
+    const waiting=deadline&&deadline.rail===rushState.rail&&deadline.arrived===rushState.arrived?deadline.count:null;
+    const platform=waiting===null?'':waiting===0?' No one was waiting on platforms at 07:35.':
+        ` ${waiting} ${waiting===1?'was':'were'} still waiting on platforms at 07:35.`;
+    write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.${platform}`:
         rushStarted?'Choices are set for this run. Change them after the result.':`Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.${!line&&lines.features.length>1?' More than one replacement line is available. Set each line’s trains and departures in Service.':''}`);
     const recap=read('[data-rush-debrief]');recap.hidden=!rushState.done;
     const replayNote=read('[data-rush-setup-note]');
@@ -2468,7 +2479,7 @@ function renderRush(){
     rushCard.dataset.outcome=rushState.done?(rushState.passed?'pass':'fail'):'active';
 }
 function prepareRush(replay=false){
-    rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined; rushFirstStudy=null;
+    rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined; rushFinalWaiting=null; rushFirstStudy=null;
     rushPreparedReplay=undefined;
     rushCard?.querySelectorAll<HTMLDetailsElement>('[data-rush-operations],[data-rush-coverage]').forEach(d=>d.open=false);
     if(!replay)rushCapitalBudget=RUSH_BUDGET;
@@ -4504,6 +4515,8 @@ function initSimulationWorker() {
                 const finished=rushResultArrived(rushStarted,rushState,payload.rush);
                 rushState=payload.rush;
                 if(finished){
+                    const waiting=rushFinalPlatformWaiting(rushState,simTime,totalRidership,stationQueues,stations.features);
+                    rushFinalWaiting=waiting===null?null:{rail:rushState.rail,arrived:rushState.arrived,count:waiting};
                     if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.[String(rushPlan.lineId)]?.missed,payload.fareReceipts,payload.operatingSpend);
                     recordRushResult(rushState);
                     if(isPlaying)setPlaying(false);
@@ -4685,7 +4698,7 @@ function addProgressReset(){
 async function main() {
     renderUI();
     initSimulationWorker();
-    let emptyNycOpening:string|undefined;
+    let pristineOpening:string|undefined;
     try {
         const candidateGuard=createDraftWriteGuard(localStorage);
         const draft=candidateGuard.load();
@@ -4697,8 +4710,8 @@ async function main() {
             updateProgressDisplay();
             simulationWorker.postMessage({ type: 'RESTORE_PROGRESS', payload: simulationProgress });
             loadScenario(draft.layout, true);
-        }else if(NYC_MODE&&!RUSH_MODE&&!ARL_MODE){
-            emptyNycOpening=JSON.stringify(normalizeProgress(simulationProgress));
+        }else if(!RUSH_MODE&&!ARL_MODE&&(NYC_MODE||(CAREER_MODE&&ACTIVE_CITY==='bangkok'))){
+            pristineOpening=JSON.stringify(normalizeProgress(simulationProgress));
         }
         // Only the layout actually adopted by the UI becomes writable.
         draftWriteGuard=candidateGuard;
@@ -4718,9 +4731,9 @@ async function main() {
     else {if(!CAREER_MODE&&!NYC_MODE)offerEditionMigration();else if(CAREER_MODE){updateProgressDisplay();const importer=document.getElementById('import-btn') as HTMLButtonElement|null;if(importer){importer.disabled=true;importer.title='Free layout imports are disabled in Career.';}}addProgressReset();}
     if(NYC_MODE&&CAREER_MODE&&!lines.features.length)setLeftPanelMode('construction');
     window.addEventListener('pagehide', () => {
-        // The NYC opening clock alone is not work. Do not reserve a blank slot for a tab that never played or saved.
-        if(emptyNycOpening!==undefined&&lastSavedTimestamp===0&&lastProgressSave===0&&simulationRevision===0&&
-            !lines.features.length&&!stations.features.length&&JSON.stringify(normalizeProgress(simulationProgress))===emptyNycOpening)return;
+        // The opening clock alone is not work. Do not reserve a blank slot for a tab that never played or saved.
+        if(pristineOpening!==undefined&&lastSavedTimestamp===0&&lastProgressSave===0&&simulationRevision===0&&
+            !lines.features.length&&!stations.features.length&&JSON.stringify(normalizeProgress(simulationProgress))===pristineOpening)return;
         if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
     });
     // An explicit Simple link chooses the starting renderer, not later Settings or Layers actions.

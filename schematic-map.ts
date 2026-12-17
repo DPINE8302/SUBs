@@ -172,7 +172,11 @@ export class SchematicMap {
         this.observer=new ResizeObserver(()=>this.draw()); this.observer.observe(host);
         const ui=host.ownerDocument.getElementById('ui-container');
         if(ui){this.panelObserver=new MutationObserver(()=>this.draw());this.panelObserver.observe(ui,{attributes:true,attributeFilter:['data-panel','data-inspector','data-tool']});}
-        this.canvas.addEventListener('wheel',e=>{e.preventDefault();this.moving();this.changeZoom(Math.exp(-e.deltaY*.0015),this.relative(e));},{passive:false});
+        this.canvas.addEventListener('wheel',e=>{
+            e.preventDefault();this.moving();
+            const pixelsPerUnit=e.deltaMode===1?40:1; // DOM_DELTA_LINE, matching Street wheel units.
+            this.changeZoom(Math.exp(-e.deltaY*pixelsPerUnit*.0015),this.relative(e));
+        },{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
             if(e.button!==0&&e.button!==2) return;
             if (!this.gesture.size){this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;}

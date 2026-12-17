@@ -22,7 +22,7 @@ const source=ts.transpile([
     part(app,'function selectStationForInspection(', 'function focusStationServiceReturn('),
     part(app,'function showJourneyOnMap(', 'function onMapClick(e:'),
     part(app,"    map.getCanvas().addEventListener('pointerleave'", "    map.addLayer({\n        id: 'drawing-layer-main'"),
-    part(app,'function handleImportScenario(', '// --- UI RENDERING'),
+    part(app,'let latestImportSelection=0;', '// --- UI RENDERING'),
     "globalThis.probe={adopt(l){lines={features:l.lines};stations={features:l.stations};},selectStationForInspection,handleImportScenario,loadScenario,hover(id){const station=stations.features.find(s=>s.id===id),[lng,lat]=station.geometry.coordinates;onMapMouseMove({point:map.project([lng,lat]),lngLat:{lng,lat}});},leave(){const canvas=map.getCanvas();canvas.listeners.get('pointerleave')({currentTarget:canvas});},",
     "view(id){return {panelOpen,selectedStationId,selectedLineId,hoveredStationId,drawingLinePoints,draftUndo,draftRedo,moveDraftHandle,station:stations.features.find(f=>f.id===id)?.properties.name,",
     "highlight:!!map.state({source:'stations'},{id}).selected,hover:!!map.state({source:'stations'},{id}).hover,routeHighlight:!!map.state({source:'lines'},{id:1}).selected,center:map.center};}};",

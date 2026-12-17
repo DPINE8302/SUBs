@@ -423,10 +423,11 @@ test('Rush calls a comparison saved only after a verified local write or reload'
     assert.deepEqual(effects(reread),[]);
 });
 
-test('closing a genuinely unworked NYC opening leaves the unrelated slot and its own slot untouched',()=>{
+test('closing a genuinely unworked NYC or Bangkok Career opening does not reserve a blank slot',()=>{
     for(const [search,key,other,budget] of [
         ['?city=new-york&map=simple',NYC,NYC_C,5_000_000_000],
         ['?city=new-york&rules=career&map=simple',NYC_C,NYC,3_000_000_000],
+        ['?city=bangkok&rules=career&map=simple',BKK_C,BKK,3_000_000_000],
     ]){
         const distinct=record(other),out=play(search,'pagehide',{values:{[other]:distinct}});
         assert.equal(out.key,key);
@@ -438,31 +439,38 @@ test('closing a genuinely unworked NYC opening leaves the unrelated slot and its
     }
 });
 
-test('NYC pagehide preserves advanced empty Career, same-clock debit and cleared history',()=>{
-    for(const spec of [
-        {liveProgress:{simTime:25320,budget:3_000_000_000}},
-        {liveProgress:{simTime:25200,budget:2_975_000_000}},
-        {liveProgress:{simTime:25200,budget:3_000_000_000,careerClock:{at:25200,fleet:[],track:[],stations:8}}},
-        {exitRevision:2},
-    ]){
-        const out=play('?city=new-york&rules=career&map=simple','pagehide',{values:{},...spec});
-        const expected=spec.liveProgress??{simTime:25200,budget:3_000_000_000};
-        assert.deepEqual(effects(out),[['set',NYC_C]]);
-        assert.deepEqual(JSON.parse(out.after[NYC_C]).progress,expected);
+test('Career pagehide preserves advanced empty time, same-clock debit and cleared history in both cities',()=>{
+    for(const [city,key] of [['new-york',NYC_C],['bangkok',BKK_C]]){
+        for(const spec of [
+            {liveProgress:{simTime:25320,budget:3_000_000_000}},
+            {liveProgress:{simTime:25200,budget:2_975_000_000}},
+            {liveProgress:{simTime:25200,budget:3_000_000_000,careerClock:{at:25200,fleet:[],track:[],stations:8}}},
+            {exitRevision:2},
+        ]){
+            const out=play('?city='+city+'&rules=career&map=simple','pagehide',{values:{},...spec});
+            const expected=spec.liveProgress??{simTime:25200,budget:3_000_000_000};
+            assert.deepEqual(effects(out),[['set',key]]);
+            assert.deepEqual(JSON.parse(out.after[key]).progress,expected);
+        }
     }
 });
 
-test('explicit empty NYC saves, existing deliberate empty records and failed manual save attempts retain guards',()=>{
-    const launch='?city=new-york&map=simple',progress={simTime:25200,budget:5_000_000_000};
-    const empty=JSON.stringify({version:2,savedAt:0,layout:{lines:[],stations:[]},progress});
-    const restored=play(launch,'pagehide',{values:{[NYC]:empty}});
-    assert.deepEqual(effects(restored),[['set',NYC]]);assert.deepEqual(JSON.parse(restored.after[NYC]).progress,progress);
-    const deliberate=play(launch,'manual',{values:{},pagehide:true});
-    assert.deepEqual(effects(deliberate),[['set',NYC],['set',NYC]]);
-    const manualQuota=play(launch,'pagehide',{values:{},setBeforeHide:true,fault:{op:'set',key:NYC}});
-    assert.deepEqual(effects(manualQuota),[['set',NYC],['set',NYC]]);
-    assert.deepEqual(JSON.parse(manualQuota.after[NYC]).progress,progress);
-    const peer=record(NYC,9,1000);
-    const edited=play(launch,'pagehide',{values:{},attach:peer,exitRevision:1});
-    assert.deepEqual(effects(edited),[]);assert.equal(edited.after[NYC],peer);
+test('covered explicit empty saves, deliberate empty records and failed manual attempts retain guards',()=>{
+    for(const [launch,key,budget] of [
+        ['?city=new-york&map=simple',NYC,5_000_000_000],
+        ['?city=bangkok&rules=career&map=simple',BKK_C,3_000_000_000],
+    ]){
+        const progress={simTime:25200,budget};
+        const empty=JSON.stringify({version:2,savedAt:0,layout:{lines:[],stations:[]},progress});
+        const restored=play(launch,'pagehide',{values:{[key]:empty}});
+        assert.deepEqual(effects(restored),[['set',key]]);assert.deepEqual(JSON.parse(restored.after[key]).progress,progress);
+        const deliberate=play(launch,'manual',{values:{},pagehide:true});
+        assert.deepEqual(effects(deliberate),[['set',key],['set',key]]);
+        const manualQuota=play(launch,'pagehide',{values:{},setBeforeHide:true,fault:{op:'set',key}});
+        assert.deepEqual(effects(manualQuota),[['set',key],['set',key]]);
+        assert.deepEqual(JSON.parse(manualQuota.after[key]).progress,progress);
+        const peer=record(key,9,1000);
+        const edited=play(launch,'pagehide',{values:{},attach:peer,exitRevision:1});
+        assert.deepEqual(effects(edited),[]);assert.equal(edited.after[key],peer);
+    }
 });
