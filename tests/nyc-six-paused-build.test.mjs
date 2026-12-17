@@ -171,7 +171,7 @@ test('Add the 6 builds a useful standalone route without promising a transfer to
     assert.equal(checkpoint.progress.simTime,before.simTime);
     assert.deepEqual(g.writes,[g.saves.DRAFT_KEY]);assert.ok(g.view.panelOpen);
     assert.equal(g.timer(),undefined);assert.equal(g.view.isPlaying,false);
-    assert.equal(g.notices.at(-1),'6 corridor added. No Union Square transfer to the L is available on this layout.');
+    assert.equal(g.notices.at(-1),'6 corridor added. The original Union Square platform link is unavailable on this layout.');
     assert.deepEqual(g.layers.get('nyc-interchange').features,[]);
     assert.deepEqual([g.packets.get('SERVICE_STATE')[1].active,g.packets.get('SERVICE_STATE')[2].active],[0,4]);
     assert.deepEqual(g.packets.get('NYC_DATA_STATE'),{state:'ready',jobs:124492,extended:false});

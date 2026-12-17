@@ -15,12 +15,14 @@ const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx'
 const targets=['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','turfDistance','nycLayoutInterchanges'];
 const functions=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&targets.includes(node.name?.text));
 assert.equal(functions.length,targets.length);
-const code=ts.transpile(functions.map(node=>node.getText(source)).join('\n'),{target:ts.ScriptTarget.ES2022});
+const badge=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(source)==='mappedRouteBadge'));
+assert.ok(badge);
+const code=ts.transpile([badge,...functions].map(node=>node.getText(source)).join('\n'),{target:ts.ScriptTarget.ES2022});
 const qPack=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
 const other='other-mode';
 const pointMatches=(a,b)=>a[0]===b[0]&&a[1]===b[1];
 
-function fixture(name,{state='current',preview=false,anchors}={}){
+function fixture(name,{state='current',preview=false,anchors,reverse=[]}={}){
     const layout=nycCorridorLayout();
     const isQ=name==='Q';
     if(isQ){
@@ -28,6 +30,7 @@ function fixture(name,{state='current',preview=false,anchors}={}){
         layout.stations.push(...six.stations);layout.lines.push(...six.lines);
     }
     if(anchors)layout.stations=layout.stations.filter(s=>anchors.includes(s.id));
+    for(const line of layout.lines)if(reverse.includes(line.id))line.geometry.coordinates.reverse();
     const progress={simTime:25200,budget:5000000000},original=JSON.stringify({version:2,savedAt:1000,layout,progress});
     const rows=new Map([[DRAFT_KEY,original],[other,'unrelated save']]);
     let blocked=false;
@@ -44,7 +47,7 @@ function fixture(name,{state='current',preview=false,anchors}={}){
     const expected=rows.get(DRAFT_KEY)??null,length=layout.lines.length;
     const flags={
         NYC_MODE:true,map:{getSource:()=>true,fitBounds:()=>changes.push('fit')},
-        unionL:'L',unionSix:'6',usesUnion:route=>route==='L'||isQ,matchesQ:()=>false,
+        unionL:NYC_PLATFORM.L03,unionSix:NYC_PLATFORM[635],usesUnion:route=>route===NYC_PLATFORM.L03||isQ,matchesQ:()=>false,
         qLoading:false,qPack:preview?undefined:qPack,qButton:{},refreshSix(){},
         loadNycBrooklynService:async()=>qPack,nextStationId:isQ?17:7,nextLineId:isQ?3:2,
         lines:{features:layout.lines},stations:{features:layout.stations},simulationProgress:{...progress},
@@ -100,12 +103,14 @@ test('NYC Q still shows its read-only cost before a conflicting paid second clic
 
 
 test('paid Q reports only valid mapped connections when the earlier corridors have been edited',async()=>{
-    for(const [anchors,links,message] of [
-        [undefined,4,'Q now connects to L and 6 via Union Square, and 6 via Canal St.'],
-        [[3,7,11,15,16],2,'Q corridor added. Check the map for available transfers.'],
-        [[3,11],0,'Q corridor added. No mapped transfer to the L or 6 is available on this layout.'],
+    for(const [anchors,reverse,links,message] of [
+        [undefined,[],4,'Q now connects to L and 6 via Union Square, and 6 via Canal St.'],
+        [undefined,[1,2],4,'Q corridor added. Mapped transfers at Union Square and Canal St.'],
+        [undefined,[1],4,'Q corridor added. Mapped transfers at Union Square and Canal St.'],
+        [[3,7,11,15,16],[],2,'Q corridor added. Check the map for available transfers.'],
+        [[3,11],[],0,'Q corridor added. It has no mapped transfers on this layout.'],
     ]){
-        const f=fixture('Q',{anchors});await f.run();
+        const f=fixture('Q',{anchors,reverse});await f.run();
         assert.equal(f.flags.nycLayoutInterchanges().links.length,links);
         assert.deepEqual(f.notices,[message]);
         assert.deepEqual(f.changes.filter(v=>typeof v==='number'),[198646800]);

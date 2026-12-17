@@ -658,11 +658,17 @@ function nycLayoutInterchanges(){
     const ordered=Object.values(Object.fromEntries<{id:number;coords:number[]}>(stations.features.map(s=>
         [String(s.properties.id),{id:s.properties.id,coords:s.geometry.coordinates}] as const)));
     const anchors=indexTrackStops(ordered);
-    const served=nycInterchangeServedIds(lines.features.map(line=>{
+    const patterns=lines.features.map(line=>{
         const {distance,stops}=walkTrackChainage(line.geometry.coordinates,anchors,turfDistance);
-        return {length:distance,stationDistances:servedStops(stops,Number.isInteger(line.properties.sharedWith))};
-    }));
-    return nycInterchanges(ordered.map(s=>({...s,served:served.has(s.id)})));
+        return {line,length:distance,stationDistances:servedStops(stops,Number.isInteger(line.properties.sharedWith))};
+    });
+    const served=nycInterchangeServedIds(patterns);
+    const graph=nycInterchanges(ordered.map(s=>({...s,served:served.has(s.id)})));
+    const badgesAtStop=(id:number|string)=>patterns.flatMap(pattern=>{
+        const badge=mappedRouteBadge(pattern.line);
+        return badge&&nycInterchangeServedIds([pattern]).has(id)?[badge]:[];
+    });
+    return {...graph,badgesAtStop};
 }
 function refreshSix(){
     if(!sixButton)return;
@@ -748,10 +754,16 @@ async function addNewYorkQ(){
     stations.features.push(...layout.stations);lines.features.push(...layout.lines);
     updateDataSource('lines',lines);updateDataSource('stations',stations);updateSimulationNetwork(true,true);
     selectAndFitNYCExtension(scene,source,layout.lines[0],false);
-    const qPlatforms=[NYC_PLATFORM.R20,NYC_PLATFORM.Q01];
-    const qLinks=nycLayoutInterchanges().links.filter(({a,b})=>qPlatforms.some(p=>samePlatformPoint(a.coords,p)||samePlatformPoint(b.coords,p))).length;
-    showBanner(qLinks===3?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks?
-        'Q corridor added. Check the map for available transfers.':'Q corridor added. No mapped transfer to the L or 6 is available on this layout.',
+    const graph=nycLayoutInterchanges();
+    const onQ=(coords:readonly number[])=>[NYC_PLATFORM.R20,NYC_PLATFORM.Q01].some(p=>samePlatformPoint(coords,p));
+    const qLinks=graph.links.filter(({a,b})=>onQ(a.coords)||onQ(b.coords));
+    const named=qLinks.length===3&&qLinks.every(({a,b})=>{
+        const other=onQ(a.coords)?b:a;
+        return graph.badgesAtStop(other.id).includes(samePlatformPoint(other.coords,NYC_PLATFORM.L03)?'L':'6');
+    });
+    showBanner(named?'Q now connects to L and 6 via Union Square, and 6 via Canal St.':qLinks.length===3?
+        'Q corridor added. Mapped transfers at Union Square and Canal St.':qLinks.length?
+        'Q corridor added. Check the map for available transfers.':'Q corridor added. It has no mapped transfers on this layout.',
         'info-banner','info-banner',7000);
 }
 function addNewYorkSix(){
@@ -772,7 +784,7 @@ function addNewYorkSix(){
     updateSimulationNetwork(true,true);
     selectAndFitNYCExtension(scene,source,extension.lines[0],true);
     showBanner(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
-        '6 corridor added. No Union Square transfer to the L is available on this layout.','info-banner','info-banner',7500);
+        '6 corridor added. The original Union Square platform link is unavailable on this layout.','info-banner','info-banner',7500);
 }
 function fitCityCorridor(){
     if(!map||!lines.features[0]?.geometry.coordinates.length)return;
@@ -1188,12 +1200,13 @@ function renderStationDetails(){
         const ids=line.geometry.coordinates.map(c=>stations.features.find(s=>s.geometry.coordinates.every((n,i)=>n===c[i]))?.id).filter(n=>n!==undefined);
         return line.properties.sharedWith&&ids.length>2?(ids[0]===station.id||ids.at(-1)===station.id):ids.includes(station.id);
     });
-        const walking=NYC_MODE&&station.id!==undefined?nycLayoutInterchanges().transfers(station.id):[];
-        const labels=[...new Set([...routes.map(mappedRouteBadge),...walking.flatMap(t=>{
-            const linked=stations.features.find(s=>s.id===t.to);
-            return lines.features.filter(l=>linked&&l.geometry.coordinates.some(c=>samePoint(c,linked.geometry.coordinates))).map(mappedRouteBadge);
-        })].filter(v=>v!==null))].sort((a,b)=>['L','6','Q'].indexOf(a)-['L','6','Q'].indexOf(b));
-        const linked=walking.length?labels.join(' ↔ ')+' · MTA minimum '+Math.min(...walking.map(t=>t.seconds))/60+' min':null;
+        const graph=NYC_MODE&&station.id!==undefined?nycLayoutInterchanges():null;
+        const walking=graph&&station.id!==undefined?graph.transfers(station.id):[];
+        const badgesByPlatform=graph&&station.id!==undefined&&walking.length?
+            [station.id,...walking.map(t=>t.to)].map(graph.badgesAtStop):[];
+        const labels=[...new Set(badgesByPlatform.flat())].sort((a,b)=>['L','6','Q'].indexOf(a)-['L','6','Q'].indexOf(b));
+        const transferTitle=labels.length>1&&badgesByPlatform.every(badges=>badges.length)?labels.join(' ↔ '):'Mapped platform link';
+        const linked=walking.length?transferTitle+' · MTA minimum '+Math.min(...walking.map(t=>t.seconds))/60+' min':null;
         const nearby=stations.features.filter(x=>x.id!==station.id).map(x=>({
             x,m:turfDistance(station.geometry.coordinates,x.geometry.coordinates)
         })).filter(x=>x.m<=900).sort((a,b)=>a.m-b.m).slice(0,4);
