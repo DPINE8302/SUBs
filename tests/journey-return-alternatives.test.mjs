@@ -7,6 +7,8 @@ import ts from 'typescript';
 import maplibre from 'maplibre-gl';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {normalizeLayout} from '../scenario-storage.ts';
+import {STARTER_LOCAL_TRAINS} from '../operating-lab.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {planReply} from '../journey-freshness.ts';
 import {fleetSize,MAX_FLEET,departureInterval} from '../service-fleet.ts';
@@ -1272,7 +1274,7 @@ const refreshCode=ts.transpile([
     '}}globalThis.p={renderJourneyPlannerPanel,planJourney,receiveRefresh,clearJourney};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
-function mountRefresh(city,network,result,{origin,destination}){
+function mountRefresh(city,network,result,{origin,destination,demoCoordinates=[]}){
     let active,version=0,nextFocus=null,hideTarget=null;
     const reports=[],posts=[],layers=new Map(),c=new Map();
     class Control{
@@ -1317,11 +1319,11 @@ function mountRefresh(city,network,result,{origin,destination}){
     }
     const document={body,get activeElement(){return active;},getElementById:id=>c.get('#'+id)??null,createElement:()=>new Control('new')};
     const f={window:{},document,journeyPlannerPanel:scope,lines:{features:network.lines},stations:{features:network.stations},
-        journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination},
+        journeyOrigin:origin?{type:'Point',coordinates:origin}:null,journeyDestination:destination?{type:'Point',coordinates:destination}:null,
         journeyResult:result,journeyRequest:21,dispatchRevision:1,tripChecking:false,tripNeedsRefresh:false,tripAutoRetry:true,
         tripRefreshFocus:null,driveResult:undefined,drivePending:false,driveVisible:false,fullWalk:undefined,fullWalkPending:false,
-        fullWalkVisible:false,groundPair:JSON.stringify([city,origin,destination]),groundRequest:0,roadRequest:undefined,walkRequest:undefined,
-        panelOpen:true,leftPanelMode:'journey-planner',mode:'none',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],demoCoordinates:[],
+        fullWalkVisible:false,groundPair:origin&&destination?JSON.stringify([city,origin,destination]):undefined,groundRequest:0,roadRequest:undefined,walkRequest:undefined,
+        panelOpen:true,leftPanelMode:'journey-planner',mode:'none',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],demoCoordinates,
         NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,WALK_SPEED_MPS:1.4,simulationProgress:{simTime:25200},isPlaying:false,
         elapsedEstimate:()=>'',timingExplanation:()=>null,mappedRouteBadge:()=>null,planReply,fitJourney(){},
         SchematicMap:class {},map:{},getComputedStyle:el=>({visibility:el.hidden?'hidden':'visible'}),
@@ -1494,4 +1496,111 @@ for(const city of ['bangkok','new-york'])test(city+' explicit keyboard Recheck h
         if(state==='owned'||state==='stale once')assert.equal(f.reports.at(-1).options.preventScroll,true);
         assert.equal(f.layers.get('journey-route').features.length,1);
     }
+});
+
+const demoGeometry=ts.transpile([
+    app.match(/const demoCoordinates=[^;]+;/)?.[0],
+    app.match(/const STATION_BUILD_COST\s*=[^;]+;/)?.[0],
+    part('function turfDistance(', 'function updateDataSource('),
+    part('function bangkokDemoBuildCost(', 'function revealCompactBangkokDemo('),
+    'function stockDemo(express){',
+    part("    const sites = [\n        {name:'Wang Burapha'", '    const saved=loadScenario(layout);'),
+    'return layout;}globalThis.stockDemo=stockDemo;globalThis.points=demoCoordinates;',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+function demoRoute(variant){
+    const ctx={normalizeLayout,STARTER_LOCAL_TRAINS,setPlaying(){},payForConstruction(){},simulationProgress:{budget:5e9}};
+    vm.runInNewContext(demoGeometry,ctx);
+    const network=structuredClone(ctx.stockDemo(variant==='express'));
+    if(variant==='stops only')network.lines=[];
+    return {network,points:structuredClone(ctx.points)};
+}
+for(const variant of ['local','express','stops only'])test('actual Bangkok '+variant+' example gives only its keyboard owner the current Journey focus',{timeout:16000},async()=>{
+    const {network,points}=demoRoute(variant),[origin,middle,destination]=points,city='bangkok';
+    assert.deepEqual(network.stations.map(stop=>stop.properties.name),['Wang Burapha','Sam Yan','Lumphini']);
+    const plan=engine(city,network);
+    plan.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:60});
+    const run=p=>plan('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',p),shape={origin,destination,dispatchRevision:1};
+    const prior=await run({...shape,origin:middle,request:21});
+    const current=await run({...shape,request:22});
+    if(variant==='stops only')assert.match(current.reason,/No connected rail trip/);
+    else assert.deepEqual(Array.from(current.route.legs,l=>l.lineId),variant==='local'?[1,2]:[2]);
+    const example='#example-trip-btn';
+    for(const situation of ['fresh own','settled own','pointer','synthetic','foreign runs during press','later HUD',
+                            'later endpoint','foreign runs during result','hidden wait','retired before newer plan']){
+        const fresh=situation==='fresh own';
+        const f=mountRefresh(city,network,fresh?null:prior,
+            {origin:fresh?null:middle,destination:fresh?null:destination,demoCoordinates:points});
+        const btn=f.btn(example);assert.ok(btn,situation);btn.focus();
+        if(situation==='foreign runs during press')f.duringRender(f.run);
+        if(situation==='hidden wait')f.hide('[data-trip-checking]');
+        btn.onclick({currentTarget:btn,isTrusted:situation!=='synthetic',detail:situation==='pointer'?1:0});
+        assert.deepEqual(f.posts,[{type:'PLAN_JOURNEY',payload:{...shape,request:22}}],situation);
+        const attempt=f.spinner(),body=f.f.document.body;
+        assert.ok(attempt);
+        const shouldOwn=!['pointer','synthetic','foreign runs during press','hidden wait'].includes(situation);
+        assert.equal(f.active,shouldOwn?attempt:situation==='foreign runs during press'?f.run:body,situation);
+        f.receive(prior);
+        assert.equal(f.spinner(),attempt,'older genuine B→C response cannot move focus or replace the new A→C wait');
+        if(situation==='later HUD')f.run.focus();
+        if(situation==='later endpoint')f.btn('#set-dest-btn').focus();
+        if(situation==='foreign runs during result')f.duringRender(f.run);
+        if(situation==='retired before newer plan'){
+            f.f.journeyDestination={type:'Point',coordinates:middle};
+            f.f.p.planJourney();f.render();
+            const replacementWait=f.spinner();f.receive(current);
+            assert.equal(f.spinner(),replacementWait);
+            const replacement=await run({...shape,destination:middle,request:23});
+            f.receive(replacement);assert.equal(f.active,body);
+            assert.equal(f.posts.length,2);continue;
+        }
+        f.receive(current);
+        if(situation==='later endpoint')assert.equal(f.active,f.btn('#set-dest-btn'));
+        else if(['foreign runs during press','later HUD','foreign runs during result'].includes(situation))assert.equal(f.active,f.run);
+        else if(['fresh own','settled own'].includes(situation)){
+            const successor=variant==='stops only'?f.btn(example):f.refresh();
+            assert.notEqual(successor,btn);assert.equal(f.active,successor);
+            assert.equal(f.reports.at(-1).options.preventScroll,true);
+        }else assert.equal(f.active,body,situation);
+        assert.equal(f.posts.length,1,situation);
+        assert.equal(f.layers.get('journey-route').features.length,current.route?.legs.length??0,situation);
+        assert.deepEqual(Array.from(f.layers.get('journey-points').features,f=>f.geometry.coordinates),[origin,destination]);
+    }
+});
+
+test('the existing automatic stale retry carries the same Example owner through a genuine no-route answer', {timeout:18000},async()=>{
+    const city='bangkok',{network,points}=demoRoute('stops only'),[origin,,destination]=points;
+    let release,loading;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const started=new Promise(resolve=>{loading=resolve;});
+    const cold=engine(city,network,async(url,packaged)=>{
+        assert.match(url.pathname,/walk/);loading();await gate;return packaged();
+    });
+    cold.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:60});
+    const f=mountRefresh(city,network,null,{origin:null,destination:null,demoCoordinates:points});
+    const begin=()=>{const demo=f.btn('#example-trip-btn');demo.focus();demo.onclick({currentTarget:demo,isTrusted:true,detail:0});};
+    begin();
+    const first=f.spinner();
+    assert.equal(f.active,first);
+    const pending=cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.posts[0].payload);
+    await started;
+    cold.send('RESTORE_PROGRESS',{simTime:25260,budget:5e9,fareCents:60});
+    release();
+    const stale=await pending;
+    assert.equal(stale.stale,true);
+    f.receive(stale);
+    assert.equal(f.active,f.spinner());assert.notEqual(f.active,first);
+    assert.deepEqual(f.posts.map(m=>m.payload.request),[22,23]);
+    const accepted=await cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.posts[1].payload);
+    assert.match(accepted.reason,/No connected rail trip/);
+    assert.equal(f.posts.length,2);f.receive(accepted);
+    assert.equal(f.active,f.btn('#example-trip-btn'));
+    assert.equal(f.reports.at(-1).options.preventScroll,true);
+    begin();
+    assert.equal(f.posts.length,3);
+    f.hide('#example-trip-btn');
+    const noVisibleExample=await cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.posts[2].payload);
+    f.receive(noVisibleExample);
+    assert.equal(f.btn('#example-trip-btn').hidden,true);
+    assert.equal(f.active,f.f.document.body);
+    assert.equal(f.posts.length,3);
 });

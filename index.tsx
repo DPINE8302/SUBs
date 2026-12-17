@@ -166,7 +166,7 @@ let journeyDestination: Point | null = null;
 let journeyResult: {walkToStationTime?:number;walkFromStationTime?:number;walkAccess?:WalkJourney[];route?:JourneyRoute;reason?:string;
     plannedAt?:number;timingSource?:TimingSource;request?:number;dispatchRevision?:number} | null = null;
 let tripNeedsRefresh=false,tripChecking=false,tripAutoRetry=true,dispatchRevision=0;
-let tripRefreshFocus:HTMLElement|null=null;
+let tripRefreshFocus:{node:HTMLElement;fromExample?:true}|null=null;
 const RUSH_MODE=new URLSearchParams(location.search).get('challenge')==='rush';
 const ARL_MODE=new URLSearchParams(location.search).get('challenge')==='arl2018';
 const NYC_MODE=ACTIVE_CITY==='new-york';
@@ -2079,7 +2079,7 @@ function updateJourneyAge(){
 function resumeTripView(recheckFocus?:HTMLButtonElement){
     if(tripNeedsRefresh&&!tripChecking){
         planJourney(false,true);
-        if(recheckFocus&&tripChecking&&document.activeElement===recheckFocus)tripRefreshFocus=recheckFocus;
+        if(recheckFocus&&tripChecking&&document.activeElement===recheckFocus)tripRefreshFocus={node:recheckFocus};
     }
     mapCurrentJourneyPaths();
     renderJourneyPlannerPanel();
@@ -3476,12 +3476,18 @@ function renderRouteDetailsPanel() {
                         heading.focus({preventScroll:true});
                 }
                 const [lng,lat]=station.geometry.coordinates;const phone=matchMedia('(max-width:700px)').matches;
+                const requestedView=captureMapView(owner);
                 requestAnimationFrame(()=>{
                     // A queued fit belongs to this scene and stop, not a newer workspace.
                     const ownsFit=()=>pendingServiceStopFit===request&&map===owner&&simulationRevision===revision&&
                         panelOpen&&leftPanelMode==='station-details'&&mode==='none'&&selectedStationId===station.id&&
                         stations.features.includes(station);
                     if(!ownsFit())return;
+                    const currentView=requestedView?captureMapView(owner):null;
+                    if(requestedView&&currentView&&!sameHandoffCamera(requestedView,currentView)){
+                        if(pendingServiceStopFit===request)pendingServiceStopFit=null;
+                        return;
+                    }
                     owner.resize?.();
                     if(!ownsFit())return;
                     pendingServiceStopFit=null;
@@ -3837,8 +3843,17 @@ function receiveCohortPath(type:string,payload:any){
     if(status)status.textContent=drive?'Mapped driving path shown.':'Mapped walking path shown.';
 }
 let cohortRequest=0;
+let cohortRequestRevision:number|undefined;
 function requestCohort(coords:number[],homeId?:string,workId?:string,reverse?:boolean){
+    cohortRequestRevision=simulationRevision;
     simulationWorker.postMessage({type:'GET_NYC_COHORT',payload:{coords,homeId,workId,reverse,request:++cohortRequest}});
+}
+function receiveNycCohort(payload:{request:number;revision?:number;plannedAt?:number;cohort?:CohortInspector|null}){
+    if(!NYC_MODE||!panelOpen||leftPanelMode!=='demand-details'||payload.request!==cohortRequest||
+        cohortRequestRevision!==simulationRevision||
+        (payload.revision!==undefined&&payload.revision!==simulationRevision))return;
+    // Only the Worker that evaluated this current result can date its estimate.
+    showCohort(payload.cohort?{...payload.cohort,plannedAt:payload.revision===simulationRevision?payload.plannedAt:undefined}:null);
 }
 function showCohort(data:CohortInspector|null){
     eraseCohortOverlay();
@@ -3916,9 +3931,10 @@ function hasDrawableJourneyPath(coords:readonly (readonly number[])[]){
 function renderJourneyPlannerPanel() {
     const container=journeyPlannerPanel;
     // Repaint only the same focused Refresh/checking control; a later focus is the player's.
-    const refreshFrom=panelOpen&&leftPanelMode==='journey-planner'&&tripRefreshFocus&&
-        document.activeElement===tripRefreshFocus&&visibleLayerControl(tripRefreshFocus)&&
-        getComputedStyle(tripRefreshFocus).visibility==='visible'?tripRefreshFocus:null;
+    const focusOwner=tripRefreshFocus;
+    const refreshFrom=panelOpen&&leftPanelMode==='journey-planner'&&focusOwner&&
+        document.activeElement===focusOwner.node&&visibleLayerControl(focusOwner.node)&&
+        getComputedStyle(focusOwner.node).visibility==='visible'?focusOwner.node:null;
     tripRefreshFocus=null;
     const comparisonFocus=panelOpen&&leftPanelMode==='journey-planner'?focusedJourneyComparison():undefined;
     const at=(point:Point|null)=>stations.features.find(s=>point&&s.geometry.coordinates.every((c,i)=>c===point.coordinates[i]));
@@ -4052,7 +4068,7 @@ function renderJourneyPlannerPanel() {
                 const ownsFocus=panelOpen&&leftPanelMode==='journey-planner'&&document.activeElement===refresh&&
                     visibleLayerControl(refresh)&&getComputedStyle(refresh).visibility==='visible';
                 planJourney();
-                tripRefreshFocus=ownsFocus?refresh:null;
+                tripRefreshFocus=ownsFocus?{node:refresh}:null;
                 renderJourneyPlannerPanel();
             };
             actions.append(refresh);
@@ -4063,10 +4079,17 @@ function renderJourneyPlannerPanel() {
         syncJourneyFitCapability();
     }
     const demo=document.getElementById('example-trip-btn');
-    if(demo)demo.onclick=()=>{
+    if(demo)demo.onclick=event=>{
+        const ownsExample=!NYC_MODE&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='journey-planner'&&
+            event?.isTrusted&&event.detail===0&&event.currentTarget===demo&&document.activeElement===demo&&
+            visibleLayerControl(demo)&&getComputedStyle(demo).visibility==='visible';
         journeyOrigin={type:'Point',coordinates:demoCoordinates[0]};
         journeyDestination={type:'Point',coordinates:demoCoordinates[2]};
-        planJourney();renderJourneyPlannerPanel();
+        const request=journeyRequest;
+        planJourney();
+        if(ownsExample&&tripChecking&&journeyRequest===request+1&&document.activeElement===demo)
+            tripRefreshFocus={node:demo,fromExample:true};
+        renderJourneyPlannerPanel();
     };
     if(leftPanelMode==='journey-planner'){
         mapJourneyPoints();
@@ -4076,10 +4099,11 @@ function renderJourneyPlannerPanel() {
             const after=document.activeElement;
             if(!after||after===document.body||after===refreshFrom){
                 const next=tripChecking?container.querySelector<HTMLElement>('[data-trip-checking]'):
-                    container.querySelector<HTMLButtonElement>('.journey-map-controls .trip-refresh-button')??recheck;
+                    container.querySelector<HTMLButtonElement>('.journey-map-controls .trip-refresh-button')??recheck??
+                    (focusOwner?.fromExample&&journeyResult?.reason?demo:null);
                 if(next&&visibleLayerControl(next)&&getComputedStyle(next).visibility==='visible'){
                     next.focus({preventScroll:true});
-                    if(tripChecking&&document.activeElement===next)tripRefreshFocus=next;
+                    if(tripChecking&&document.activeElement===next)tripRefreshFocus={node:next,fromExample:focusOwner?.fromExample};
                 }
             }
         }
@@ -5507,7 +5531,7 @@ function initSimulationWorker() {
             driveResult=payload.road;drivePending=false;roadRequest=undefined;
             renderJourneyGraphReply('drive',retrying,wasPending);
         } else if(type==='NYC_COHORT_RESULT'){
-            if(payload.request===cohortRequest&&leftPanelMode==='demand-details'&&panelOpen)showCohort(payload.cohort??null);
+            receiveNycCohort(payload);
         } else if (type === 'DEMAND_DETAILS_RESULT') {
             renderDemandDetailsPanel(payload);
         }

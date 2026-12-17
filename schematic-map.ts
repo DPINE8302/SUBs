@@ -96,6 +96,8 @@ export class SchematicMap {
     private hoverClientY=NaN;
     private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
     private paintedTapViewport?:readonly [number,number];
+    private paintedTapView?:string;
+    private keyboardChangedSincePaint=false;
     private normalRailRevision=0;
     private paintedExpressFrame?:{revision:number;view:string;features:readonly Feature[]};
     private frame=0;
@@ -195,9 +197,12 @@ export class SchematicMap {
                 this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;
                 this.orbitFeedbackMoved=this.orbit?false:undefined;
                 const painted=this.paintedTapViewport;
-                // Layout can stretch the old raster before its new projection is painted.
-                const current=!painted||(painted[0]===this.canvas.clientWidth&&painted[1]===this.canvas.clientHeight);
-                this.tapFrame=current?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
+                // Layout or an effective key can leave the displayed raster behind the projector.
+                const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
+                const current=!painted||(painted[0]===w&&painted[1]===h);
+                const cameraCurrent=!this.keyboardChangedSincePaint||this.paintedTapView===undefined||
+                    this.paintedTapView===[w,h,this.scale,this.pitch,this.bearing,...this.center].join(':');
+                this.tapFrame=current&&cameraCurrent?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
             }else{this.cancel=true;this.orbitFeedbackMoved=undefined;}
             // Keep captured positions in CSS client space: the dock can move the canvas mid-gesture.
             this.gesture.set(e.pointerId,{x:e.clientX,y:e.clientY}); this.canvas.setPointerCapture(e.pointerId);
@@ -266,7 +271,7 @@ export class SchematicMap {
                 e.preventDefault();const scale=this.scale;
                 if(e.key==='-')this.zoomOut();else this.zoomIn();
                 if(this.scale!==scale){
-                    this.invalidateCapturedTap();
+                    this.invalidateCapturedTap();this.keyboardChangedSincePaint=true;
                     this.onKeyboardOrbitOrZoom?.();
                 }
                 return;
@@ -276,7 +281,7 @@ export class SchematicMap {
                 const [lng,lat]=this.center,{scale,bearing,pitch}=this;
                 this.resetView();
                 if(this.center[0]!==lng||this.center[1]!==lat||this.scale!==scale||this.bearing!==bearing||this.pitch!==pitch){
-                    this.invalidateCapturedTap();
+                    this.invalidateCapturedTap();this.keyboardChangedSincePaint=true;
                     this.onKeyboardOrbitOrZoom?.();
                 }
                 return;
@@ -290,7 +295,7 @@ export class SchematicMap {
                     const {bearing,pitch}=this;
                     this.setSceneView({bearing:bearing+delta[0]/4,pitch:pitch-delta[1]/4});
                     if(this.bearing!==bearing||this.pitch!==pitch){
-                        this.invalidateCapturedTap();
+                        this.invalidateCapturedTap();this.keyboardChangedSincePaint=true;
                         this.onKeyboardOrbitOrZoom?.();
                     }
                     return;
@@ -299,7 +304,7 @@ export class SchematicMap {
                 const g=this.unproject({x:this.canvas.clientWidth/2+delta[0],y:this.canvas.clientHeight/2+delta[1]});
                 this.setSceneView({center:g});
                 if(this.center[0]!==lng||this.center[1]!==lat){
-                    this.invalidateCapturedTap();
+                    this.invalidateCapturedTap();this.keyboardChangedSincePaint=true;
                     this.onKeyboardPan?.();
                 }
             }
@@ -1005,6 +1010,7 @@ export class SchematicMap {
             this.paintedExpressFrame={revision:this.normalRailRevision,view,features:normalRailFeatures};
         const painted=this.paintedTapViewport;
         if(!painted||painted[0]!==w||painted[1]!==h)this.paintedTapViewport=[w,h];
+        this.paintedTapView=view;this.keyboardChangedSincePaint=false;
     }
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
         const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};

@@ -1308,7 +1308,7 @@ function queryNycCohort(q:{coords?:number[];homeId?:string;workId?:string;revers
     });
     if(result.state!=='ready'){self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:null}});return;}
     const {pair,works,model,sampled,trip,ground}=result;
-    self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:{
+    self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,revision,plannedAt:simTime,cohort:{
         home:pair.home,works,work:pair.work,jobs:pair.jobs,year:pair.year,reverse:pair.reverse,
         origin:pair.origin.coords,destination:pair.destination.coords,modeled:model,sampled,
         walkMeters:ground?.walkMeters,driveMeters:ground?.driveMeters,driveSeconds:ground?.driveSeconds,
