@@ -1,0 +1,145 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const beforeLocation=globalThis.location,beforeWindow=globalThis.window;
+globalThis.location={search:'?city=new-york&map=simple'};
+globalThis.window={location:globalThis.location,localStorage:{getItem:()=> 'new-york',setItem(){}}};
+const sandbox=await import('../scenario-storage.ts');
+globalThis.location={search:'?city=new-york&rules=career&map=simple'};
+const career=await import('../scenario-storage.ts?nyc-six-paused-career');
+if(beforeLocation===undefined)delete globalThis.location;else globalThis.location=beforeLocation;
+if(beforeWindow===undefined)delete globalThis.window;else globalThis.window=beforeWindow;
+assert.equal(sandbox.DRAFT_KEY,'metro-atlas.new-york.sandbox.v1');
+assert.equal(career.DRAFT_KEY,'metro-atlas.new-york.career.v1');
+const {nycCorridorLayout,nycSixLayout,NYC_CORRIDOR_COST,NYC_SIX_COST}=await import('../nyc-corridor.ts');
+const {NYC_PLATFORM}=await import('../nyc-interchanges.ts');
+const {NYC_Q_HEADER}=await import('../nyc-q-corridor.ts');
+const {CAREER_RULES}=await import('../career-finance.ts');
+const {emptyFareComparison}=await import('../fare-policy.ts');
+const {connectedTrackCount}=await import('../first-service.ts');
+
+const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+const fns=['renderCityLaunch','addNewYorkSix','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency'];
+const identifiers=['unionL','samePoint','usesUnion','matchesQ'];
+const bindings=identifiers.map(n=>ast.statements.find(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText(ast)===n)).getText(ast));
+const functions=fns.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
+const code=new vm.Script(ts.transpile([...bindings,...functions,'renderCityLaunch();refreshSix();'].join('\n'),{target:ts.ScriptTarget.ES2022}));
+const workerUrl=new URL('../simulation.worker.ts',import.meta.url),source=readFileSync(workerUrl,'utf8'),deps=new Map(),bytes=new Map();
+for(const {fileName:n} of ts.preProcessFile(source).importedFiles){
+    if(!n.startsWith('.'))continue;
+    const path=new URL(n.endsWith('.json')?n:n+'.ts',workerUrl);
+    deps.set(n,await import(path.href,path.pathname.endsWith('.json')?{with:{type:'json'}}:undefined));
+}
+const workerCode=new vm.Script(ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+const noop=()=>{};
+function game({careerMode=false}={}){
+    const saves=careerMode?career:sandbox,bank=careerMode?CAREER_RULES.openingDollars:5e9;
+    const layout=nycCorridorLayout(),base={simTime:25200,budget:bank,fareCents:60};
+    const other=careerMode?sandbox.DRAFT_KEY:career.DRAFT_KEY;
+    const records=new Map([[other,'other disposable save']]),writes=[],commands=[],notices=[],paneStates=[],packets=new Map(),pending=new Map();
+    const storage={getItem:k=>records.get(k)??null,setItem(k,v){records.set(k,v);writes.push(k);}};
+    saves.saveDraft(storage,layout,base,1000);
+    const guard=saves.createDraftWriteGuard(storage);guard.load();writes.length=0;
+    let timer,starts=0,seed=627;
+    const math=Object.create(Math);math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+    const self={setInterval(fn){starts++;timer=fn;return starts;},clearInterval(){timer=undefined;},
+        postMessage(m){packets.set(m.type,structuredClone(m.payload));},
+        fetch(url){
+            const name=url.pathname.split('/').at(-1);
+            assert.match(name,/^nyc-(?:l-6-|corridor-)?(?:job-pairs-2024|ground-alternatives)\.json\.gz$/);
+            return new Promise(resolve=>pending.set(name,()=>{
+                if(!bytes.has(name))bytes.set(name,gunzipSync(readFileSync(url)));
+                const b=bytes.get(name);
+                resolve({ok:true,arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)});
+            }));
+        },
+    };
+    workerCode.runInNewContext({self,Math:math,TextDecoder,Response,Blob,URL,DecompressionStream,exports:{},require:n=>deps.get(n)});
+    const send=(type,payload)=>self.onmessage({data:{type,payload}});
+    if(careerMode)send('SET_CAREER');
+    send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',base);
+    send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');send('WATCH_INSPECTOR',{stationId:3,lineId:1});
+    class Node{append(){} style={};}
+    const view={...saves,NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
+        NYC_PLATFORM,NYC_Q_HEADER,NYC_CORRIDOR_COST,NYC_SIX_COST,nycSixLayout,emptyFareComparison,connectedTrackCount,
+        document:{createElement:()=>new Node()},sixButton:undefined,qButton:undefined,qPack:undefined,qLoading:false,demoButton:new Node(),
+        constructionPanel:{append:noop},draftStatus:{},map:{getSource:key=>key==='lines'||key==='stations',fitBounds:noop},
+        maplibregl:{LngLatBounds:class{extend(){}}},mode:'none',leftPanelMode:'construction',panelOpen:true,isPlaying:false,
+        showPanel(open){view.panelOpen=open;paneStates.push(open);},matchMedia:()=>({matches:false}),playBtn:new Node(),pauseBtn:new Node(),
+        lines:{features:layout.lines},stations:{features:layout.stations},nextLineId:2,nextStationId:7,
+        simulationProgress:{...packets.get('CHECKPOINT').progress},simulationRevision:1,draftWriteGuard:guard,
+        lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,selectedLineId:1,stationService:null,
+        simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},
+        updateProgressDisplay:noop,updateDataSource:noop,renderFirstService:noop,renderRush:noop,renderArl:noop,renderRouteDetailsPanel:noop,
+        updateDrawingUIState:noop,invalidateTrip:noop,replaceStationQueueObservation:noop,refreshTrackSpeeds:noop,watchInspector:noop,
+        setSelectedLine(id){view.selectedLineId=id;},showBanner:message=>notices.push(message),showErrorBanner:message=>notices.push(message),
+    };
+    vm.createContext(view);code.runInContext(view);
+    return {view,packets,commands,notices,paneStates,writes,records,saves,other,timer:()=>timer,starts:()=>starts,
+        async finishPacks(names){for(const [name,resolve] of pending)if(names(name))resolve();await flush();},
+        run(n){for(let i=0;i<n;i++)timer();const out=packets.get('TICK');view.simulationProgress=saves.normalizeProgress(out);return out;},
+        buy(){assert.equal(view.sixButton.hidden,false);assert.match(view.sixButton.textContent,/Add the 6 · \$294\.7M/);view.sixButton.onclick();},
+    };
+}
+function invoice(g,before){
+    assert.deepEqual(g.commands.map(m=>m.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+    assert.deepEqual(g.commands[0].payload,{cost:NYC_SIX_COST});
+    assert.equal(g.commands[1].payload.additive,true);
+    assert.equal(g.commands[1].payload.revision,2);
+    assert.equal(g.view.lines.features.length,2);assert.equal(g.view.stations.features.length,16);
+    assert.equal(g.view.selectedLineId,2);
+    assert.equal(g.view.mode,'none');
+    const p=g.packets.get('CHECKPOINT');assert.equal(p.reason,'build');
+    assert.equal(p.progress.simTime,before.simTime);
+    assert.equal(p.progress.budget,before.budget-NYC_SIX_COST);
+    const saved=JSON.parse(g.records.get(g.saves.DRAFT_KEY));
+    assert.equal(saved.progress.simTime,p.progress.simTime);assert.equal(saved.progress.budget,p.progress.budget);
+    assert.equal(saved.layout.lines.length,2);assert.equal(saved.layout.stations.length,16);
+    assert.deepEqual(g.writes,[g.saves.DRAFT_KEY]);assert.equal(g.records.get(g.other),'other disposable save');
+    assert.ok(g.view.panelOpen);assert.deepEqual(g.paneStates,[]);
+    assert.match(g.notices.at(-1),/Union Square transfer opened/);
+}
+
+test('a fresh paused NYC Career can pay for the 6 while demand is pending without starting the clock',async()=>{
+    const g=game({careerMode:true}),before={...g.view.simulationProgress};
+    assert.equal(g.view.isPlaying,false);assert.equal(g.packets.has('NYC_DATA_STATE'),false);
+    g.buy();invoice(g,before);
+    assert.equal(g.timer(),undefined);assert.equal(g.starts(),0);assert.equal(g.packets.has('TICK'),false);
+    await g.finishPacks(()=>true);
+    assert.equal(g.packets.get('NYC_DATA_STATE').jobs,306779);
+    assert.equal(g.packets.get('TICK'),undefined);assert.equal(g.timer(),undefined);
+    g.view.setPlaying(true);const current=g.run(1);
+    assert.equal(current.simTime,before.simTime+12);assert.equal(current.budget,before.budget-NYC_SIX_COST);
+    assert.equal(current.fareCents,300);assert.ok(current.careerClock);
+});
+
+test('paid Add 6 preserves the current Sandbox Run/Pause state and existing L riders; only explicit Run advances a paused build',async()=>{
+    const next=[];
+    for(const running of [false,true]){
+        const g=game();await g.finishPacks(n=>!n.includes('l-6'));g.view.setPlaying(true);
+        const before=g.run(110);
+        assert.equal(before.simTime,26520);assert.equal(before.totalRidership,17);
+        if(!running)g.view.setPlaying(false);
+        g.view.showPanel(true);g.paneStates.length=0;g.commands.length=0;
+        const inspector=g.packets.get('INSPECTOR_TELEMETRY');
+        assert.equal(inspector.station.waiting,2);assert.equal(inspector.line.trains.reduce((n,t)=>n+t.load,0),67);
+        const cadence=g.timer(),starts=g.starts();
+        g.buy();invoice(g,before);
+        const after=g.packets.get('INSPECTOR_TELEMETRY');
+        assert.equal(after.revision,2);assert.equal(after.station.waiting,2);assert.deepEqual(after.line.trains,inspector.line.trains);
+        assert.equal(g.view.isPlaying,running);assert.equal(g.timer(),cadence);assert.equal(g.starts(),starts);
+        assert.equal(g.packets.get('TICK'),before,'building has not synthesized a tick');
+        g.view.sixButton.onclick();assert.equal(g.commands.length,2,'same corridor cannot be billed twice');
+        await g.finishPacks(n=>n.includes('l-6'));
+        if(!running){assert.equal(g.timer(),undefined);g.view.setPlaying(true);assert.deepEqual(g.commands.map(m=>m.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START']);}
+        const tick=g.run(1);assert.equal(tick.simTime,before.simTime+12);assert.equal(tick.revision,2);
+        assert.equal(tick.nycDemand.jobs,306779);next.push(tick);
+    }
+    assert.deepEqual(next[0],next[1],'explicit manual Run and enduring active service give the same next real worker packet');
+});

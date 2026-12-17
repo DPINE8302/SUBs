@@ -15,7 +15,7 @@ import type {DriveRoute} from './drive-routing';
 import {ARL_START,ARL_DRAIN_END,emptyArlScore,type ArlScore} from './arl-cohort';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from './arl-corridor';
 import { SANDBOX_SERVICE_PAYMENT, emptyLineAccount, type LineAccount } from './line-accounts';
-import { FARE_PLANS, fareCents, emptyFareComparison } from './fare-policy';
+import { FARE_PLANS, fareCents, emptyFareComparison, type FareCents } from './fare-policy';
 import type { WalkJourney } from './walk-routing';
 import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from './bangkok-population';
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
@@ -487,9 +487,19 @@ function showStarterSaveReceipt(outcome:SaveOutcome,mount=true){
     }else if(mount)showBanner(message,'metro-starter-save','error-banner',0);
 }
 
+let pendingSandboxFare:{revision:number;choices:FareCents[]}|undefined;
 function runManualSave(){
     const result=storeLayout();
-    const message=manualSaveMessage(result,drawingLinePoints.length||Number(!!blueprintMemory.summary),result==='saved'?draftStatus.textContent??undefined:undefined);
+    let message=manualSaveMessage(result,drawingLinePoints.length||Number(!!blueprintMemory.summary),result==='saved'?draftStatus.textContent??undefined:undefined);
+    if(result==='saved'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&pendingSandboxFare?.revision===simulationRevision){
+        const chosen=pendingSandboxFare.choices.at(-1);
+        if(chosen!==undefined){
+            const savedFare=fareCents(simulationProgress.fareCents);
+            message+=` Saved fare: ${formatLedger(savedFare/100)}. `+(chosen===savedFare
+                ?'The latest fare selection is still awaiting confirmation.'
+                :`The selected ${formatLedger(chosen/100)} fare is still pending and was not included.`);
+        }
+    }
     draftStatus.textContent=message;
     showBanner(message,'metro-manual-save',result==='saved'?'info-banner':'error-banner',result==='saved'?6000:12000);
 }
@@ -725,7 +735,6 @@ function addNewYorkSix(){
     for(const p of lines.features.flatMap(l=>l.geometry.coordinates))bounds.extend(p as [number,number]);
     map.fitBounds(bounds,{padding:{top:80,bottom:95,left:55,right:55},duration:0});
     setSelectedLine(extension.lines[0].id);
-    if(!isPlaying)setPlaying(true);
     showBanner('Union Square transfer opened · MTA minimum 3 min','info-banner','info-banner',7500);
 }
 function fitCityCorridor(){
@@ -3096,7 +3105,12 @@ function renderRouteDetailsPanel() {
         };
         const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');
         if(farePicker)farePicker.onchange=()=>{
-            simulationWorker.postMessage({type:'SET_FARE',payload:{cents:fareCents(Number(farePicker.value))}});
+            const cents=fareCents(Number(farePicker.value));
+            if(!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE){
+                if(pendingSandboxFare?.revision!==simulationRevision)pendingSandboxFare={revision:simulationRevision,choices:[]};
+                pendingSandboxFare.choices.push(cents);
+            }
+            simulationWorker.postMessage({type:'SET_FARE',payload:{cents}});
             invalidateTrip();
         };
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
@@ -4786,6 +4800,12 @@ function initSimulationWorker() {
             if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
                 updateJourneyAge();
             simulationProgress = normalizeProgress(payload.progress);
+            if(payload.reason==='fare'&&pendingSandboxFare?.revision===simulationRevision&&
+                pendingSandboxFare.choices[0]===fareCents(simulationProgress.fareCents)){
+                // Each ordinary Sandbox selection yields one FIFO fare checkpoint.
+                pendingSandboxFare.choices.shift();
+                if(!pendingSandboxFare.choices.length)pendingSandboxFare=undefined;
+            }
             updateProgressDisplay();
             if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
                 storeLayout();
