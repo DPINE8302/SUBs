@@ -84,3 +84,19 @@ Reproduce with node scripts/benchmark-rush-coverage.mjs. The test wrapper observ
 All 23 switched trips **still had a rail path**. The two remaining terminal paths added 1,610.176 modeled seconds (~27 minutes) of access/egress. The additional six fulfilled departure slots did not prevent any of those switches. This measures mode choices, not individual real-world riders or per-direction on-time arrival counts. Only show the directional readout when both exact layout fingerprints, fleet, interval, opening cash, mode and arrival outcomes, slot counts and operating nets match the paired fixture. Old or missing saved proof, reversed baseline, edited plan, cash failure and calibration drift do not get invented route figures.
 
 Real desktop Cloud Chrome: used the saved unedited 448-arrival baseline and existing edited setup; keyboard Run finished 07:35 at 425/210, then Enter opened the native report and retained focus. Verified both directional rows, 8/14 vs 14/14 slots and the extra-access explanation, and inspected the screenshot. Keyboard retry changed only slots to ten minutes and finished again at 07:35 with 63/210 and 12.6% rail. Arrival and share goals missed; cash met. The old coverage disclosure stayed closed and hidden. Cheapest passing path (448/210) and zero-cash failure are covered by the repeatable worker benchmark; desktop original path also had paired Chrome evidence in the preceding checkpoint. No approval or spending actions, public deployment or remote main change.
+
+### Failed-goal recovery: all slots ran, yet rail lost riders
+
+`node --experimental-strip-types --test --test-name-pattern='Rush recovery' tests/rush-replay.test.mjs` runs the real worker for each failed plan and paired replay. All start at $54M with two trains. Within each pair only the spacing changes; every one of the 500 keyed trips sees exactly the same rail path, or none in both runs.
+
+| Corridor and missed plan | On time / rail share / departures | What missed | Same corridor at 6 minutes |
+| --- | --- | --- | --- |
+| Original, 8 min | 254 / 50.8% / 8 of 8 | Rail share only | 440 / 88.0% / 10 of 10; all goals met |
+| Original, 10 min | 0 / 0.0% / 6 of 6 | Arrivals and rail share | 440 / 88.0% / 10 of 10; all goals met |
+| River interchange removed, 10 min | 63 / 12.6% / 6 of 6 | Arrivals and rail share | 425 / 85.0% / 10 of 10; all goals met |
+
+The existing **Your next move** card now distinguishes sparse service from unfulfilled departures in these exact cases. It guides the player through the existing **Set up another run** and **Terminal departures** controls, without buying a train, replacing a stop, or auto-running. Changed geometry, wrong opening cash, earlier/unfinished runs, unmatched counters or a passed result do not qualify. The two-stop eight-minute run passes; do not generalize the advice to every corridor. These are fixed synthetic comparisons, not real ridership, and passing without the stop does not imply equivalent coverage.
+
+The previous Cloud Chrome run verified the edited ten-minute miss and existing keyboard controls. This new card copy and exact replays were checked with the real worker, not a fresh browser capture; no shared preview was written. The separate optional no-build action remains on its HOLD branch and is not included here.
+
+The same observations also reproduced, read-only, against the separate integrated worker at `6651e8f`. SHA-256 of `[index, salt, railPath]` rows was `4a61f2e82c4957aaead811cf90523c23cdaf24140def562f55444e3d177b16b4` for both original pairs and `b55d0abf3c29d2de24a9834fdbe54c075e50e9d763865d808f3636e2ac828a99` for the pair without River interchange. The standalone pin passed TypeScript, 164 tests and the production build.

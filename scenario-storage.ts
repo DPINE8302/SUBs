@@ -121,18 +121,19 @@ export function loadDraft(storage: Pick<Storage,'getItem'>): Draft | undefined {
     return parseDraft(storage.getItem(DRAFT_KEY));
 }
 function parseDraft(raw:string|null):Draft|undefined {
-    if (!raw) return;
+    if (raw === null) return;
     if (raw.length > MAX_IMPORT_BYTES) throw new Error('Saved draft is too large.');
     const record = JSON.parse(raw);
     if (![1, 2].includes(record?.version) || !Number.isFinite(record.savedAt)) {
         throw new Error('Saved draft format is not supported.');
     }
-    return {
-        version: 2,
-        savedAt: record.savedAt,
-        layout: restoreLayout(record.layout),
-        progress: normalizeProgress(record.version === 2 ? record.progress : undefined)
-    };
+    const layout = restoreLayout(record.layout);
+    const progress = normalizeProgress(record.version === 2 ? record.progress : undefined);
+    if (record.version === 2 &&
+        (record.progress?.simTime !== progress.simTime || record.progress?.budget !== progress.budget)) {
+        throw new Error('Saved progress is invalid. The original data was kept.');
+    }
+    return {version: 2, savedAt: record.savedAt, layout, progress};
 }
 function encodeDraft(layout:Layout,progress:Progress,savedAt:number){
     const record:Draft={version:2,savedAt,layout,progress:normalizeProgress(progress)};
