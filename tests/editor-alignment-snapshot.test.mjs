@@ -174,7 +174,8 @@ test('an accepted file import refreshes a station-anchored live draft without re
   assert.equal(f.readout.dataset.quoteTotal,outstanding?'27184431':'26915404');
   assert.equal(ctx.quickFinish.disabled,false);
   assert.equal(f.sources.get('blueprint-speeds').features.length,1);
-  assert.deepEqual(f.network,[[true],[true]],'no new topology or funds action');
+  assert.deepEqual(f.network,[[true,false,undefined,true],[true,false,undefined,true]],
+   'one existing network update per accepted file import, with imported line provenance');
  }
 });
 

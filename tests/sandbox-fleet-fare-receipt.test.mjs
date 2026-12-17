@@ -27,7 +27,7 @@ const tickStart=app.indexOf('if(payload.fareComparison'),tickEnd=app.indexOf('co
 assert.ok(tickStart>=0&&tickEnd>tickStart);
 const fareTick=app.slice(tickStart,tickEnd);assert.ok(fareTick.includes('pendingFareReset'));
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['changeFleet','changeInterval','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
+const names=['clearTrainsFromCurrentServiceSnapshot','changeFleet','changeInterval','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
 const appScript=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).concat([
 `function observeService(data){const e={data},payload=data.payload;${service}}`,
 `function observeFare(payload){if(payload.revision!==simulationRevision)return;${fareTick}}`,
@@ -54,7 +54,7 @@ function makeApp(game,nyc,before){
  const commands=[],saves=[],focus={},nodes=new Map(),no=()=>{};
  const node=s=>{if(!nodes.has(s))nodes.set(s,{textContent:'',querySelector:part=>node(s+part)});return nodes.get(s);};
  const container={querySelector:node},schedule=createServiceScheduleFeedback();
- const c={FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,departureInterval,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
+ const c={trains:{features:[]},FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,departureInterval,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
   simulationRevision:1,fareFleetRequest:0,pendingFareReset:undefined,pendingRetainedFare:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
   simulationWorker:{postMessage(m){commands.push(structuredClone(m));game.send(m.type,m.payload);}},
   simulationProgress:{simTime:before.simTime,budget:before.budget},routeDetailsPanel:container,stationService:null,leftPanelMode:'route-details',panelOpen:true,

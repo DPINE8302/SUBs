@@ -15,6 +15,7 @@ type XY = {x:number;y:number};
 type Geo = [number,number];
 const MAP_LABEL_TOP=62;
 type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; properties?:Record<string,any> };
+type QueryHit=Feature&{source:string;distance:number};
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
 type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>&{meta?:{originE5?:[number,number]}};
@@ -95,6 +96,8 @@ export class SchematicMap {
     private hoverClientY=NaN;
     private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
     private paintedTapViewport?:readonly [number,number];
+    private normalRailRevision=0;
+    private paintedExpressFrame?:{revision:number;view:string;features:readonly Feature[]};
     private frame=0;
     private moveTimer=0;
     private lastView='';
@@ -341,6 +344,7 @@ export class SchematicMap {
     }
     setCityBuildingsVisible(visible:boolean){this.cityVolumeVisibility=visible;if(!visible){this.host.dataset.visibleFootprints='0';this.host.dataset.extrudedBuildings='0';}this.volumeKey='';this.draw();}
     private rebuildHeadings(){
+        this.normalRailRevision++;
         this.routeFitTerminals=null;
         this.headingIndex.clear();this.speedParents.clear();const data=this.getSource('lines')?.data;
         for(const feature of !data?[]:'features' in data?data.features:[data]){
@@ -548,11 +552,16 @@ export class SchematicMap {
     addLayer(l:Layer){this.layers.push(l);this.draw();}
     getLayer(id:string){return this.layers.find(l=>l.id===id);}
     setLayoutProperty(id:string,_key:string,value:string){
-        const l=this.getLayer(id); if(l){l.layout={...l.layout,visibility:value};if(id==='mapped-buildings'&&this.cityVolumeVisibility!==(value!=='none'))this.setCityBuildingsVisible(value!=='none');this.draw();}
+        const l=this.getLayer(id); if(l){
+            if((id==='lines-main'||id==='lines-glow')&&(l.layout?.visibility==='none')!==(value==='none'))this.normalRailRevision++;
+            l.layout={...l.layout,visibility:value};if(id==='mapped-buildings'&&this.cityVolumeVisibility!==(value!=='none'))this.setCityBuildingsVisible(value!=='none');this.draw();
+        }
     }
     setFeatureState(target:{source:string;id:number|string},data:Record<string,any>){
         if(target.source==='lines'&&data.selected===false&&this.routeFitTerminals?.lineId===target.id)this.routeFitTerminals=null;
-        const key=target.source+':'+target.id;this.states.set(key,{...this.states.get(key),...data});this.draw();
+        const key=target.source+':'+target.id,previous=this.states.get(key);
+        if(target.source==='lines'&&'selected' in data&&!!previous?.selected!==!!data.selected)this.normalRailRevision++;
+        this.states.set(key,{...previous,...data});this.draw();
     }
     getFeatureState(target:{source:string;id:number|string}){return {...this.states.get(target.source+':'+target.id)};}
     private state(l:Layer,f:Feature){return this.states.get(l.source+':'+f.id)??{};}
@@ -596,8 +605,41 @@ export class SchematicMap {
         }
         return id;
     }
+    /** A solid, painted Normal Express ribbon is not the physical track under its broad touch target. */
+    expressRibbonRemovalIntent(hits:readonly QueryHit[],canonical:readonly Feature[]):number|false|undefined{
+        const paint=this.paintedExpressFrame;
+        // Normal Express ink outlives a layer toggle until the new frame paints.
+        if(paint&&(paint.revision!==this.normalRailRevision||paint.features!==canonical||
+            paint.view!==[this.canvas.clientWidth,this.canvas.clientHeight,this.scale,this.pitch,this.bearing,...this.center].join(':')))return false;
+        const main=this.getLayer('lines-main');
+        if(!main||main.source!=='lines'||main.layout?.visibility==='none')return;
+        if(['lines-depth','lines-speed'].some(id=>{const l=this.getLayer(id);return l&&l.layout?.visibility!=='none';}))return;
+        const rails=hits.filter(hit=>hit.source==='lines');
+        const exact=rails.filter(hit=>hit.properties?.sharedWith&&hit.distance<=
+            corridorMetrics(this.scale,hit.properties.trackCount??2,true).size/2);
+        if(!exact.length)return;
+        if(exact.length>1)return false;
+        const express=exact[0],parentId=express.properties?.sharedWith;
+        const source=this.getSource('lines')?.data;
+        const owner=canonical.find(route=>route.id===express.id&&route.properties?.id===express.id);
+        const parent=canonical.find(route=>route.id===parentId&&route.properties?.id===parentId&&!route.properties.sharedWith);
+        if(!paint||!source||!('features' in source)||source.features!==canonical||!owner||!parent||
+            typeof express.id!=='number'||owner.properties!==express.properties||owner.geometry!==express.geometry||
+            owner.geometry!==parent.geometry)return false;
+        // Never choose another route from an exact Express hit, even if it is only in the loose cluster.
+        const other=rails.filter(hit=>hit!==express);
+        if(other.some(hit=>hit.id!==parentId||hit.geometry!==parent.geometry||hit.properties!==parent.properties))return false;
+        // A stroke that actually meets its own physical parent keeps existing shared-track semantics.
+        const glow=this.getLayer('lines-glow');
+        if(other.some(hit=>{
+            const selected=this.state(main,hit).selected;
+            const {halfWidth}=corridorMetrics(this.scale,hit.properties?.trackCount??2,false);
+            return hit.distance<=Math.max(halfWidth+(selected?3.2:0),selected&&glow&&glow.layout?.visibility!=='none'?6:0);
+        }))return;
+        return express.id;
+    }
     queryRenderedFeatures(point:XY,opts:{layers:string[]}){
-        const hits:Array<Feature & {source:string;distance:number}>=[];
+        const hits:QueryHit[]=[];
         for(const id of opts.layers){
             const l=this.getLayer(id);if(!l||l.layout?.visibility==='none')continue;
             for(const f of this.features(l)){
@@ -766,6 +808,7 @@ export class SchematicMap {
             ctx.beginPath();ctx.roundRect(b[0],b[1],halfWidth*2,halfHeight*2,3.5);ctx.fillStyle=background;ctx.fill();ctx.fillStyle=ink;
             ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,x,y+.3);ctx.restore();
         };
+        let paintedExpress=false,normalRailFeatures:readonly Feature[]|undefined;
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
             if(l.id==='mapped-buildings'){if(!this.cityVolumes.count)this.paintBuildings(ctx,w,h,dpr,l);continue;}
@@ -779,6 +822,7 @@ export class SchematicMap {
                 paintSpeedPaths(ctx,ribbons,night);continue;
             }
             let features=this.features(l);
+            if(l.id==='lines-main')normalRailFeatures=features;
             if(l.id==='lines-main'||l.id==='lines-depth'){
                 const focus=features.filter(f=>this.state(l,f).selected);
                 if(focus.length)features=features.filter(f=>!this.state(l,f).selected).concat(focus);
@@ -837,7 +881,10 @@ export class SchematicMap {
                     const sourceColor=/^#[a-f0-9]{6}$/i.test(prop.color)?prop.color:'#60b7ec';
                     const color=night?lightRoute(sourceColor):sourceColor;
                     if(l.id==='lines-glow'){if(state.selected){ctx.globalAlpha=.16;line(f.geometry.coordinates,color,12);ctx.globalAlpha=1;}}
-                    else if(l.id==='lines-main')paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                    else if(l.id==='lines-main'){
+                        if(prop.sharedWith&&f.geometry.coordinates.length>=2)paintedExpress=true;
+                        paintCorridor(ctx,this.camera,f.geometry.coordinates,color,prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
+                    }
                     else if(l.id==='lines-depth'){
                         paintCorridor(ctx,this.camera,f.geometry.coordinates,trackElevationColor(prop.elevation),prop.trackCount??2,!!prop.sharedWith,!!state.selected,night);
                     }
@@ -911,6 +958,10 @@ export class SchematicMap {
         }
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
         this.paintLabels(ctx,w,h,night,annotationRects);
+        const expressFrame=this.paintedExpressFrame;
+        if(!paintedExpress||!normalRailFeatures)this.paintedExpressFrame=undefined;
+        else if(!expressFrame||expressFrame.revision!==this.normalRailRevision||expressFrame.view!==view||expressFrame.features!==normalRailFeatures)
+            this.paintedExpressFrame={revision:this.normalRailRevision,view,features:normalRailFeatures};
         const painted=this.paintedTapViewport;
         if(!painted||painted[0]!==w||painted[1]!==h)this.paintedTapViewport=[w,h];
     }

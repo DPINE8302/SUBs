@@ -128,6 +128,6 @@ test('leaving to import cannot transfer the old snap halo to a reused station ID
     assert.equal(f.view(other.id).highlight,true);
     assert.equal(after.routeHighlight,true);
     for(const key of ['center','drawingLinePoints','draftUndo','draftRedo','moveDraftHandle'])assert.strictEqual(after[key],prior[key]);
-    assert.deepEqual(f.networkUpdates,[[true]],'only the unchanged import persists the replacement');
+    assert.deepEqual(f.networkUpdates,[[true,false,undefined,true]],'one accepted file replacement persists with its imported line flag');
     assert.deepEqual(f.mapUpdates.map(v=>v.id),['drawing-guide','drawing-guide','lines','stations']);
 });

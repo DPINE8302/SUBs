@@ -33,6 +33,7 @@ const state=[
 ].join('\n');
 const output=ts.transpile([state,
  part('function formatCurrency(', 'function formatTime('),
+ part('function clearTrainsFromCurrentServiceSnapshot(', '// --- LOGIC ---'),
  part('function currentLayout()', 'function runManualSave()'),
  part('function payForConstruction(', 'function removePracticeSites('),
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
@@ -81,7 +82,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost}={}){
   },
   querySelectorAll(){return [this.querySelector('button[data-fleet="-1"]'),this.querySelector(plus)];},
  };
- const ctx={routeDetailsPanel,indexTrackStops,normalizeLayout,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
+ const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
   simulationWorker:{postMessage:m=>{const packet=JSON.parse(JSON.stringify(m));messages.push(packet);onPost?.(packet);}},
   stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
   inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
