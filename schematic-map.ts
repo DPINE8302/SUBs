@@ -192,31 +192,37 @@ export class SchematicMap {
                 const current=!painted||(painted[0]===this.canvas.clientWidth&&painted[1]===this.canvas.clientHeight);
                 this.tapFrame=current?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
             }else this.cancel=true;
-            this.gesture.set(e.pointerId,{x:e.clientX-rect.left,y:e.clientY-rect.top}); this.canvas.setPointerCapture(e.pointerId);
+            // Keep captured positions in CSS client space: the dock can move the canvas mid-gesture.
+            this.gesture.set(e.pointerId,{x:e.clientX,y:e.clientY}); this.canvas.setPointerCapture(e.pointerId);
         });
         this.canvas.addEventListener('pointermove',e=>{
-            const to=this.relative(e), from=this.gesture.get(e.pointerId);
-            if(!from) {
+            const rect=this.canvas.getBoundingClientRect(),client={x:e.clientX,y:e.clientY};
+            const to={x:client.x-rect.left,y:client.y-rect.top}, priorClient=this.gesture.get(e.pointerId);
+            if(!priorClient) {
                 this.hoverClientX=e.clientX;this.hoverClientY=e.clientY;
                 this.emit('mousemove',to);return;
             }
+            const from={x:priorClient.x-rect.left,y:priorClient.y-rect.top};
             if(this.orbit&&this.gesture.size===1){
                 this.cancel=true;this.moved=true;this.moving();
                 this.setSceneView({bearing:this.bearing+(to.x-from.x)*.31,pitch:this.pitch-(to.y-from.y)*.23});
-                this.gesture.set(e.pointerId,to);return;
+                this.gesture.set(e.pointerId,client);return;
             }
-            const other=[...this.gesture].find(([n])=>n!==e.pointerId)?.[1];
-            if(other){
+            const otherClient=[...this.gesture].find(([n])=>n!==e.pointerId)?.[1];
+            if(otherClient){
+                const other={x:otherClient.x-rect.left,y:otherClient.y-rect.top};
                 this.moving();const prior=Math.atan2(from.y-other.y,from.x-other.x),next=Math.atan2(to.y-other.y,to.x-other.x);
+                // A move can arrive before ResizeObserver updates the projection.
+                if(this.camera.cx*2!==this.canvas.clientWidth||this.camera.cy*2!==this.canvas.clientHeight)this.syncCamera();
                 const anchor=this.unproject(other);
                 this.scale=clamp(this.scale*Math.hypot(to.x-other.x,to.y-other.y)/Math.max(1,Math.hypot(from.x-other.x,from.y-other.y)),this.scaleMin,this.scaleMax);
                 this.bearing=((this.bearing-(next-prior)*180/Math.PI+540)%360)-180;this.syncCamera();
                 const after=this.unproject(other);this.center=[this.center[0]+anchor[0]-after[0],this.center[1]+anchor[1]-after[1]];
-                this.syncCamera();this.draw();this.gesture.set(e.pointerId,to); return;
+                this.syncCamera();this.draw();this.gesture.set(e.pointerId,client); return;
             }
             if(this.moved||Math.hypot(to.x-from.x,to.y-from.y)>5){
                 this.moving();this.syncCamera();const a=this.unproject(from),b=this.unproject(to);
-                this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera(); this.moved=true; this.gesture.set(e.pointerId,to); this.draw();
+                this.center=[this.center[0]+a[0]-b[0],this.center[1]+a[1]-b[1]];this.syncCamera(); this.moved=true; this.gesture.set(e.pointerId,client); this.draw();
             }
         });
         const end=(e:PointerEvent)=>{
@@ -840,6 +846,9 @@ export class SchematicMap {
                     continue;
                 }
                 if(f.geometry.type!=='Point')continue;
+                // These layers share the station source, but inactive overlays have no path to paint.
+                if((l.id==='station-queues'&&!state.queueSize)||(l.id==='station-selected'&&!state.selected)||
+                    (l.id==='stations-halo'&&!state.hover))continue;
                 const p=this.project(f.geometry.coordinates);
                 if(p.x<-40||p.y<-40||p.x>w+40||p.y>h+40)continue;
                 if(l.id==='station-ridership-labels'){
@@ -853,9 +862,9 @@ export class SchematicMap {
                     if(angle!==undefined&&paintPlatform(ctx,this.camera,f.geometry.coordinates,angle,night,!!state.selected,prop.platformLengthM))continue;
                 }
                 let radius=STATION_DOT_CORE_RADIUS,fill='#fffdf5',outline='#1a3441';
-                if(l.id==='station-queues'){if(!state.queueSize)continue;radius=clamp(7+state.queueSize*.12,8,21);fill='#dfab5470';outline='';}
-                if(l.id==='stations-halo'){if(!state.hover)continue;radius=10;fill='#7dd6bd99';}
-                if(l.id==='station-selected'){if(!state.selected)continue;radius=11;fill='#7dd6bd99';outline='#277861';}
+                if(l.id==='station-queues'){radius=clamp(7+state.queueSize*.12,8,21);fill='#dfab5470';outline='';}
+                if(l.id==='stations-halo'){radius=10;fill='#7dd6bd99';}
+                if(l.id==='station-selected'){radius=11;fill='#7dd6bd99';outline='#277861';}
                 if(l.id==='trains-layer'){
                     ctx.save();ctx.translate(p.x,p.y);const angle=(Number(prop.bearing)||0)*Math.PI/180;const g=f.geometry.coordinates;
                     const fwd=this.camera.project([g[0]+.00001*Math.cos(angle),g[1]-.00001*Math.sin(angle)]);ctx.rotate(Math.atan2(fwd.y-p.y,fwd.x-p.x));
