@@ -107,6 +107,15 @@ export function normalizeLayout(value: unknown): Layout {
     }
     return {lines:normalized,stations};
 }
+function restoreLayout(value:unknown):Layout {
+    const layout=normalizeLayout(value);
+    // The normalizer can discard invalid express descriptions while editing.
+    // Loading must not quietly turn a saved network into a smaller valid one,
+    // because the next autosave could then make that service loss permanent.
+    if(layout.lines.length!==(value as Layout).lines.length)
+        throw new Error('Saved shared service has no unique physical track. The original data was kept.');
+    return layout;
+}
 export function loadDraft(storage: Pick<Storage,'getItem'>): Draft | undefined {
     return parseDraft(storage.getItem(DRAFT_KEY));
 }
@@ -120,7 +129,7 @@ function parseDraft(raw:string|null):Draft|undefined {
     return {
         version: 2,
         savedAt: record.savedAt,
-        layout: normalizeLayout(record.layout),
+        layout: restoreLayout(record.layout),
         progress: normalizeProgress(record.version === 2 ? record.progress : undefined)
     };
 }
@@ -132,18 +141,52 @@ export function saveDraft(storage: Storage, layout: Layout, progress: Progress, 
 }
 
 export function resetGameProgress(storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>,now=Date.now()){
-    const draftKeys=[SANDBOX_DRAFT_KEY,CITY_SANDBOX_NYC,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,careerSaveKey('bangkok'),careerSaveKey('new-york')];
-    let resetAt=now;
-    for(const key of draftKeys){
-        try{resetAt=Math.max(resetAt,(parseDraft(storage.getItem(key))?.savedAt??0)+1);}catch{}
-    }
-    const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
-    // A fresh timestamp protects the empty state from older tabs with queued autosaves.
-    for(const key of draftKeys)storage.setItem(key,JSON.stringify(key===careerSaveKey('bangkok')||key===careerSaveKey('new-york')?{...blank,progress:{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}}:key===CITY_SANDBOX_NYC?{...blank,progress:{...INITIAL_PROGRESS,simTime:25200}}:blank));
-    for(const key of [
+    const careerKeys=new Set([careerSaveKey('bangkok'),careerSaveKey('new-york')]);
+    const draftKeys=[SANDBOX_DRAFT_KEY,CITY_SANDBOX_NYC,RUSH_DRAFT_KEY,ARL_DRAFT_KEY,...careerKeys];
+    const legacyKeys=[
         RUSH_BASELINE_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
         'bangkok-transit.pre-consolidation.v1','bangkok-transit.sandbox-before-reset.v1',
-    ])storage.removeItem(key);
+    ];
+    // Obtain every original value before the first write. A blocked browser read
+    // is different from an unsupported payload: the latter can still be recovered verbatim.
+    const originals=new Map([...draftKeys,...legacyKeys].map(key=>[key,storage.getItem(key)]));
+    let resetAt=now;
+    for(const key of draftKeys){
+        try{resetAt=Math.max(resetAt,(parseDraft(originals.get(key)??null)?.savedAt??0)+1);}catch{}
+    }
+    const blank:Draft={version:2,savedAt:resetAt,layout:{lines:[],stations:[]},progress:{...INITIAL_PROGRESS}};
+    const changes=new Map<string,string|null>();
+    for(const key of draftKeys){
+        const progress=careerKeys.has(key)
+            ? {simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}
+            : key===CITY_SANDBOX_NYC ? {...INITIAL_PROGRESS,simTime:25200} : blank.progress;
+        changes.set(key,JSON.stringify({...blank,progress}));
+    }
+    for(const key of legacyKeys)changes.set(key,null);
+    const applied:{key:string;before:string|null;after:string|null}[]=[];
+    const assign=(key:string,value:string|null)=>value===null?storage.removeItem(key):storage.setItem(key,value);
+    try{
+        // A fresh timestamp protects the empty state from older tabs with queued autosaves.
+        for(const [key,after] of changes){
+            const before=originals.get(key)??null;
+            if(storage.getItem(key)!==before)throw new Error('Another tab changed a save. Reload before resetting.');
+            if(before===after)continue;
+            assign(key,after);
+            applied.push({key,before,after});
+        }
+    }catch(error){
+        const rollbackErrors:unknown[]=[];
+        for(const {key,before,after} of applied.reverse()){
+            try{
+                // Avoid overwriting any newer change made by another tab.
+                if(storage.getItem(key)===after)assign(key,before);
+                else rollbackErrors.push(new Error('Another tab changed a reset key.'));
+            }catch(rollbackError){rollbackErrors.push(rollbackError);}
+        }
+        if(rollbackErrors.length)throw new AggregateError([error,...rollbackErrors],
+            'Could not reset game progress or fully restore the original saves. Do not retry until you check your backups.');
+        throw error;
+    }
 }
 
 // Both GitHub Pages paths share an origin. Keep the old record intact and let
@@ -173,7 +216,7 @@ export function readSecondEdition(storage: Pick<Storage, 'getItem'>): Draft | un
         if (!Array.isArray(set?.features)) throw new Error('The previous edition save has no network.');
         return set.features.map(points);
     };
-    const layout = normalizeLayout({lines:convert(saved.network.lines),stations:convert(saved.network.stations)});
+    const layout = restoreLayout({lines:convert(saved.network.lines),stations:convert(saved.network.stations)});
     const checkpoint = saved.version === 2 ? saved.checkpoint : null;
     if (checkpoint && (!Number.isFinite(checkpoint.elapsed) || !Number.isFinite(checkpoint.budget)))
         throw new Error('The previous edition clock or budget is invalid.');
