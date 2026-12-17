@@ -584,7 +584,8 @@ function startDemo(express=false) {
         }))
     }));
     removePracticeSites();
-    const bounds = new maplibregl.LngLatBounds(coordinates[0] as [number,number],coordinates[2] as [number,number]);
+    const bounds = new maplibregl.LngLatBounds();
+    for(const point of coordinates)bounds.extend(point as [number,number]);
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(bounds,{padding:phone?{top:126,bottom:400,left:42,right:42}:{top:105,bottom:145,left:345,right:110},
         maxZoom:13.25,duration:0});
@@ -1845,6 +1846,22 @@ function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefi
     return sharedHit;
 }
 
+type InspectMapHit={source:'stations'}|{source:'lines';id:number|string};
+function inspectMapHit(point:{x:number;y:number},includeStations=false):InspectMapHit|undefined {
+    const layers=[
+        ...(tracksToggle?.checked?['lines-main','lines-depth','lines-speed']:[]),
+        ...(includeStations&&stationsToggle?.checked?['stations-points']:[]),
+    ].filter(id=>map.getLayer(id));
+    if(!layers.length)return;
+    for(const feature of map.queryRenderedFeatures(point,{layers})){
+        if(includeStations&&feature.source==='stations')return {source:'stations'};
+        if(feature.source!=='lines'&&feature.source!=='lines-speed')continue;
+        // A speed ribbon is drawn for its owning route, not a separate service.
+        const id=feature.source==='lines-speed'?feature.properties?.lineId:feature.id??feature.properties?.id;
+        if(id!==undefined&&lines.features.some(f=>f.id===id))return {source:'lines',id};
+    }
+}
+
 function onMapMouseMove(e: any) {
     if (!map?.getLayer('lines-main')) return;
     if (mode==='delete') {
@@ -1852,8 +1869,7 @@ function onMapMouseMove(e: any) {
         return;
     }
     if (mode==='none') {
-        const features = map.queryRenderedFeatures(e.point, { layers: ['lines-main', 'stations-points'] });
-        map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : '';
+        map.getCanvas().style.cursor = inspectMapHit(e.point,true) ? 'pointer' : '';
         return;
     }
     if (mode !== 'draw-track') return;
@@ -1911,10 +1927,10 @@ function onMapClick(e: any) {
             selectStationForInspection(stop.id);
             setLeftPanelMode('station-details');renderStationDetails();return;
         }
-        const lineFeatures = map.queryRenderedFeatures(e.point, { layers: ['lines-main','lines-depth','lines-speed'].filter(id=>map.getLayer(id)) });
-        if (lineFeatures.length > 0) {
+        const rail=inspectMapHit(e.point);
+        if(rail?.source==='lines'){
             setLeftPanelMode('route-details');
-            setSelectedLine(lineFeatures[0].properties?.lineId??lineFeatures[0].id);
+            setSelectedLine(rail.id);
             return;
         }
 
@@ -3856,7 +3872,7 @@ function renderUI() {
     hud.className = 'hud';
     hud.innerHTML = `
         <span id="budget-display"><small>Budget</small><span class="value">$5.00B</span></span>
-        <span id="cashflow-display"${CAREER_MODE?' title="Operating net at the last hourly close: fares collected minus operating charges posted. Shows $0 until the first close; the first sample after loading may be shorter than an hour. Construction is separate."':''}><small>${CAREER_MODE?'Net at close':'Last hour'}</small><span class="value">${formatCashflow(0,!CAREER_MODE)}</span></span>
+        <span id="cashflow-display"${CAREER_MODE?' title="Operating net at the last hourly close: fares collected minus operating charges posted. Shows $0 until the first close; the first sample after loading may be shorter than an hour. Construction is separate."':RUSH_MODE||ARL_MODE?'':' title="Operating net at the last hourly close: fares plus service contract payments, minus operating costs. Shows $0 until the first close; the first sample after loading may be shorter than an hour. Construction and grants are separate."'}><small>${!CAREER_MODE&&(RUSH_MODE||ARL_MODE)?'Last hour':'Net at close'}</small><span class="value">${formatCashflow(0,!CAREER_MODE&&(RUSH_MODE||ARL_MODE))}</span></span>
         <span id="ridership-display"><small>Arrivals</small><span class="value">0</span></span>
         <span id="wait-time-display" title="Average time for completed rail trips, from simulated trip start to arrival at the final station. Includes any walk to the first station, but not the final walk."><small>Trip time</small><span class="value">0s</span></span>
         <span><small>Trains</small><span class="value" id="trains-count">0</span></span>
@@ -4287,7 +4303,8 @@ function initializeLayers() {
         map.fitBounds(bounds,{padding:phone?{top:95,bottom:380,left:24,right:28}:{top:95,bottom:110,left:355,right:72},duration:0});
     }
     if(RUSH_MODE){
-        const bounds=new maplibregl.LngLatBounds(CORRIDOR[0].coords as [number,number], CORRIDOR[2].coords as [number,number]);
+        const bounds=new maplibregl.LngLatBounds();
+        for(const stop of CORRIDOR)bounds.extend(stop.coords as [number,number]);
         const phone=matchMedia('(max-width:700px)').matches;
         map.fitBounds(bounds,{padding:phone?{top:125,bottom:421,left:30,right:30}:{top:115,bottom:150,left:345,right:100},duration:0});
     }
@@ -4576,7 +4593,7 @@ function initSimulationWorker() {
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;
             completedSessionTrips = totalRidership;
             renderFirstService();
-            cashflowDisplay.textContent = formatCashflow(cashflowPerHour,!CAREER_MODE);
+            cashflowDisplay.textContent = formatCashflow(cashflowPerHour,!CAREER_MODE&&(RUSH_MODE||ARL_MODE));
             waitTimeDisplay.textContent = formatTime(avgWaitTime);
 
             stationRidership = dailyStationRidership;
