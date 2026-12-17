@@ -44,6 +44,8 @@ export function installFirstDispatch(c:FirstDispatchOptions){
             inspect.hidden=!state.connected;
             if(relinquishNext&&document.activeElement===next)inspect.focus({preventScroll:true});
             next.hidden=relinquishNext;
+            if(state.step.action==='retry-bangkok-demand'&&state.step.pending)next.setAttribute('aria-disabled','true');
+            else next.removeAttribute('aria-disabled');
         }
     };
     const changes=new MutationObserver(refresh);
@@ -71,6 +73,8 @@ export function installFirstDispatch(c:FirstDispatchOptions){
     next.onclick=event=>{
         const action=state?.step.action;
         if(!action)return;
+        if(action==='retry-bangkok-demand'&&(!event.isTrusted||event.currentTarget!==next||phase!=='live'||intro.hidden||
+            next.getAttribute('aria-disabled')==='true'||!visibleLayerControl(next)||getComputedStyle(next).visibility!=='visible'))return;
         const tool=action==='stop'?'place-station':action==='track'?'draw-track':null;
         const owned=tool!==null&&phase==='live'&&!intro.hidden&&event.isTrusted&&event.detail===0&&
             event.currentTarget===next&&document.activeElement===next&&visibleLayerControl(next)&&getComputedStyle(next).visibility==='visible';

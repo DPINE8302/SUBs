@@ -52,14 +52,16 @@ export type ServiceObjective=ReturnType<typeof serviceObjective>;
 
 /** A briefing action reflects the actual worker/UI state, not a clicked button. */
 export function firstDispatchStep(goal:ServiceObjective,running:boolean,
-    passengerAccess:boolean|'bangkok'|{mappedStops:0|1}|{nycMaxStops:0|1}=false){
+    passengerAccess:boolean|'bangkok'|'bangkok-retrying'|{mappedStops:0|1}|{nycMaxStops:0|1}=false){
     if(goal.stage==='stations')return {action:'stop',button:'Place a station',status:'Set two stops',detail:'Choose Stop, then click or tap the map.'} as const;
     if(goal.stage==='track')return {action:'track',button:'Draw a track',status:'Link your stops',detail:'Snap both ends to stations, then select Finish.'} as const;
     if(goal.stage==='complete')return {action:'inspect',button:'Inspect service',status:'Commuter service achieved',detail:goal.detail} as const;
-    if(goal.stage==='service'&&passengerAccess==='bangkok')return {
-        action:running?'pause':'run',button:running?'Pause':'Run service',
-        status:'Bangkok passenger data unavailable',detail:'Trains can still run. First-rider goals need mapped passenger data.'
-    } as const;
+    if(goal.stage==='service'&&(passengerAccess==='bangkok'||passengerAccess==='bangkok-retrying')){
+        const pending=passengerAccess==='bangkok-retrying';
+        return {action:'retry-bangkok-demand',button:pending?'Retrying…':'Retry passenger data',
+            status:pending?'Retrying Bangkok passenger data…':'Bangkok passenger data unavailable',
+            detail:'Trains can still run. First-rider goals need mapped passenger data.',pending} as const;
+    }
     if(goal.stage==='service'&&typeof passengerAccess==='object'){
         if('nycMaxStops' in passengerAccess){
             const coverage=passengerAccess.nycMaxStops===0?'No served stops are within the sample’s access radius.':

@@ -74,6 +74,7 @@ async function run(mode){
         set textContent(value){this.text=value;this.textWrites=(this.textWrites??0)+1;}
         get textContent(){return this.text;}
         setAttribute(key,val){this.attrs[key]=val;}
+        removeAttribute(k){delete this.attrs[k];}
         focus(){active=this;focusCalls.push(this.name);}
         contains(node){return this===node||[...this.nodes.values()].some(n=>n.contains(node));}
         child(key,name=key){const n=new El(name);n.parent=this;this.nodes.set(key,n);return n;}

@@ -7,6 +7,7 @@ import ts from 'typescript';
 import {normalizeLayout,normalizeProgress,MAX_IMPORT_BYTES} from '../scenario-storage.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {arlCorridorLayout} from '../arl-corridor.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {emptyFareComparison} from '../fare-policy.ts';
 import {connectedTrackCount} from '../first-service.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
@@ -46,21 +47,22 @@ const stock=blueCorridorLayout();
 const imported=arlCorridorLayout();
 const file=layout=>{const text=JSON.stringify(layout);return {text,size:Buffer.byteLength(text)};};
 
-async function fixture({store='saved',rush=false,layout=stock,opening=25200,legacyImport=false}={}){
+async function fixture({store='saved',rush=false,layout=stock,opening=25200,legacyImport=false,city='bangkok'}={}){
     let frame,workerService,timer,ready,random=627;
-    const workers=[],inputs=[],reads=[],stores=[],noop=()=>{};
+    const workers=[],inputs=[],reads=[],stores=[],plans=[],noop=()=>{};
     const math=Object.create(Math);math.random=()=>((random=(Math.imul(1664525,random)+1013904223)>>>0)/4294967296);
     const packaged=new Promise(resolve=>ready=resolve);
     const self={
         setInterval(fn){timer=fn;return 1;},clearInterval(){timer=undefined;},
         postMessage(data){if(data.type==='TICK')frame=structuredClone(data);
             if(data.type==='SERVICE_STATE')workerService=structuredClone(data);
-            if(data.type==='PLACEMAP_DATA')ready();},
+            if(data.type==='JOURNEY_PLAN_RESULT')plans.push(structuredClone(data.payload));
+            if(data.type==='PLACEMAP_DATA'||city==='new-york'&&data.type==='NYC_DATA_STATE'&&data.payload.state==='ready')ready();},
         async fetch(url){assert.equal(url.protocol,'file:');return new Response(gunzipSync(readFileSync(url)));},
     };
     workerCode.runInNewContext({self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:name=>deps.get(name)});
     const send=(type,payload)=>self.onmessage({data:{type,payload:structuredClone(payload)}});
-    send('SET_CITY',{city:'bangkok'});
+    send('SET_CITY',{city});
     send('RESTORE_PROGRESS',{simTime:opening,budget:5e9,fareCents:60});
     send('UPDATE_NETWORK',{...layout,revision:1,persist:false});
     send('GET_DEMAND_GRID');await packaged;
@@ -74,13 +76,13 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
     const ctx={lines:fc(layout.lines),stations:fc(layout.stations),trains:fc([]),simulationRevision:1,map:null,
         stationService:null,selectedLineId:1,selectedStationId:stop.id,hoveredStationId:stop.id,leftPanelMode:'station-details',panelOpen:true,mode:'none',
         nextStationId:7,nextLineId:2,simulationProgress:{simTime:opening,budget:5e9,fareCents:60},draftStatus:{},
-        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:rush,suppressSave:false,isPlaying:false,rushStarted:false,rushState:{done:false},
+        CAREER_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',RUSH_MODE:rush,suppressSave:false,isPlaying:false,rushStarted:false,rushState:{done:false},
         Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,connectedTrackCount,
         pendingDemandTap:null,pendingRetainedFare:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},constructionPanel:{scrollTop:0},
         estimateFare:{},pendingFareReset:undefined,pendingImportedLineRidership:undefined,catchmentDemand:{source:'mapped'},inspectorWatch:'',
         rushResetErased:false,stationRidership:{},lineRidership:{},serviceCounts:{},confirmedServiceRevision:-1,
         transfersDelivered:0,fareReceipts:0,operatingSpend:0,stationOverhead:0,lineAccounts:{},servicePayments:0,
-        sandboxModes:{},nycConnectedChoices:false,completedSessionTrips:0,savedMinute:Math.floor(prior.payload.simTime/60),lastProgressSave:Date.now(),
+        sandboxModes:{},nycConnectedChoices:false,nycDemandState:'ready',nycFirstServiceJobs:124492,nycFirstServiceAccess:undefined,completedSessionTrips:0,savedMinute:Math.floor(prior.payload.simTime/60),lastProgressSave:Date.now(),
         trainsCountDisplay:{},ridershipDisplay:{},cashflowDisplay:{},waitTimeDisplay:{},
         clearStationService(){return false;},clearStationHover(){ctx.hoveredStationId=null;},
         selectStationForInspection(id){ctx.selectedStationId=id;},showPanel(open){ctx.panelOpen=open;},
@@ -125,7 +127,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         inputs.at(-1).onchange({target:{files:blob?[blob]:[]}});
     };
     const replace=ready=>{const renderer=new Renderer(ready);ctx.map=renderer;return renderer;};
-    return {ctx,controls,original,workers,inputs,reads,stores,prior,select,replace,receive,send,
+    return {ctx,controls,original,workers,inputs,reads,stores,prior,select,replace,receive,send,plans,
         removeLine(id){
             const feature=ctx.lines.features.find(l=>l.id===id),[lng,lat]=feature.geometry.coordinates[1];
             ctx.map.hit=id;ctx.mode='delete';controls.onMapClick({point:{x:100,y:100},lngLat:{lng,lat}});
@@ -425,4 +427,151 @@ test('a terminal reload lock ignores both queued file reads and a still-open old
         assert.equal(source.writes.length,1);
         assert.deepEqual(f.workers,[]);assert.deepEqual(f.stores,[]);
     }
+});
+
+
+const finderSource=readFileSync(new URL('../station-finder.ts',import.meta.url),'utf8').replace(/export (?=(type|function) )/g,'');
+const finderStart=index.indexOf('finder=createStationFinder({host:masthead,'),finderEnd=index.indexOf('    // Left Panel Container',finderStart);
+assert.ok(finderStart>0&&finderEnd>finderStart);
+const finderCode=new vm.Script(ts.transpile([finderSource,node('planJourney').getText(ast),index.slice(finderStart,finderEnd)].join('\n'),{target:ts.ScriptTarget.ES2022}));
+
+function openDirectory(f,purpose,target,mate){
+    const {ctx}=f;
+    let active=null;
+    class Elem{
+        constructor(tag,selector){Object.assign(this,{tag,selector,id:'',attributes:{},dataset:{},children:[],value:'',open:false});}
+        querySelector(key){return this.children.find(node=>node.selector===key||node.tag===key)??null;}
+        contains(node){return node===this||this.children.some(child=>child.contains(node));}
+        setAttribute(k,v){this.attributes[k]=v;}
+        removeAttribute(k){delete this.attributes[k];}
+        scrollIntoView(){}
+        insertBefore(node){this.append(node);}
+        append(node){this.children.push(node);}
+        replaceChildren(){this.children=[];}
+        focus(){active=this;}
+        showModal(){this.open=true;this.opener=active;}
+        close(){this.open=false;active=this.opener;}
+        set innerHTML(_markup){
+            if(this.tag==='dialog')this.children=[new Elem('h2'),new Elem('button','.sf-close'),new Elem('input'),new Elem('div','[role=listbox]'),new Elem('p','.sf-status')];
+        }
+    }
+    const body=new Elem('body'),masthead=new Elem('header'),journey=new Elem('div'),stationPanel=new Elem('section'),doc=ctx.document;
+    const originalCreate=doc.createElement;
+    Object.assign(doc,{body,createElement:tag=>tag==='input'?originalCreate(tag):new Elem(tag),addEventListener(){}});
+    Object.defineProperty(doc,'activeElement',{get:()=>active});
+    Object.assign(ctx,{masthead,journeyPlannerPanel:journey,stationDetailsPanel:stationPanel,finder:null,navigator:{platform:'Linux'},
+        ordinaryResetComplete:false,journeyRequest:30,dispatchRevision:9,HTMLElement:Elem,
+        visibleLayerControl:()=>true,getComputedStyle:()=>({visibility:'visible'}),
+        journeyOrigin:purpose==='destination'?mate:null,journeyDestination:purpose==='origin'?mate:null,
+        tripAutoRetry:true,tripChecking:false,tripNeedsRefresh:false,tripRefreshFocus:null,syncGroundComparisonPair(){},
+        renderJourneyPlannerPanel(){},captureMapView:()=>null,requestAnimationFrame(){},handleLayerToggle(){}});
+    ctx.leftPanelMode=purpose==='inspect'?'station-details':'journey-planner';ctx.selectedStationId=null;ctx.panelOpen=true;
+    ctx.map.addSource('stations',{data:ctx.stations});
+    finderCode.runInContext(ctx);
+    const opener=new Elem('button');opener.focus();
+    if(purpose==='inspect')ctx.finder.trigger.onclick();else assert.equal(ctx.finder.open(purpose),true);
+    const dialog=body.querySelector('dialog'),input=dialog.querySelector('input'),list=dialog.querySelector('[role=listbox]'),status=dialog.querySelector('.sf-status');
+    assert.equal(active,input);
+    function key(key,repeat=false){input.onkeydown({key,repeat,isTrusted:true,isComposing:false,preventDefault(){},stopPropagation(){}});}
+    function query(text){input.value=text;input.oninput();}
+    function locate(name){
+        const i=list.children.findIndex(row=>row.textContent===name);
+        assert.ok(i>=0,name);
+        for(let x=0;x<i;x++)key('ArrowDown');
+        return list.children[i];
+    }
+    query(target);
+    return {dialog,input,list,status,key,query,locate,active:()=>active,opener,
+        pins:()=>JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination])};
+}
+
+async function confirmsWorkerPlan(f,purpose,exact){
+    const req=f.workers.filter(p=>p.type==='PLAN_JOURNEY').at(-1)?.payload;
+    assert.ok(req);
+    assert.deepEqual(req[purpose],Array.from(exact));
+    for(let i=0;i<300&&!f.plans.some(reply=>reply.request===req.request);i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(f.plans.some(reply=>reply.request===req.request&&reply.dispatchRevision===req.dispatchRevision),'actual current packaged Worker reply');
+    return req;
+}
+
+test('a real accepted Bangkok import never lets an old named Finder row silently choose different coordinates',async()=>{
+    const old=stock.stations[1],current=imported.stations[1];
+    for(const purpose of ['inspect','origin','destination']){
+        const f=await fixture();
+        f.select(file(imported));
+        const ui=openDirectory(f,purpose,'a',imported.stations.at(-1).geometry);
+        const offered=ui.locate(old.properties.name),pins=ui.pins(),before=structuredClone(f.ctx.simulationProgress);
+        f.reads[0]();assert.deepEqual(f.workers.map(p=>p.type),['UPDATE_NETWORK']);
+        assert.equal(f.ctx.stations.features.find(s=>s.id===old.id).properties.name,current.properties.name);
+        if(purpose==='inspect')offered.onclick();else ui.key('Enter');
+        assert.equal(ui.dialog.open,true);
+        assert.equal(ui.input.value,'a');
+        assert.equal(ui.active(),ui.input);
+        assert.equal(ui.pins(),pins);
+        assert.equal(f.ctx.selectedStationId,null);
+        assert.match(ui.status.textContent,/station list changed.*Choose a station again/);
+        assert.ok(ui.list.children.length&&ui.list.children[0]!==offered);
+        ui.key('Enter',true);offered.onclick();
+        assert.equal(ui.dialog.open,true,'held Enter and a retired row cannot choose the refreshed first option');
+        assert.deepEqual(f.workers.map(p=>p.type),['UPDATE_NETWORK']);
+        assert.deepEqual(f.stores,['saved']);
+        assert.deepEqual(f.ctx.simulationProgress,before);
+        ui.query(current.properties.name);
+        ui.key('Enter');
+        assert.equal(ui.dialog.open,false);
+        if(purpose==='inspect'){
+            assert.equal(f.ctx.selectedStationId,current.id);
+            assert.deepEqual(f.workers.map(p=>p.type),['UPDATE_NETWORK']);
+        }else{
+            assert.deepEqual(f.workers.map(p=>p.type),['UPDATE_NETWORK','PLAN_JOURNEY']);
+            await confirmsWorkerPlan(f,purpose,current.geometry.coordinates);
+        }
+    }
+});
+
+test('moved or renamed row alone is rechecked; unchanged identity and failed reads keep ordinary selection',async()=>{
+    const before=stock.stations[1];
+    for(const kind of ['move','rename','same','read-error','superseded','removed']){
+        const newer=structuredClone(stock),station=newer.stations[1];
+        if(kind==='move'){
+            const [lng,lat]=station.geometry.coordinates,moved=[lng+.004,lat+.002];
+            station.geometry.coordinates=moved;
+            for(const line of newer.lines)line.geometry.coordinates=line.geometry.coordinates.map(p=>p[0]===lng&&p[1]===lat?moved:p);
+        }
+        if(kind==='rename')station.properties.name='Wat Mangkon renamed';
+        if(kind==='removed')newer.stations.splice(1,1);
+        const f=await fixture();f.select(file(newer));
+        const ui=openDirectory(f,'origin',before.properties.name,stock.stations.at(-1).geometry);
+        const offered=ui.locate(before.properties.name);
+        if(kind==='superseded')f.select({text:'[]',size:2});
+        f.reads[0]({fail:kind==='read-error'});
+        if(kind==='superseded')f.reads[1]();
+        ui.key('Enter');
+        if(['move','rename','removed'].includes(kind)){
+            assert.equal(ui.dialog.open,true,kind);
+            assert.equal(f.workers.some(p=>p.type==='PLAN_JOURNEY'),false,kind);
+            assert.match(ui.status.textContent,/station list changed/);
+            assert.equal(ui.input.value,before.properties.name);
+            ui.key('Escape');assert.equal(ui.dialog.open,false);assert.equal(ui.active(),ui.opener);
+            assert.equal(f.ctx.finder.open('origin'),true);
+            assert.equal(ui.input.value,'');
+            offered.onclick();assert.equal(ui.dialog.open,true,'prior open row does not select after reopen');
+            ui.key('Escape');
+        }else{
+            assert.equal(ui.dialog.open,false,kind);
+            await confirmsWorkerPlan(f,'origin',before.geometry.coordinates);
+        }
+    }
+});
+
+test('ordinary NYC refuses file Import and preserves the current native-shaped Finder selection',async()=>{
+    const layout=nycCorridorLayout(),before=layout.stations[1],f=await fixture({city:'new-york',layout});
+    f.controls.handleImportScenario();
+    assert.deepEqual(f.inputs,[]);
+    const ui=openDirectory(f,'destination',before.properties.name,layout.stations.at(-1).geometry);
+    ui.locate(before.properties.name).onclick();
+    assert.equal(ui.dialog.open,false);
+    assert.deepEqual(f.stores,[]);
+    assert.deepEqual(f.workers.map(p=>p.type),['PLAN_JOURNEY']);
+    await confirmsWorkerPlan(f,'destination',before.geometry.coordinates);
 });

@@ -15,7 +15,7 @@ const get=name=>file.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.tex
 assert.ok(get('setMode')&&get('dispatchAction'));
 const markup=intro.match(/intro\.innerHTML=`([^]*?)`;/)?.[1]??'';
 for(const key of ['data-dismiss','data-commission','data-manual','data-briefing','data-dispatch','data-dispatch-title','data-next','data-inspect'])assert.ok(markup.includes(key));
-function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false,city='bangkok',stopCount=1,compact=true,trusted=true,refuseNext=false,hiddenTrack=false,disabledTrack=false,unpressedTrack=false,parked=false}={}){
+function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false,city='bangkok',stopCount=1,compact=true,trusted=true,refuseNext=false,hiddenTrack=false,disabledTrack=false,unpressedTrack=false,parked=false,retryCase=false}={}){
     const focusLog=[],focusOptions=[],work=[];
     const observer=[];
     let active=null;
@@ -32,6 +32,7 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
         closest(){return this.visible?null:this;}
         getAttribute(key){return this.attrs[key]??null;}
         setAttribute(k,v){this.attrs[k]=v;}
+        removeAttribute(k){delete this.attrs[k];}
         append(node,key){node.parent=this;this.children.set(key??node.name,node);}
         querySelector(key){return this.children.get(key)??[...this.children.values()].map(n=>n.querySelector(key)).find(Boolean)??null;}
         set innerHTML(_html){
@@ -57,8 +58,10 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
     root.dataset={tool:'none',panel:'map',network:'no',mapReady:'true'};
     let ready=!refused,afterInitial=false;
     const layout=(city==='bangkok'?blueCorridorLayout:nycCorridorLayout)();
-    const firstStep=firstDispatchStep(serviceObjective({stations:layout.stations.slice(0,stopCount),lines:[]},0,false),false);
-    const context={firstStep,document:{createElement:()=>new Node('first-dispatch'),get activeElement(){return active;},body,getElementById:()=>options},
+    const retryGoal=serviceObjective(layout,0,false);
+    const firstStep=retryCase?firstDispatchStep(retryGoal,false,'bangkok'):
+        firstDispatchStep(serviceObjective({stations:layout.stations.slice(0,stopCount),lines:[]},0,false),false);
+    const context={firstStep,firstDispatchStep,retryGoal,document:{createElement:()=>new Node('first-dispatch'),get activeElement(){return active;},body,getElementById:()=>options},
         MutationObserver:class{constructor(cb){observer.push(cb);}observe(){}},root,primary,map:{getSource:()=>ready,getCanvas:()=>canvas},
         HTMLButtonElement:Node,getComputedStyle:target=>({visibility:target.visible?'visible':'hidden'}),
         mode:'none',panelOpen:false,leftPanelMode:'construction',ARL_MODE:false,blueprintMemory:{summary:null},blueprintCard,renderBlueprintMemory(){},costDisplay:null,
@@ -68,9 +71,13 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
         matchMedia:q=>({matches:q.includes('min-width')?!compact:compact}),startNycConstructionSurvey(){},clearStationHover(){},drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
         updateDataSource(name){work.push(['overlay',name]);},updateDraftOptionsToggle(){},
         updateDrawingUIState(){root.dataset.tool=context.mode;stop.setAttribute('aria-pressed',String(context.mode==='place-station'&&!unpressedStop));track.setAttribute('aria-pressed',String(context.mode==='draw-track'&&!unpressedTrack));if(movedFocus&&(path!=='[data-next]'||afterInitial))external.focus();},
+        NYC_MODE:city==='new-york',CAREER_MODE:false,RUSH_MODE:false,ordinaryResetComplete:false,
+        uiContainer:root,catchmentDemand:{source:'unavailable'},nextBangkokDemandRetry:0,bangkokDemandRetry:undefined,
+        simulationWorker:{postMessage(message){work.push(JSON.parse(JSON.stringify(message)));}},
+        renderFirstService(){context.retrying();},
         practiceMarkers:[],preview(){},launch(){return {built:true};},focusLog,work};
     const code=layerVisibility+'\n'+intro+'\n'+get('practicePinsAreDecorative')+'\n'+get('setMode')+'\n'+get('dispatchAction')+
-        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});globalThis.afterStop=()=>{setMode('none');service.update({step:firstStep,progress:16,connected:false});};";
+        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});globalThis.afterStop=()=>{setMode('none');service.update({step:firstStep,progress:16,connected:false});};globalThis.retrying=()=>service.update({step:firstDispatchStep(retryGoal,false,'bangkok-retrying'),progress:50,connected:true});";
     vm.runInNewContext(ts.transpile(code,{target:ts.ScriptTarget.ES2022}),context);
     if(path==='[data-next]'){
         const first=root.querySelector('[data-manual]');
@@ -84,8 +91,9 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
     assert.equal(origin.visible,true);
     if(focusInside)origin.focus();else external.focus();
     origin.onclick({currentTarget:origin,detail,isTrusted:trusted});
+    if(retryCase)origin.onclick({currentTarget:origin,detail,isTrusted:trusted});
     for(const notify of observer)notify();
-    return {path,focus:active.name,focusLog,focusOptions,mode:context.mode,panel:root.dataset.panel,
+    return {path,retryAria:origin.getAttribute('aria-disabled'),retryDisabled:origin.disabled,focus:active.name,focusLog,focusOptions,mode:context.mode,panel:root.dataset.panel,
         stopPressed:stop.attrs['aria-pressed'],trackPressed:track.attrs['aria-pressed'],nextLabel:origin.textContent,starterHidden:root.querySelector('first-dispatch')?.hidden??null,work};
 }
 test('owned keyboard Build my own hands focus to visible pressed Stop only after entering placement',()=>{
@@ -131,4 +139,18 @@ test('the live next tool does not steal moved, refused, parked, untrusted, or un
     assert.equal(run({parked:true}).focus,'Resume track');
     assert.equal(run({parked:true}).mode,'none');
     for(const flags of [{trusted:false},{hiddenTrack:true},{disabledTrack:true},{unpressedTrack:true}])assert.equal(run(flags).focus,'BODY');
+});
+
+test('the live Retry preserves keyboard focus and ignores repeated pending or untrusted activations',()=>{
+    const trusted=simulate('[data-next]',{retryCase:true});
+    assert.equal(trusted.focus,'Current next step');
+    assert.equal(trusted.nextLabel,'Retrying…');
+    assert.equal(trusted.retryAria,'true');assert.equal(trusted.retryDisabled,false);
+    assert.deepEqual(trusted.work.filter(row=>row.type),[{type:'RETRY_BANGKOK_DEMAND',payload:{request:1}}]);
+    assert.equal(trusted.mode,'none');
+    const untrusted=simulate('[data-next]',{retryCase:true,trusted:false});
+    assert.equal(untrusted.retryAria,null);assert.equal(untrusted.work.filter(row=>row.type).length,0);
+    assert.equal(untrusted.nextLabel,'Retry passenger data');
+    const foreign=simulate('[data-next]',{retryCase:true,focusInside:false});
+    assert.equal(foreign.focus,'Map layers');assert.equal(foreign.retryAria,'true');
 });
