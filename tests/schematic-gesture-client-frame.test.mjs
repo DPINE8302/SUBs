@@ -46,7 +46,7 @@ function fixture(city){
     const frame=()=>uiContainer.dataset.panel==='open'?small:large;
     const options={setAttribute:noop,focus(){document.activeElement=options;}},
         detail={getBoundingClientRect:()=>({top:80}),focus(){document.activeElement=detail;}};
-    const document={activeElement:options,getElementById:()=>detail};
+    const document={activeElement:options,getElementById:()=>detail,querySelector:()=>null};
     const leftPanelContainer={querySelector:()=>null,contains:el=>el===detail};
     const panel={scrollTop:0,getBoundingClientRect:()=>({top:45})};
     let dpr=1;

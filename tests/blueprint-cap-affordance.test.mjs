@@ -22,6 +22,7 @@ const code=ts.transpile([
     part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
     part('function handleFinishLineClick(', 'function handleCancelDrawClick('),
     part('function clearStationHover(){','// --- INITIALIZATION ---'),
+    part('function draftOptionsOpen(){','function showPanel('),
     part('    handlePicker.onchange=()=>{','    handleControls.querySelector<HTMLButtonElement>'),
     'globalThis.behavior={updateCostDisplay,onMapMouseMove,onMapClick,handleUndoPointClick,handleRedoPointClick,handleFinishLineClick};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -36,7 +37,7 @@ function fixture(city,layout){
     const effects=[],paid=[],survey=[],canvas={style:{}},handlePicker=get('[data-draft-handle]');
     const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
         NYC_MODE:city==='new-york',nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
-        mode:'draw-track',drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
+        mode:'draw-track',leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
         constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),lines:fc([]),SNAP_THRESHOLD:15,
         matchMedia:()=>({matches:true}),costDisplay:get('cost'),modeHint:get('inspectorStatus'),mapHint:get('visibleStatus'),
@@ -77,6 +78,7 @@ for(const [city,layout,expected] of [['bangkok',blueCorridorLayout(),52942177],[
         fx.onMapMouseMove(extension);assert.equal(f.guide().features.length,0);
         assert.match(f.status(),/500-point limit/);
         f.handlePicker.value='499';f.handlePicker.onchange();
+        assert.equal(ctx.document.querySelector('[data-draft-remove-handle]').hidden,true);
         assert.match(f.status(),/Tap the new position for handle 500/);assert.equal(f.price(),String(expected));
         fx.onMapMouseMove(extension);assert.equal(f.guide().features.length,0);
         fx.onMapClick(extension);

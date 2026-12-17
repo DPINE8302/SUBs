@@ -37,15 +37,21 @@ export function serviceObjective(network: Network, riders: number, running: bool
 export type ServiceObjective=ReturnType<typeof serviceObjective>;
 
 /** A briefing action reflects the actual worker/UI state, not a clicked button. */
-export function firstDispatchStep(goal:ServiceObjective,running:boolean,passengerDataUnavailable:boolean|'bangkok'=false){
+export function firstDispatchStep(goal:ServiceObjective,running:boolean,
+    passengerAccess:boolean|'bangkok'|{mappedStops:0|1}=false){
     if(goal.stage==='stations')return {action:'stop',button:'Place a station',status:'Set two stops',detail:'Choose Stop, then click or tap the map.'} as const;
     if(goal.stage==='track')return {action:'track',button:'Draw a track',status:'Link your stops',detail:'Snap both ends to stations, then select Finish.'} as const;
     if(goal.stage==='complete')return {action:'inspect',button:'Inspect service',status:'Commuter service achieved',detail:goal.detail} as const;
-    if(goal.stage==='service'&&passengerDataUnavailable==='bangkok')return {
+    if(goal.stage==='service'&&passengerAccess==='bangkok')return {
         action:running?'pause':'run',button:running?'Pause':'Run service',
         status:'Bangkok passenger data unavailable',detail:'Trains can still run. First-rider goals need mapped passenger data.'
     } as const;
-    if(goal.stage==='service'&&passengerDataUnavailable)return {
+    if(goal.stage==='service'&&typeof passengerAccess==='object'){
+        const coverage=passengerAccess.mappedStops===0?'No served stops have mapped passenger access.':'Only one served stop has mapped passenger access.';
+        return {action:running?'pause':'run',button:running?'Pause':'Run service',
+            status:'Too few covered stops',detail:coverage+' At least two are needed for modeled rail trips. Trains can still run.'} as const;
+    }
+    if(goal.stage==='service'&&passengerAccess)return {
         action:running?'pause':'run',button:running?'Pause':'Run service',
         status:'NYC commute data unavailable',detail:'You can still run trains. First-rider goals require commute data.'
     } as const;

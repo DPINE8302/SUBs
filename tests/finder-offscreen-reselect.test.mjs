@@ -21,6 +21,7 @@ const code=ts.transpile([
     'constructor(){this.canvas=canvas;',
     part(renderer,"        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'"),'}',
     part(renderer,'    private moving(){','    private observer:ResizeObserver'),
+    part(renderer,'    invalidateCapturedTap(){','    private relative('),
     part(renderer,'    private resetView(){','    setCityBuildings(data:'),
     part(renderer,'    private paddedFitRect(','    private compactServiceCameraBlocker('),
     part(renderer,'    fitBounds(bounds:','    addMarker('),
