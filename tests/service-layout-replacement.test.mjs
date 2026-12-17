@@ -4,13 +4,14 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {stationServiceContext,activeStationService} from '../station-service-context.ts';
+import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {createDraftWriteGuard,loadDraft,normalizeLayout} from '../scenario-storage.ts';
 import {MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize} from '../service-fleet.ts';
 
 const src=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const part=(start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return src.slice(a,b);};
 const state=[
- 'let simulationRevision=1,selectedLineId=1,routePanelSignature="",renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
+ 'let simulationRevision=1,confirmedServiceRevision=-1,selectedLineId=1,routePanelSignature="",renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
  'let lines,stations,nextLineId,nextStationId,lastProgressSave,lastSavedTimestamp,savedMinute;',
  'let suppressSave=false,panelOpen=true,leftPanelMode="route-details",estimateFare={};',
  'let stationQueueObservation=null,stationService=null,selectedStationId=null;',
@@ -23,7 +24,7 @@ const output=ts.transpile([state,
  part('function changeFleet(', 'function recordRushResult('),
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
- 'globalThis.probe={adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();},observeCrew(counts,revision){serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -54,7 +55,7 @@ function fixture(){
  };
  const ctx={routeDetailsPanel,normalizeLayout,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget:5e9},
   simulationWorker:{postMessage:m=>messages.push(JSON.parse(JSON.stringify(m)))},
-  stationServiceContext,activeStationService,map:null,uiContainer:{dataset:{}},
+  stationServiceContext,activeStationService,sandboxCrewReadout,map:null,uiContainer:{dataset:{}},
   inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
   updateDataSource:noop,refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
   invalidateTrip:noop,setSelectedLine:noop,updateRidershipVisibility:noop,renderRush:noop,renderFareComparison:noop,updateFundingDisplay:noop,
@@ -75,12 +76,17 @@ function fixture(){
 test('a same-ID/same-vertex-count import edits the replacement service even before the worker rerenders',()=>{
  const fx=fixture(),before=sample(2,120,'Before'),after=sample(5,360,'Replacement');
  fx.adopt(before);
+ fx.observeCrew({1:{active:2,retiring:0}},1);
+ assert.equal(fx.node('[data-fleet-cost]').textContent,'$250');
  const oldPlus=fx.node(plus),oldInterval=fx.node(interval);
  oldPlus.focus();
  fx.node('.departure-log').open=true;
  fx.load(after);
  assert.equal(fx.routeDetailsPanel.rebuilds,2,'redraw pending topology without awaiting worker acknowledgment');
  assert.match(fx.node('[data-queues]').innerHTML,/Waiting counts update/);
+ assert.equal(fx.node('[data-fleet-cost]').textContent,'—','stale same-ID crew is unavailable until a matching tick');
+ fx.observeCrew({1:{active:5,retiring:0}},2);
+ assert.equal(fx.node('[data-fleet-cost]').textContent,'$625');
  assert.equal(fx.document.activeElement,fx.node(plus));
  assert.equal(fx.stored().layout.lines[0].properties.fleet,5);
  oldPlus.onclick();

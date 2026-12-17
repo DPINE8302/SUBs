@@ -42,6 +42,7 @@ import {TOGGLE_LAYERS,DISMISS_LAYERS,pickLayerFocus,visibleLayerControl} from '.
 import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
 import type { DispatchAction, StarterResult } from './first-service';
 import {terminalSummary,departureTiming} from './dispatch-summary';
+import {sandboxCrewReadout} from './sandbox-crew-readout';
 import type {DispatchReliability} from './dispatch-summary';
 import {manualSaveKey,manualSaveMessage} from './save-shortcut';
 import type {SaveOutcome} from './save-shortcut';
@@ -129,6 +130,9 @@ type ServiceStats={active:number;retiring:number;headway?:number|null;platformWa
     dispatchReliability?:DispatchReliability;
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
+// SERVICE_STATE has no revision. Trust it for crew rates only once an actual
+// TICK confirms this layout; older messages precede that tick on the worker port.
+let confirmedServiceRevision=-1;
 let routePanelSignature = '';
 let renderedServiceId:number|string|null=null;
 let mapQueueSignature = '';
@@ -1849,7 +1853,7 @@ function handleExportScenario() {
         lines: lines.features,
         stations: stations.features,
     };
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(scenario, null, 2));
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(scenario));
     const downloadAnchorNode = document.createElement('a');
     downloadAnchorNode.setAttribute("href", dataStr);
     downloadAnchorNode.setAttribute("download", 'Metro-Atlas-'+ACTIVE_CITY+'-scenario.json');
@@ -2609,7 +2613,10 @@ function renderRouteDetailsPanel() {
     const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
     const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
     const count = fleetSize(line.properties.fleet);
-    const running = serviceCounts[String(line.id)] ?? {active:0,retiring:0};
+    const observedService=serviceCounts[String(line.id)];
+    const running=observedService??{active:0,retiring:0};
+    const sandboxCrew=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
+        ? sandboxCrewReadout(simulationRevision,confirmedServiceRevision,observedService,formatNumber) : null;
     const activeLine = stationsOnLine.length >= 2;
     const setText = (selector: string, text: string) => {
         const element = container.querySelector(selector);
@@ -2626,7 +2633,7 @@ function renderRouteDetailsPanel() {
     setText('[data-fleet-target]', activeLine ? String(count) : '—');
     setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' :
         `${running.active} dispatched${running.retiring ? ` · ${running.retiring} withdrawing` : ''}${isPlaying ? '' : ' · paused'}`);
-    setText('[data-fleet-message]', running.retiring ? fleetChangeMessage : '');
+    setText('[data-fleet-message]', sandboxCrew?(activeLine?sandboxCrew.message:''):(running.retiring?fleetChangeMessage:''));
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
     servicePicker.disabled=!activeLine;
@@ -2649,7 +2656,8 @@ function renderRouteDetailsPanel() {
     }).join('')||'<p class="mode-hint">No terminal departures measured yet.</p>';
     if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
 
-    setText('[data-fleet-cost]', activeLine ? '$' + formatNumber(count * (CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR)) : '—');
+    const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
+    setText('[data-fleet-cost]', !activeLine?'—':sandboxCrew?.rate??('$'+formatNumber(count*plannedCrewRate)));
     setText('[data-line-riders]',formatNumber(lineRidership[String(line.id)] ?? 0));
     const counts=inspectorTelemetry?.line?.id===line.id?inspectorTelemetry.line.byStation:{};
     const countAt=(id:string|number)=>{const c=counts[String(id)];return c?c.boarded+c.alighted:0;};
@@ -3934,6 +3942,7 @@ function initSimulationWorker() {
             stationRidership = dailyStationRidership;
             lineRidership = dailyLineRidership;
             serviceCounts = payload.services ?? {};
+            confirmedServiceRevision=payload.revision;
             
             replaceStationQueueObservation({revision:payload.revision,counts:stationQueues});
             if(panelOpen&&leftPanelMode==='station-details')renderStationDetails();

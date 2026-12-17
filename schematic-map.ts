@@ -1,5 +1,5 @@
 import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox,type GroundRect,type LonLat} from './city-camera';
-import {mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
+import {fittedTerminalBottom,mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
@@ -665,11 +665,16 @@ export class SchematicMap {
     }
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
         const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
+        const canvasBox=this.canvas.getBoundingClientRect();
+        const ui=this.host.ownerDocument.getElementById('ui-container');
+        const landscapeBottom=ui?.dataset.panel==='open'&&(this.routeFitTerminals||ui.dataset.inspector==='station-details')?
+            fittedTerminalBottom(canvasBox,ui.querySelector('#map-inspector')?.getBoundingClientRect(),
+                ui.querySelector('.transit-dock')?.getBoundingClientRect(),viewport.bottom):viewport.bottom;
         const candidates:MapLabel[]=[];
-        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo)=>{
+        const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo,bottomLimit?:number)=>{
             if(!text||!Number.isFinite(location[0])||!Number.isFinite(location[1]))return;
             const center=this.project(location);
-            if(center.x<viewport.left||center.x>viewport.right||center.y<viewport.top||center.y>viewport.bottom)return;
+            if(center.x<viewport.left||center.x>viewport.right||center.y<viewport.top||center.y>(bottomLimit??viewport.bottom))return;
             const font=(priority>=80||kind==='district-label'?'750':kind==='station-label'?'650':'600')+' 11px system-ui,sans-serif';
             const keyWidth=font+'\n'+text;
             let measured=this.labelWidths.get(keyWidth);
@@ -678,7 +683,7 @@ export class SchematicMap {
                 ctx.font=font;measured=ctx.measureText(text).width+14;this.labelWidths.set(keyWidth,measured);
             }
             const width=Math.ceil(Math.min(200,w*.49,measured));
-            candidates.push({key,text,kind,priority,center,station,width,height:kind==='station-label'||kind==='journey-label'?20:18});
+            candidates.push({key,text,kind,priority,center,station,bottomLimit,width,height:kind==='station-label'||kind==='journey-label'?20:18});
         };
         for(const [name,c] of ACTIVE_CITY==='new-york'?NYC_LABELS:LABELS)
             collect('district:'+name,name,c,'district-label',25);
@@ -696,7 +701,7 @@ export class SchematicMap {
             const state=this.state(layer,f),coords=f.geometry.coordinates;
             // Protect only actual named stations at the ends of the fitted service.
             const terminal=this.routeFitTerminals?.points.some(p=>p[0]===coords[0]&&p[1]===coords[1]);
-            collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords);
+            collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords,terminal||state.selected?landscapeBottom:undefined);
         }
         // The first-run plan uses the already bundled starter geometry and names.
         // Proposed stops are display-only: they are not part of station picking.
@@ -705,11 +710,11 @@ export class SchematicMap {
             if(f.geometry.type!=='Point')continue;
             collect('proposal:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',37);
         }
-        const canvasBox=this.canvas.getBoundingClientRect(),zoom=this.zoom.getBoundingClientRect();
+        const zoom=this.zoom.getBoundingClientRect();
         const relativeRect=(r:DOMRect):LabelBounds=>({left:r.left-canvasBox.left,top:r.top-canvasBox.top,right:r.right-canvasBox.left,bottom:r.bottom-canvasBox.top});
         const obstacles:LabelBounds[]=annotationRects.map(([left,top,right,bottom])=>({left,top,right,bottom}));
         if(zoom.width&&zoom.height)obstacles.push(relativeRect(zoom));
-        if(this.routeFitTerminals){
+        if(this.routeFitTerminals||landscapeBottom>viewport.bottom){
             const credit=this.credit.getBoundingClientRect();
             if(credit.width>6&&credit.height>4){
                 const r=relativeRect(credit);
@@ -717,7 +722,6 @@ export class SchematicMap {
                 obstacles.push({left:r.left+3,right:r.right-3,top:r.top+2,bottom:r.bottom-2});
             }
         }
-        const ui=this.host.ownerDocument.getElementById('ui-container');
         // Protect only the visible rectangles of the console, leaving the canvas interactive below them.
         obstacles.push(...this.consoleObstacles(ui));
         for(const el of this.markers.keys()){
