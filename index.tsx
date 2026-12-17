@@ -3020,11 +3020,22 @@ function renderRouteDetailsPanel() {
             const byPosition=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
             const all=[...new Set(line.geometry.coordinates.map(c=>byPosition.get(c.join(','))).filter(Boolean))];
             const calls=line.properties.sharedWith&&all.length>2?[all[0],all.at(-1)!]:all;
-            attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:()=>{
+            attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:event=>{
                 if(station.id===undefined||!map)return;
+                const source=event.currentTarget;
+                const ownsFocus=event.isTrusted&&event.detail===0&&source instanceof HTMLButtonElement&&
+                    panelOpen&&leftPanelMode==='route-details'&&selectedLineId===line.id&&container.contains(source)&&
+                    document.activeElement===source&&visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible';
                 if(!stationsToggle.checked){stationsToggle.checked=true;handleLayerToggle();}
                 selectStationForInspection(station.id);
                 setLeftPanelMode('station-details');renderStationDetails();
+                const active=document.activeElement;
+                if(ownsFocus&&panelOpen&&leftPanelMode==='station-details'&&selectedStationId===station.id&&
+                    (active===null||active===document.body||active===source)){
+                    const heading=stationDetailsPanel.querySelector<HTMLElement>('[data-station-heading]');
+                    if(heading&&visibleLayerControl(heading)&&getComputedStyle(heading).visibility==='visible')
+                        heading.focus({preventScroll:true});
+                }
                 const [lng,lat]=station.geometry.coordinates;const phone=matchMedia('(max-width:700px)').matches;
                 requestAnimationFrame(()=>{map.resize?.();map.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});});
             }})),line.properties.color);
@@ -4709,6 +4720,8 @@ function initSimulationWorker() {
         const { type, payload } = e.data;
         if (type === 'CHECKPOINT') {
             if (payload.revision !== simulationRevision) return;
+            if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
+                updateJourneyAge();
             simulationProgress = normalizeProgress(payload.progress);
             updateProgressDisplay();
             if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
