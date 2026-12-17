@@ -138,3 +138,304 @@ html.atlas-console[data-map-paper=day]{
 .atlas-console :is(.station-finder,.sf-pick,.sf-plan,.sf-heading button,.sf-status,.station-finder input,.ap-menu button,.network-print-dialog){font-family:var(--ap-font)!important}
 .atlas-console #map-inspector .ac-work-jumps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
 .atlas-console #map-inspector .panel-content .ac-work-jumps button{min-width:0;padding:4px 1px;text-align:center;font:600 10px var(--ap-font)}
+
+/* Dispatch rail: tool names stay visible while working; the map owns the rest of the screen.
+   Keep these rules on the original control nodes so their focus/ARIA and handlers carry through. */
+html.atlas-console{
+ --atlas-control:44px;
+ --atlas-ready:#bbebcd;
+ --atlas-ready-ink:#122c22;
+ --atlas-selected:#235e50;
+ --atlas-panel-shadow:0 6px 20px #0004;
+}
+html.atlas-console[data-map-paper="day"]{
+ --atlas-ready:#215847;
+ --atlas-ready-ink:#fff;
+ --atlas-selected:#215847;
+ --atlas-panel-shadow:0 6px 18px #25382d22;
+}
+html.atlas-console #ui-container .transit-dock :is(button,#layers-trigger):is([aria-pressed="true"],[aria-expanded="true"]){
+ color:#fff;background:var(--atlas-selected);border-color:var(--atlas-ready);box-shadow:none;
+}
+html.atlas-console :is(.transit-dock,.ap-utilities,.ai-camera,.ac-status,#map-inspector,.ap-menu,.station-finder) :is(button,a,select,input,summary):focus-visible{
+ outline:2px solid var(--ap-focus)!important;outline-offset:-2px;
+}
+.atlas-console .ac-start .ac-eyebrow{color:var(--ap-up);letter-spacing:.135em}
+.atlas-console .ac-start{background:var(--ap-solid);border-top:2px solid var(--atlas-ready);box-shadow:var(--atlas-panel-shadow)}
+.atlas-console .ac-start-actions [data-commission]{color:var(--atlas-ready-ink);background:var(--atlas-ready);border-color:var(--atlas-ready)}
+.atlas-console .ac-start-actions [data-manual]:hover,.atlas-console .ac-start-head button:hover{background:var(--ap-inset)}
+html.atlas-console #ui-container .ac-status .play-controls button{color:var(--ap-ink)}
+html.atlas-console #ui-container .ac-status .play-controls .ops-running{color:#142b20}
+html.atlas-console #ui-container .ap-utilities .ap-util:not([hidden]):not(.station-find-trigger){width:var(--atlas-control);min-width:var(--atlas-control);height:var(--atlas-control);min-height:var(--atlas-control)}
+html.atlas-console #ui-container .ap-utilities .ap-util{border-radius:6px}
+html.atlas-console #ui-container .ai-camera button{color:var(--ap-ink);background:var(--ap-solid);border:1px solid var(--ap-rule);border-radius:6px}
+html.atlas-console #ui-container .ai-camera button[aria-pressed="true"]{background:var(--atlas-selected);color:#fff;border-color:var(--atlas-ready)}
+.atlas-console .station-finder{background:var(--ap-solid);color:var(--ap-ink);border:1px solid var(--ap-rule);border-radius:9px;box-shadow:var(--atlas-panel-shadow)}
+.atlas-console .station-finder :is(.sf-heading small,.sf-status,footer){color:var(--ap-sub)}
+.atlas-console .station-finder :is(.sf-close,input){background:var(--ap-raised);color:var(--ap-ink);border:1px solid var(--ap-rule)}
+.atlas-console .station-finder .sf-close{width:44px;height:44px}
+.atlas-console .station-finder input:focus-visible{outline-color:var(--ap-focus)}
+.atlas-console .station-finder [role="option"]{min-height:44px;align-content:center}
+.atlas-console .station-finder [role="option"]:hover{background:var(--ap-raised);color:var(--ap-ink)}
+.atlas-console .station-finder [aria-selected="true"]{background:var(--atlas-selected);color:white;border-color:var(--atlas-ready)}
+.atlas-console #map-inspector .panel-content :is(.tool-grid button, .sf-pick, .sf-plan, .fleet-picker select, .ai-nearby button){min-height:44px}
+.atlas-console #map-inspector .panel-content :is(.journey-leg button,.construction-quote){min-height:44px}
+.atlas-console #map-inspector .panel-content .route-chooser select{max-width:73%}
+.atlas-console #map-inspector .panel-content .ac-work-jumps button{min-height:44px;font-size:11px}
+.atlas-console #map-inspector .panel-content .ac-stop{flex-basis:44px;min-height:46px;padding-inline:3px}
+html.atlas-console #ui-container #map-inspector .map-dismiss{width:44px;min-height:44px;height:44px}
+html.atlas-console #ui-container #map-inspector .ac-panel-bar{height:45px;padding-inline:48px}
+.atlas-console #ui-container #map-inspector .ac-panel-bar small{font-size:13px}
+
+@media(min-width:701px){
+ html.atlas-console{--atlas-dock-base:60px;--atlas-dock-h:54px;--atlas-utility-end:248px}
+ html.atlas-console #ui-container .subway-masthead{right:var(--atlas-utility-end)}
+ html.atlas-console #ui-container .ac-city-trigger{height:var(--atlas-control);padding:0 9px;gap:7px;border-radius:6px}
+ html.atlas-console #ui-container .ac-city-trigger b{font-size:12px}
+ html.atlas-console #ui-container .ac-city-trigger .ac-wordmark{font-size:13px}
+ html.atlas-console #ui-container .ap-utilities .station-find-trigger:not([hidden]){width:var(--atlas-control);min-width:var(--atlas-control);height:var(--atlas-control);min-height:var(--atlas-control)}
+ html.atlas-console #ui-container .ap-menu,html.atlas-console #ui-container #network-layers{top:calc(max(10px,env(safe-area-inset-top)) + 50px)}
+ html.atlas-console #ui-container .transit-dock,html.atlas-console body #ui-container:not([data-experience="rush"])[data-panel=open][data-inspector=route-details] .transit-dock{
+   bottom:var(--atlas-dock-base);height:var(--atlas-dock-h);box-sizing:border-box;width:max-content;max-width:calc(100% - 20px);padding:4px;gap:4px;
+   border:1px solid var(--ap-rule);border-radius:8px;background:var(--ap-solid);box-shadow:var(--atlas-panel-shadow);
+ }
+ html.atlas-console #ui-container .transit-dock :is(button,#layers-trigger){
+   width:auto;height:var(--atlas-control);min-height:var(--atlas-control);min-width:var(--atlas-control);
+   display:flex;align-items:center;justify-content:center;flex:none;gap:6px;padding:0 9px;
+   border:1px solid transparent;border-radius:5px;background:transparent;box-shadow:none;
+   color:var(--ap-ink);font:650 12px/1 var(--ap-font);
+ }
+ html.atlas-console #ui-container .transit-dock button span{
+   position:static;clip-path:none;width:auto;height:auto;overflow:visible;
+ }
+ html.atlas-console #ui-container .transit-dock :is(button,#layers-trigger):hover{background:var(--ap-raised)}
+ html.atlas-console #ui-container .transit-dock #service-dock{margin-left:10px!important}
+ html.atlas-console #ui-container .transit-dock #service-dock::before{
+   content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:1px;background:var(--ap-rule);pointer-events:none;
+ }
+ html.atlas-console #ui-container .transit-dock button:is(:hover,:focus-visible)::after{display:none}
+ html.atlas-console #ui-container .ac-status{height:45px}
+ html.atlas-console #ui-container .ac-status .hud{height:45px}
+ .atlas-console .ac-status .ap-pod{height:45px;border-radius:6px}
+ html.atlas-console #ui-container .ac-status .ap-pod .play-controls button,
+ html.atlas-console #ui-container .ac-status .ap-pod .playback-trigger{height:44px;min-height:44px;min-width:44px}
+ html.atlas-console #ui-container .map-actions,html.atlas-console #ui-container .ac-start{bottom:calc(var(--atlas-dock-base) + var(--atlas-dock-h) + 9px)}
+ html.atlas-console #ui-container .ac-start{width:296px}
+ html.atlas-console #ui-container .ac-start-actions :is(button,[data-commission]){min-height:44px}
+ html.atlas-console #ui-container #map-inspector,
+ html.atlas-console #ui-container[data-panel=open][data-inspector] #map-inspector{max-height:calc(100dvh - var(--atlas-dock-base) - var(--atlas-dock-h) - 24px)}
+ html.atlas-console #ui-container #map-inspector .panel-content,
+ html.atlas-console #ui-container #map-inspector:has(#station-details-panel.active) .panel-content{inset:53px 11px 10px}
+ html.atlas-console #ui-container .ai-camera button{width:44px;min-height:44px}
+}
+@media(min-width:701px) and (max-width:1099px){
+ html.atlas-console{--atlas-utility-end:198px}
+ html.atlas-console:has(.station-find-trigger[data-compact-ready]){--atlas-utility-end:248px}
+}
+@media(max-width:700px){
+ html.atlas-console{
+   --atlas-status-h:48px;--atlas-tools-h:54px;
+   --atlas-stack:calc(var(--atlas-status-h) + var(--atlas-tools-h) + env(safe-area-inset-bottom));
+   --atlas-sheet-h:clamp(220px,46dvh,385px);
+   --atlas-sheet-cap:calc(100dvh - var(--atlas-stack) - max(58px,calc(env(safe-area-inset-top) + 54px)));
+   --atlas-sheet-real:min(var(--atlas-sheet-h),var(--atlas-sheet-cap));
+ }
+ html.atlas-console #ui-container .ap-utilities{right:max(7px,env(safe-area-inset-right));gap:3px;top:max(7px,env(safe-area-inset-top))}
+ html.atlas-console #ui-container .ac-city-trigger{height:44px;gap:5px;padding-inline:7px;border-radius:6px;white-space:nowrap}
+ html.atlas-console #ui-container .ac-city-trigger .ac-mark{width:23px;height:23px;flex:0 0 23px}
+ html.atlas-console #ui-container .ac-city-trigger .ac-wordmark{font-size:13px}
+ html.atlas-console #ui-container .ac-city-trigger>b{font-size:11px}
+ html.atlas-console #ui-container .ac-city-trigger>svg{width:12px}
+ html.atlas-console #ui-container .subway-masthead{left:max(7px,env(safe-area-inset-left));top:max(7px,env(safe-area-inset-top))}
+ html.atlas-console #ui-container .ap-menu,html.atlas-console #ui-container #network-layers{top:calc(max(7px,env(safe-area-inset-top)) + 50px);max-height:calc(100dvh - var(--atlas-stack) - 64px);overflow:auto}
+ html.atlas-console #ui-container .ap-menu button{min-height:44px}
+ html.atlas-console #ui-container #network-layers{width:min(268px,calc(100vw - 14px))}
+ html.atlas-console #ui-container #network-layers .layer-toggle{min-height:44px;align-items:stretch;gap:2px}
+ html.atlas-console #ui-container #network-layers .layer-toggle>label:first-child{display:flex;align-items:center;flex:1;padding:0 5px}
+ html.atlas-console #ui-container #network-layers .layer-toggle .switch{width:44px;height:auto;flex:0 0 44px;display:grid;place-items:center;cursor:pointer}
+ html.atlas-console #ui-container #network-layers .switch input{width:18px;height:18px}
+ html.atlas-console #ui-container .ac-status{height:calc(var(--atlas-status-h) + env(safe-area-inset-bottom))}
+ html.atlas-console #ui-container .ac-status .hud{height:var(--atlas-status-h);gap:2px}
+ html.atlas-console #ui-container .ac-status .hud>span:not(#time-display){padding-inline:clamp(4px,1.8vw,10px)}
+ html.atlas-console #ui-container .ac-status .play-controls button,
+ html.atlas-console #ui-container .ac-status .playback-trigger{min-width:44px;min-height:44px;height:44px}
+ html.atlas-console #ui-container .ac-status .playback-control{margin-inline:0 3px}
+ html.atlas-console #ui-container .ac-status .playback-options{left:clamp(-76px, -18vw, -60px)}
+ html.atlas-console #ui-container .transit-dock{
+   bottom:calc(var(--atlas-status-h) + env(safe-area-inset-bottom));height:var(--atlas-tools-h);box-sizing:border-box;
+ }
+ html.atlas-console #ui-container .transit-dock :is(button,#layers-trigger){min-height:46px;font-size:11px}
+ html.atlas-console #ui-container .transit-dock #service-dock{border-left:1px solid var(--ap-rule)}
+ html.atlas-console #ui-container .transit-dock :is(button,#layers-trigger):is([aria-pressed="true"],[aria-expanded="true"]){border-color:var(--atlas-ready)}
+ html.atlas-console #ui-container #map-inspector{bottom:calc(var(--atlas-stack) + 5px);height:var(--atlas-sheet-real);max-height:var(--atlas-sheet-cap)}
+ html.atlas-console #ui-container #map-inspector .inspector-tabs{top:50px}
+ html.atlas-console #ui-container #map-inspector .inspector-tabs button{min-height:44px}
+ html.atlas-console #ui-container #map-inspector .panel-content{inset:105px 11px 9px}
+ html.atlas-console #ui-container #map-inspector:has(#station-details-panel.active) .panel-content{inset:52px 10px 8px}
+ html.atlas-console #ui-container[data-panel=open] #map-inspector:has(#station-details-panel.active){height:clamp(208px,33dvh,282px)}
+ html.atlas-console #ui-container .map-actions,html.atlas-console #ui-container .ac-start{bottom:calc(var(--atlas-stack) + 7px)}
+ html.atlas-console #ui-container .map-action-row{flex-wrap:wrap}
+ html.atlas-console #ui-container .ac-start{width:min(320px,calc(100vw - 16px));padding:8px 11px 11px}
+ html.atlas-console #ui-container .ac-start h1{font-size:clamp(21px,5.6vw,26px);margin:0 0 5px}
+ html.atlas-console #ui-container .ac-start-head button{width:44px;height:44px}
+ html.atlas-console #ui-container .ac-start-actions button{min-height:44px}
+ html.atlas-console #ui-container .ac-start .ac-itinerary{margin:8px 0 10px}
+ html.atlas-console #ui-container .ai-camera{top:calc(max(7px,env(safe-area-inset-top)) + 50px);right:max(7px,env(safe-area-inset-right));bottom:auto;gap:4px}
+ html.atlas-console #ui-container .ai-camera button{width:44px;min-height:44px}
+ html.atlas-console body:has(#ui-container[data-inspector=route-details][data-panel=open]) #map{
+   bottom:calc(var(--atlas-stack) + 5px + var(--atlas-sheet-real));
+ }
+ html.atlas-console body #map .atlas-credit,html.atlas-console body:has(#ui-container[data-panel=open]) #map .atlas-credit{
+   left:7px;right:auto;top:calc(max(7px,env(safe-area-inset-top)) + 50px);bottom:auto;max-width:none;white-space:nowrap;
+ }
+ html.atlas-console #ui-container .ai-map-banner{
+   top:calc(max(7px,env(safe-area-inset-top)) + 50px);right:56px;max-width:calc(100% - 64px);
+ }
+ html.atlas-console #ui-container .ai-map-banner button{min-width:44px;min-height:44px}
+ @media(max-height:500px){
+   html.atlas-console{--atlas-sheet-h:clamp(166px,58dvh,250px)}
+   html.atlas-console #ui-container .ai-camera{grid-template-columns:repeat(2,44px)}
+   html.atlas-console #ui-container .ai-map-banner{right:103px;max-width:calc(100% - 111px)}
+   html.atlas-console #ui-container #map-inspector .ac-panel-bar{height:44px}
+   html.atlas-console #ui-container #map-inspector .inspector-tabs{top:47px}
+   html.atlas-console #ui-container #map-inspector .panel-content{top:101px}
+ }
+}
+/* The station finder used to refuse compact widths at runtime.
+   Expose on compact UI only when the owning module explicitly opts in. */
+@media(max-width:1099px){
+ html.atlas-console #ui-container .ap-utilities .station-find-trigger[data-compact-ready]:not([hidden]){
+   display:grid;width:44px;min-width:44px;height:44px;min-height:44px;
+ }
+}
+@media(max-width:389px){
+ html.atlas-console:has(.station-find-trigger[data-compact-ready]) #ui-container .ac-city-trigger .ac-wordmark{display:none}
+ html.atlas-console:has(.station-find-trigger[data-compact-ready]) #ui-container .ac-city-trigger>i{display:none}
+}
+
+/* Blueprint workspace: preserve DOM/tab order while exposing native radios and the live quote. */
+html.atlas-console #ui-container #construction-options{
+ gap:7px;min-width:0;margin-top:2px;
+}
+html.atlas-console #ui-container #construction-options>.drawing-controls{
+ grid-template-columns:minmax(0,.75fr) minmax(0,1.35fr) minmax(0,1fr);gap:4px;
+ padding:5px;background:var(--ap-inset);border:1px solid var(--ap-rule);border-radius:6px;
+}
+html.atlas-console #ui-container #construction-options>.drawing-controls button{
+ min-width:0;min-height:44px;padding:4px;white-space:normal;line-height:1.15;
+}
+html.atlas-console #ui-container #construction-options>.drawing-controls button:last-child:not(:disabled),
+html.atlas-console #ui-container [data-map-finish]:not(:disabled){
+ color:var(--atlas-ready-ink);background:var(--atlas-ready);border-color:var(--atlas-ready);
+}
+html.atlas-console #ui-container :is(.drawing-controls,.map-action-row) button:disabled{
+ opacity:1;color:var(--ap-sub);background:var(--ap-inset);border-color:var(--ap-rule);cursor:not-allowed;
+}
+html.atlas-console #ui-container #construction-options .ai-blueprint-edit{
+ grid-template-columns:minmax(0,1fr) minmax(68px,max-content);gap:4px;
+}
+html.atlas-console #ui-container #construction-options .ai-blueprint-edit :is(select,button){min-height:44px}
+html.atlas-console #ui-container #construction-options>.construction-quote{
+ margin:2px 0 3px;border-inline-start:3px solid var(--atlas-ready);padding:9px 10px;
+}
+html.atlas-console #ui-container #construction-options>.construction-quote>span{
+ font-size:15px;font-weight:750;letter-spacing:-.014em;line-height:1.25;
+}
+html.atlas-console #ui-container #construction-options>.construction-quote:has([data-water-blocked="true"],[data-over-budget="true"]){border-inline-start-color:#c26b38}
+html.atlas-console #ui-container #construction-options>.construction-quote [data-water-blocked="true"]{color:#ffc281}
+html.atlas-console[data-map-paper="day"] #ui-container #construction-options>.construction-quote [data-water-blocked="true"]{color:#883c18}
+html.atlas-console #ui-container #construction-options>label,
+html.atlas-console #ui-container #construction-options .ai-blueprint-edit label{
+ color:var(--ap-sub);font:700 11px/1.3 var(--ap-font);letter-spacing:.075em;text-transform:uppercase;
+}
+html.atlas-console #ui-container #construction-options>label{margin-top:6px}
+html.atlas-console #ui-container #construction-options .segmented-control{position:relative;min-width:0}
+html.atlas-console #ui-container #construction-options .segmented-control input[type="radio"]{
+ display:block;position:absolute;width:1px;height:1px;opacity:0;clip-path:inset(50%);margin:0;
+}
+html.atlas-console #ui-container #construction-options .segmented-control label{
+ display:grid;place-items:center;min-height:44px;min-width:0;padding:3px;text-wrap:balance;
+ font:650 11px/1.18 var(--ap-font);
+}
+html.atlas-console #ui-container #construction-options .segmented-control input[type="radio"]:focus-visible+label{
+ outline:2px solid var(--ap-focus);outline-offset:-2px;z-index:1;
+}
+html.atlas-console #ui-container #construction-options .ai-elevation{
+ grid-template-columns:44px minmax(36px,1fr) 44px;align-items:center;gap:4px;
+ background:var(--ap-inset);padding:3px;border:1px solid var(--ap-rule);border-radius:5px;
+}
+html.atlas-console #ui-container #construction-options .ai-elevation button{min-width:44px;height:44px}
+html.atlas-console #ui-container #construction-options #elevation-value{
+ color:var(--ap-ink);font:750 16px/1 var(--ap-font);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #ui-container #construction-options #elevation-slider{
+ min-height:42px;margin:0;width:100%;accent-color:var(--ap-up);cursor:ns-resize;
+}
+html.atlas-console #ui-container[data-tool="draw-track"] [data-track-tools]{
+ width:max-content;max-width:100%;padding:4px;box-sizing:border-box;
+ border:1px solid var(--ap-rule);border-radius:8px;background:var(--ap-solid);box-shadow:var(--atlas-panel-shadow);
+}
+html.atlas-console #ui-container[data-tool="draw-track"] [data-map-price]{
+ color:var(--ap-ink);background:var(--ap-inset);border-left:3px solid var(--atlas-ready);
+ min-height:44px;padding:4px 8px;box-sizing:border-box;align-content:center;max-width:100%;
+ font:750 13px/1.15 var(--ap-font);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #ui-container[data-tool="draw-track"] .map-hint{
+ font-size:12px;background:var(--ap-solid);border:1px solid var(--ap-rule);
+}
+html.atlas-console #map-inspector :is(.ai-observed,.ai-nearby) section{row-gap:6px}
+html.atlas-console #map-inspector :is(.ai-observed section>.ai-departures,.ai-observed section>details){
+ padding:8px 9px;background:var(--ap-inset);border:1px solid var(--ap-rule);border-radius:6px;
+}
+html.atlas-console #map-inspector .ai-observed section h4{
+ margin:0 0 2px;padding-bottom:5px;border-bottom:1px solid var(--ap-rule);font-weight:700;
+}
+html.atlas-console #map-inspector .ai-observed summary{min-height:42px;align-content:center;cursor:pointer}
+html.atlas-console #map-inspector :is(.ai-observed,.ai-nearby) :is(.ai-bar,.ai-stat,.ai-vehicle){gap:8px}
+html.atlas-console #map-inspector :is(.ai-observed,.ai-nearby) :is(.ai-bar,.ai-stat,.ai-vehicle) strong{text-align:right}
+html.atlas-console #map-inspector .ai-observed .ai-departures>strong{display:flex;align-items:center;gap:6px;padding-bottom:4px}
+html.atlas-console #ui-container #network-layers .panel-header{
+ min-height:44px;position:relative;padding-right:46px;
+}
+html.atlas-console #ui-container #network-layers .panel-header .ai-layer-close{
+ width:44px;min-height:44px;right:0;top:0;
+}
+@media(min-width:701px){
+ html.atlas-console{--desk:clamp(283px,24vw,346px)}
+ html.atlas-console #ui-container #map-inspector,html.atlas-console #ui-container[data-panel=open][data-inspector] #map-inspector{width:var(--desk)}
+}
+@media(max-width:700px){
+ html.atlas-console #ui-container[data-tool="draw-track"] [data-track-tools]{
+   display:grid;width:min(100%,310px);grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+ }
+ html.atlas-console #ui-container[data-tool="draw-track"] [data-map-price]{grid-column:1/-1;min-height:34px}
+ html.atlas-console #ui-container[data-tool="draw-track"] [data-track-tools] button{
+   min-width:0;padding-inline:5px;
+ }
+ html.atlas-console #ui-container .ai-track-legend{right:8px;bottom:calc(var(--atlas-stack) + 7px)}
+}
+@media(min-width:540px) and (max-width:700px) and (max-height:500px){
+ html.atlas-console{--atlas-short-panel:clamp(246px,44vw,306px)}
+ html.atlas-console #ui-container[data-panel=open] #map-inspector{
+   left:max(8px,env(safe-area-inset-left));right:auto;width:var(--atlas-short-panel);max-height:var(--atlas-sheet-cap);
+ }
+ html.atlas-console body:has(#ui-container[data-panel=open]) #map,
+ html.atlas-console body:has(#ui-container[data-inspector=route-details][data-panel=open]) #map{
+   left:calc(var(--atlas-short-panel) + 15px);right:0;bottom:var(--atlas-stack);
+   width:calc(100% - var(--atlas-short-panel) - 15px);
+ }
+}
+
+@media(min-width:701px) and (max-width:790px){
+ html.atlas-console{--atlas-tablet-sheet-top:calc(max(10px,env(safe-area-inset-top)) + 51px)}
+ html.atlas-console #ui-container #map-inspector,
+ html.atlas-console #ui-container[data-panel=open][data-inspector] #map-inspector,
+ html.atlas-console #ui-container #map-inspector:has(#station-details-panel.active){
+   top:var(--atlas-tablet-sheet-top);
+   max-height:calc(100dvh - var(--atlas-tablet-sheet-top) - var(--atlas-dock-base) - var(--atlas-dock-h) - 12px);
+ }
+}
+/* The inspector is a vertical reading surface; stops keep their own horizontal scroll. */
+html.atlas-console #ui-container #map-inspector .panel-content{overflow-x:hidden}
+html.atlas-console #ui-container #map-inspector .panel-content>*{min-inline-size:0;max-inline-size:100%}
+html.atlas-console #ui-container #map-inspector .ac-chain{overflow-x:auto;overscroll-behavior-inline:contain;scroll-padding-inline:4px}
