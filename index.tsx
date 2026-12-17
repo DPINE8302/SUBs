@@ -1237,9 +1237,18 @@ function renderMapActions(){
     const done=mapActions.querySelector<HTMLButtonElement>('[data-map-cancel]')!;
     done.onclick=event=>{
         const owned=mode==='delete'&&leftPanelMode==='construction'&&ownsCompactRemoveFocus(event,done);
+        const endpoint=mode==='set-origin'?'#set-origin-btn':mode==='set-destination'?'#set-dest-btn':null;
+        const ownedJourney=endpoint!==null&&leftPanelMode==='journey-planner'&&!panelOpen&&event.isTrusted&&event.detail===0&&
+            event.currentTarget===done&&document.activeElement===done&&visibleLayerControl(done)&&getComputedStyle(done).visibility==='visible';
         setMode('none');
         if(leftPanelMode==='journey-planner')showPanel(true);
         if(owned&&mode==='none'&&!panelOpen)focusAfterRemoveControl(done,uiContainer.querySelector<HTMLElement>('#ac-build'));
+        if(ownedJourney&&mode==='none'&&panelOpen&&leftPanelMode==='journey-planner'){
+            const active=document.activeElement;
+            if(active!==done&&active!==document.body&&active!==null)return;
+            const target=journeyPlannerPanel.querySelector<HTMLButtonElement>(endpoint);
+            if(target&&visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible')target.focus({preventScroll:true});
+        }
     };
     mapActions.querySelectorAll<HTMLButtonElement>('[data-map-tool]').forEach(btn=>btn.onclick=()=>{
         if(!map?.getSource('lines'))return;
@@ -1315,6 +1324,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     
     clearStationHover();
 
+    if(mode!==newMode||intent==='resume')map.invalidateCapturedTap?.();
     mode = newMode;
     if(mode==='draw-track')startNycConstructionSurvey();
     if(mode!=='none'&&!(mode==='draw-track'&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:901px)').matches))showPanel(false);
@@ -2901,7 +2911,9 @@ function renderFareComparison(container:HTMLElement){
         if(sales.textContent!==nextSales)sales.textContent=nextSales;
     }
     const sample=container.querySelector('[data-fare-samples]');
-    const note=estimateFare.samples?formatNumber(estimateFare.samples)+' modeled trips tested at all three prices. Capacity and running costs are not included here.':'Run trains to compare prices on the same modeled trips.';
+    const note=estimateFare.samples?formatNumber(estimateFare.samples)+(NYC_MODE
+        ? ' modeled trip attempts compared at all three fares, including attempts without a rail route. Gross is estimated fare revenue, not actual sales or profit. Capacity limits and running costs are excluded.'
+        : ' modeled trips tested at all three prices. Capacity and running costs are not included here.'):'Run trains to compare prices on the same modeled trips.';
     if(sample&&sample.textContent!==note)sample.textContent=note;
 }
 function renderRouteDetailsPanel() {
@@ -2968,7 +2980,7 @@ function renderRouteDetailsPanel() {
               </select></label>
               <p class="mode-hint">One fare per completed journey, including transfers. New prices apply to new riders.</p>
               <details class="fare-comparison"><summary>Compare fare plans</summary>
-                <table aria-label="Estimated comparison of fare plans"><thead><tr><th>Fare</th><th>Choose rail</th><th>Gross / 100 trips</th></tr></thead>
+                <table aria-label="Estimated comparison of fare plans"><thead><tr><th>Fare</th><th>Choose rail</th><th>${NYC_MODE?'Est. gross / 100 attempts':'Gross / 100 trips'}</th></tr></thead>
                   <tbody>${FARE_PLANS.map(({cents})=>`<tr data-fare-option="${cents}"><th scope="row">${formatLedger(cents/100)}</th><td>—</td><td>—</td></tr>`).join('')}</tbody>
                 </table><p class="mode-hint" data-fare-samples></p>
               </details></div>`}

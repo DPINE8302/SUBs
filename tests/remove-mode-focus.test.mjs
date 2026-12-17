@@ -19,6 +19,8 @@ assert.ok(assignment.includes('setMode(')&&add.includes("c.openBuild,'ac-build'"
 assert.match(app,/openBuild:\(\)=>setLeftPanelMode\('construction'\)/);
 assert.match(css,/#map-inspector\[hidden\]\s*\{\s*display:none!important/);
 assert.match(css,/\[data-tool="delete"\] \[data-exit-tools\]/);
+assert.match(css,/\[data-tool="set-origin"\] \[data-exit-tools\]/);
+assert.match(css,/\[data-tool="set-destination"\] \[data-exit-tools\]/);
 assert.match(css,/\.map-action-row\s*\{\s*display:none/);
 assert.match(css,/\.map-actions button\s*\{[^}]*min-height:44px/);
 assert.match(compactCss,/\.transit-dock :is\(button,#layers-trigger\)\{min-height:46px/);
@@ -29,7 +31,8 @@ const keyHandler=app.slice(keyBegin,keyEnd+'\n    });'.length);
 const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,
-    protectedArl=false,protectedRush=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false}={}){
+    protectedArl=false,protectedRush=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false,
+    missingEndpoint=false,preFocusOutside=false}={}){
     const work=[],focusCalls=[],worker=[],keyEvents=new Map(),noop=()=>{};
     const doc={activeElement:null,body:null};
     let ui,phase='begin';
@@ -40,6 +43,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         get visible(){
             if(this.name==='Done'&&(missingDone||ui.dataset.tool!=='delete'&&ui.dataset.tool!=='set-origin'&&ui.dataset.tool!=='set-destination'||ui.dataset.panel==='open'))return false;
             if(this.name==='Build'&&missingBuild&&phase==='exit')return false;
+            if(missingEndpoint&&this.name==='Pick Destination')return false;
             return !this.hidden&&!this.inert&&(!this.parent||this.parent.visible);
         }
         set innerHTML(value){
@@ -64,9 +68,13 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     doc.body=new Node('BODY');doc.activeElement=doc.body;
     ui=new Node('app');ui.dataset.panel='map';ui.dataset.tool='none';
     const dock=new Node('dock'),panel=new Node('inspector'),construction=new Node('construction'),
-        options=new Node('options'),remove=new Node('Remove'),external=new Node('Map Layers'),canvas=new Node('canvas');
+        options=new Node('options'),remove=new Node('Remove'),external=new Node('Map Layers'),canvas=new Node('canvas'),journeySheet=new Node('journey');
     ui.append(dock);ui.append(panel);ui.append(external);ui.append(canvas);
-    panel.append(construction,'.panel-content.active');construction.append(remove);construction.append(options);
+    panel.append(construction,'.panel-content.active');construction.append(remove);construction.append(options);panel.append(journeySheet);
+    for(const [id,name] of [['set-origin-btn','Pick Origin'],['set-dest-btn','Pick Destination']]){
+        assert.ok(app.includes('<button id="'+id+'">'),'use the app’s actual Journey button ID');
+        journeySheet.append(new Node(name),'#'+id);
+    }
     panel.hidden=true;panel.inert=true;
     doc.getElementById=()=>options;
     doc.querySelector=key=>modal&&key==='dialog[open],.modal-backdrop[style*="flex"]'?panel:null;
@@ -76,7 +84,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     const ctx={document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
         NYC_MODE:false,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
-        leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:new Node('journey'),routeDetailsPanel:new Node('service'),
+        leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:journeySheet,routeDetailsPanel:new Node('service'),
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,
         map:{getSource:()=>true,getLayer:()=>true,getCanvas:()=>canvas},
@@ -117,7 +125,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
                 focusCalls.length=0;
                 keyEvents.get('keydown')({target,key:'Escape',isTrusted:trusted,defaultPrevented:alreadyHandled,
                     preventDefault(){prevented=true;}});
-            }else{done.focus();focusCalls.length=0;activate(done);}
+            }else{(preFocusOutside?external:done).focus();focusCalls.length=0;activate(done);}
             return {journey:seen(),prevented,unchanged:JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination])===pins&&
                 JSON.stringify([ctx.lines,ctx.stations])===layoutBefore&&ctx.simulationProgress.budget===5e9,worker:worker.slice(messages)};
         }
@@ -166,15 +174,38 @@ test('Remove focus recovery is keyboard-owned and compact, and never overrides a
     assert.equal(exercise({missingDone:true}).entered.focus,'BODY');
     assert.equal(exercise({missingBuild:true}).exited.focus,null);
 });
-test('historical protection and non-Remove map Done retain the original path',()=>{
+test('historical protection and Journey Done keep their original state transitions',()=>{
     const arl=exercise({protectedArl:true});
     assert.equal(arl.entered.mode,'none'); assert.equal(arl.entered.sheetHidden,false);
     assert.equal(arl.entered.focus,'Remove'); assert.deepEqual(arl.entered.directFocusCalls,[]);
     const {journey}=exercise({journey:true});
     assert.equal(journey.mode,'none'); assert.equal(journey.sheetHidden,false);
-    assert.equal(journey.doneVisible,false);assert.deepEqual(journey.directFocusCalls,[]);
+    assert.equal(journey.doneVisible,false);assert.deepEqual(journey.directFocusCalls,[['Pick Origin',true]]);
 });
 
+
+test('keyboard-owned Journey Done returns to the exact armed endpoint, preserving both real planned pins and layout',()=>{
+    for(const width of [320,390,768,1120])for(const [journey,expected] of [['origin','Pick Origin'],['destination','Pick Destination']]){
+        const f=exercise({width,journey});
+        assert.deepEqual(f.journey.directFocusCalls,[[expected,true]]);
+        assert.equal(f.journey.focus,expected);assert.equal(f.journey.sheetHidden,false);assert.equal(f.journey.sheetInert,false);
+        assert.equal(f.journey.mode,'none');assert.equal(f.journey.doneVisible,false);
+        assert.equal(f.unchanged,true);assert.deepEqual(f.worker,[]);
+    }
+});
+
+test('Journey Done never steals pointer, script, unrelated, or unavailable focus',()=>{
+    for(const [extra,expected] of [
+        [{detail:1},null],[{trusted:false},null],[{preFocusOutside:true},'Map Layers'],
+        [{outsideExit:true},'Map Layers'],[{missingEndpoint:true},null],[{missingDone:true},'BODY'],
+    ]){
+        const f=exercise({journey:'destination',width:390,...extra});
+        assert.equal(f.journey.focus,expected,JSON.stringify(extra));
+        assert.deepEqual(f.journey.directFocusCalls.filter(([name])=>name!=='Map Layers'),[]);
+        assert.equal(f.journey.sheetHidden,false);assert.equal(f.journey.mode,'none');
+        assert.equal(f.unchanged,true);assert.deepEqual(f.worker,[]);
+    }
+});
 
 test('Escape from an owned active Journey map pick returns to that same sheet like Done, without guessing focus',()=>{
     for(const journey of ['origin','destination']){
