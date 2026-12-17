@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft} from '../track-blueprint.ts';
+import {createWaterSurvey} from '../water-survey.ts';
+import {trackGuidance} from '../track-guidance.ts';
+import {surveyCaption,QUOTE_FORMATTER} from '../construction-quote.ts';
+import {SERVICE_SPEED} from '../service-fleet.ts';
+import {CityCamera} from '../city-camera.ts';
+import * as style from '../track-speed-style.ts';
+import * as elev from '../track-elevation.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+const file=name=>new URL('../'+name,import.meta.url);
+const source=readFileSync(file('index.tsx'),'utf8');
+const part=(a,b,after=0)=>{const i=source.indexOf(a,after),j=source.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return source.slice(i,j);};
+const app=ts.transpile([
+   'let suppressSave=false;let buildMethod="cut-and-cover",elevation=0,trackCount="parallel",mode="draw-track",leftPanelMode="construction",panelOpen=false,simulationRevision=4;',
+   'let mapActions,mapHint,mapPrice,quickFinish,quickUndo,costDisplay,moveDraftHandle=-1,hoveredStationId=null,drawingLinePoints=[],draftUndo=[],draftRedo=[];',
+   'let selectedLineId=null,mapRidership=false,cohortOverlayActive=false,tracksToggle,stationsToggle,trainsToggle,depthToggle,speedToggle,demandToggle,buildingsToggle;',
+   part('function turfDistance(', '// --- LOGIC ---'),
+   part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
+   part('function updateDrawingUIState()', '// --- UI EVENT HANDLERS ---'),
+   part('function draftOptionsOpen()', 'function selectStationForInspection('),
+   part('function dismissInspector()', 'function renderStationDetails('),
+   part('function renderMapActions()', 'function setLeftPanelMode('),
+   part('function setMode(', 'function handleFinishLineClick('),
+   part('function refreshDraftEditor()', 'function handleCancelDrawClick('),
+   part('function updateRidershipVisibility()', 'function addPlaybackControls('),
+   part('function clearStationHover()', '// --- INITIALIZATION ---'),
+   part('function escapeHtml(', 'function changeFleet('),
+   part('    function createToggle(', '    attachNetworkPrint(rightPanel'),
+   part('    const handleControls=document.createElement(', '    // Scenario Management section'),
+   part("    document.addEventListener('keydown', event => {", '\n}\n\nfunction setupMapLayers', source.indexOf('    renderJourneyPlannerPanel(); // Initial render')),
+   'renderMapActions();updateDrawingUIState();',
+   'globalThis.p={seekAlignment,placedQuote,dismissInspector,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+function fixture(){
+ const noop=()=>{},items=new Map(),writes=[],reads=[],balance=5e9,listeners=new Map();let discarded=0;
+ const baseline=blueCorridorLayout(),layers=new Map(),sources=new Map([['lines',{type:'FeatureCollection',features:baseline.lines}],['stations',{type:'FeatureCollection',features:baseline.stations}]]);
+ let focus=null;
+ class Option{constructor(text,value){this.text=text;this.value=value;}}
+ class Node{
+    constructor(tag){this.tag=tag;}
+    dataset={};attrs={};style={};children=[];options=[];value='';scrollTop=0;fields=new Map();classList={toggle(){},add(){}};
+    set innerHTML(value){this.sourceHTML=value;this.parse(value);}
+    get innerHTML(){return this.sourceHTML??'';}
+    parse(value){
+      for(const match of value.matchAll(/<([a-z]+)\s+([^>]+)>/g)){
+          const node=new Node(match[1]),attrs=match[2];
+          for(const attr of attrs.matchAll(/([a-z][\w-]*)(?:="([^"]*)")?/g)){
+            const [,k,v]=attr;if(k==='id'){node.id=v;items.set(v,node);}if(k==='value'||k==='min'||k==='max')node[k]=v;
+            node.attrs[k]=v??'';
+            if(k.startsWith('data-')){const key=k.slice(5).replace(/-([a-z])/g,(_,x)=>x.toUpperCase());node.dataset[key]=v??'';}
+          }
+          if(node.id==='draft-handle-picker'){node.options=[new Option('Add point','-1')];node.value='-1';}
+          this.children.push(node);
+          if(!this.fields.has(node.tag))this.fields.set(node.tag,node);
+          for(const k of Object.keys(node.attrs))if(k.startsWith('data-'))this.fields.set('['+k+']',node);
+        }
+    }
+    insertAdjacentHTML(_where,value){this.parse(value);}
+    appendChild(node){this.append(node);}
+    append(...nodes){for(const node of nodes){this.children.push(node);if(node.id)items.set(node.id,node);}}
+    querySelector(k){return this.fields.get(k)??this.children.map(n=>n.querySelector?.(k)).find(Boolean)??null;}
+    closest(k){return (this.tag==='select'||this.tag==='input')&&k.includes(this.tag)?this:null;}
+    querySelectorAll(k){return [...this.children.filter(n=>(k==='[data-elevation-step]'&&'elevationStep'in n.dataset)),...this.children.flatMap(n=>n.querySelectorAll?.(k)??[])];}
+    setAttribute(k,v){this.attrs[k]=String(v);}removeAttribute(k){delete this.attrs[k];}
+    contains(n){return n===this||this.children.some(c=>c.contains?.(n));}
+    getBoundingClientRect(){return this.tag==='options'?{top:82}:{top:24};}
+    replaceChildren(...opts){this.options=opts;if(!opts.some(o=>o.value===this.value))this.value=opts[0]?.value;}
+    dispatchEvent(e){if(e.type==='input')this.oninput?.({target:this});}
+    focus(opts){focus=this;this.focusOptions=opts;}
+ }
+ const uiContainer=new Node('root'),constructionPanel=new Node('construction-panel'),constructionOptions=new Node('options'),rightPanel=new Node('layers'),canvas=new Node('map');
+ constructionPanel.append(constructionOptions);items.set('construction-options',constructionOptions);
+ const document={addEventListener:(k,fn)=>listeners.set(k,fn),createElement:tag=>new Node(tag),getElementById:id=>items.get(id),get activeElement(){return focus;},querySelector:q=>q.startsWith('#')?items.get(q.slice(1)):constructionOptions.querySelector(q)};
+ const camera=new CityCamera();camera.update([100.499,13.745],30000,.97,0,0,390,740);
+ const ctx={...style,...elev,prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,SNAP_THRESHOLD:15,Option,Event,
+     NYC_MODE:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,bkkWater:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
+     constructionSurvey:{get:()=> 'unavailable',set:noop},simulationProgress:{budget:balance},lines:sources.get('lines'),stations:sources.get('stations'),
+     map:{setFeatureState:noop,project:q=>camera.project(q),getCanvas:()=>canvas,getSource(id){return {setData(data){sources.set(id,data);writes.push(id);}};},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,k,v){layers.set(id,{id,layout:{[k]:v}});},queryRenderedFeatures(point,opts){reads.push(opts);return [baseline.lines[0]];}},
+     document,constructionPanel,constructionOptions,leftPanelContainer:constructionPanel,uiContainer,rightPanel,trackLegend:new Node('legend'),
+     stationService:null,routeDetailsPanel:null,constructionBtn:null,mapActions:null,modeHint:new Node('hint'),finishLineBtn:new Node('finish'),undoPointBtn:new Node('undo'),finder:null,blueCorridorCard:null,
+     Element:Node,manualSaveKey:()=>false,buildTrackBtn:new Node('track'),buildStationBtn:new Node('stop'),deleteBtn:new Node('delete'),
+     blueprintMemory:{summary:null,discard(){discarded++;}},renderBlueprintMemory:noop,stationPlacementHint:()=>'',formatCurrency:n=>'$'+n,watchInspector:noop,closeMapLayers:noop,
+     handleFinishLineClick(){throw Error('QA must not build');},matchMedia:()=>({matches:false})};
+ vm.runInNewContext(app,ctx);const p=ctx.p;
+ return {p,ctx,items,sources,layers,writes,reads,document,balance,constructionOptions,
+     method(id){const radio=items.get('method-'+id);radio.checked=true;radio.onchange();},
+     escape(target){const event={key:'Escape',target,preventDefault(){this.defaultPrevented=true;}};listeners.get('keydown')(event);return event.defaultPrevented;},
+     get discarded(){return discarded;},canvas,
+     step(n){const node=constructionOptions.querySelectorAll('[data-elevation-step]').find(x=>Number(x.dataset.elevationStep)===n);assert.ok(node);node.onclick();},
+     setLayer(name,shown){const item=items.get('layer-'+name);item.checked=shown;item.onchange();},
+     choose(number){const {handlePicker}=p.controls();assert.ok(handlePicker.options.some(o=>o.value===String(number)));handlePicker.value=String(number);handlePicker.onchange();}};
+}
+
+const first=[100.49,13.744],bend=[100.505,13.744],end=[100.505,13.747067],moved=[100.505,13.7472];
+test('an armed handle keeps its real instruction through method and grade quotes, and Undo/Redo do not rearm it',()=>{
+    const f=fixture(),p=f.p;for(const pt of [first,bend,end])p.click(pt);
+    const opts=p.controls().mapActions.querySelector('[data-map-options]');opts.onclick();
+    assert.strictEqual(f.document.activeElement,f.constructionOptions);
+    const quote=()=>p.controls().costDisplay.dataset.quoteTotal;
+    const ready=()=>p.controls().quickFinish.disabled===false;
+    const isArmed=n=>{
+        assert.equal(p.draft().moveDraftHandle,n-1);
+        assert.equal(p.controls().handlePicker.value,String(n-1));
+        assert.match(f.ctx.modeHint.textContent,new RegExp('Tap the new position for handle '+n+'\\.'));
+        assert.equal(p.controls().mapHint.textContent,f.ctx.modeHint.textContent);
+    };
+    f.choose(2);isArmed(3);
+    assert.equal(quote(),'');assert.equal(ready(),false);
+    assert.match(p.controls().mapHint.textContent,/Water crossing blocked/);
+    const draft=p.draft();f.method('tbm');isArmed(3);assert.equal(ready(),true);
+    assert.doesNotMatch(p.controls().mapHint.textContent,/add another point/);
+    const originalQuote=quote();assert.ok(Number(originalQuote)>0);
+    f.step(-1);isArmed(3);f.step(1);isArmed(3);assert.equal(quote(),originalQuote);
+    assert.strictEqual(p.draft().drawingLinePoints,draft.drawingLinePoints);assert.strictEqual(p.draft().draftUndo,draft.draftUndo);
+    f.method('cut-and-cover');isArmed(3);assert.match(p.controls().mapHint.textContent,/Water crossing blocked/);assert.equal(ready(),false);
+    f.method('tbm');isArmed(3);assert.equal(quote(),originalQuote);
+    f.choose(-1);assert.match(p.controls().mapHint.textContent,/add another point/);assert.equal(quote(),originalQuote);
+    f.choose(2);isArmed(3);p.click(moved);const movedQuote=quote();assert.notEqual(movedQuote,originalQuote);
+    assert.equal(p.draft().moveDraftHandle,-1);assert.match(p.controls().mapHint.textContent,/add another point/);
+    f.choose(1);isArmed(2);p.undo();assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),originalQuote);
+    f.choose(0);isArmed(1);f.constructionOptions.querySelector('[data-draft-redo]').onclick();
+    assert.equal(p.draft().moveDraftHandle,-1);assert.equal(quote(),movedQuote);
+    assert.match(p.controls().mapHint.textContent,/add another point/);
+    assert.equal(f.ctx.simulationProgress.budget,f.balance);assert.equal(f.sources.get('lines').features.length,1);
+});
+
+test('Escape closes Options before dropping an armed draft; explicit second Escape clears its guidance and history',()=>{
+    const f=fixture(),p=f.p;for(const pt of [first,bend,end])p.click(pt);
+    const opts=p.controls().mapActions.querySelector('[data-map-options]');opts.onclick();f.method('viaduct');f.choose(2);
+    const picker=p.controls().handlePicker,prior=p.draft().drawingLinePoints,quoted=p.controls().costDisplay.dataset.quoteTotal;
+    picker.focus();assert.equal(f.escape(picker),true);
+    assert.strictEqual(f.document.activeElement,opts);assert.equal(opts.attrs['aria-expanded'],'false');
+    assert.strictEqual(p.draft().drawingLinePoints,prior);assert.equal(p.draft().moveDraftHandle,2);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quoted);
+    assert.match(p.controls().mapHint.textContent,/Tap the new position for handle 3/);
+    assert.equal(f.escape(opts),true);assert.strictEqual(f.document.activeElement,f.canvas);
+    assert.equal(p.controls().mode,'none');assert.equal(p.draft().moveDraftHandle,-1);assert.equal(p.draft().drawingLinePoints.length,0);
+    assert.equal(p.draft().draftUndo.length,0);assert.equal(p.draft().draftRedo.length,0);assert.equal(f.discarded,1);
+    assert.doesNotMatch(p.controls().mapHint.textContent,/handle 3/);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,undefined);assert.equal(f.ctx.simulationProgress.budget,f.balance);
+});

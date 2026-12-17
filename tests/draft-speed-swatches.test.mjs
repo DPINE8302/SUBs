@@ -20,7 +20,7 @@ const app=readFileSync(file('index.tsx'),'utf8'),simple=readFileSync(file('schem
 const part=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
 const palette={TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,trackElevationColor,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,formatDraftSpeed};
 const appSource=ts.transpile([
-    'let elevation=0,buildMethod="cut-and-cover",mode="draw-track",trackCount="parallel",simulationRevision=8,nextLineId=12;',
+    'let elevation=0,buildMethod="cut-and-cover",mode="draw-track",trackCount="parallel",simulationRevision=8,nextLineId=12,moveDraftHandle=-1;',
     'let tracksToggle,stationsToggle,trainsToggle,depthToggle,speedToggle,demandToggle,buildingsToggle;',
     part(app,'function updateDataSource(', '// --- LOGIC ---'),
     part(app,'const surveyWater=createWaterSurvey(', 'function currentLayout()'),

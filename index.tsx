@@ -401,8 +401,13 @@ function updateCostDisplay() {
     if(finishLineBtn)finishLineBtn.disabled=blockedFinish;
     if(quickFinish)quickFinish.disabled=blockedFinish;
     if(mode==='draw-track'){
-        if(modeHint&&modeHint.textContent!==guidance.instructions)modeHint.textContent=guidance.instructions;
-        if(mapHint&&mapHint.textContent!==guidance.instructions)mapHint.textContent=guidance.instructions;
+        let instructions=guidance.instructions;
+        if(moveDraftHandle>=0&&moveDraftHandle<drawingLinePoints.length){
+            const moveHint=`Tap the new position for handle ${moveDraftHandle+1}.`;
+            instructions=guidance.reason==='ready'||guidance.reason==='points'?moveHint:`${instructions} ${moveHint}`;
+        }
+        if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
+        if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
     }
 
 }
@@ -1181,6 +1186,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
     if(newMode==='draw-track'&&intent!=='resume'&&blueprintMemory.summary){
         // Clicking a tool is not consent to spend or replace the paused alignment.
         if(leftPanelMode!=='construction')setLeftPanelMode('construction');
+        else if(mode==='place-station'||mode==='delete')setMode('none','workspace');
         showPanel(true);renderBlueprintMemory();
         blueprintCard?.querySelector<HTMLButtonElement>('[data-blueprint-resume]')?.focus();
         return;
@@ -2827,7 +2833,7 @@ function renderRouteDetailsPanel() {
     const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
     expressAction.hidden=ARL_MODE;
     expressAction.disabled=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
-    setText('[data-service-pattern]',line.properties.sharedWith?(localStops.length>2
+    setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
         : 'Shared rails · no intermediate stops remain')
         : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere. Adding express pauses and restarts trains.');
@@ -3347,7 +3353,7 @@ function renderUI() {
     const handleControls=document.createElement('div');handleControls.className='ai-blueprint-edit';
     handleControls.innerHTML='<label for="draft-handle-picker">Next map click</label><select id="draft-handle-picker" data-draft-handle><option value="-1">Add point</option></select><button type="button" data-draft-redo disabled>Redo edit</button>';
     const handlePicker=handleControls.querySelector<HTMLSelectElement>('select')!;
-    handlePicker.onchange=()=>{moveDraftHandle=Number(handlePicker.value);if(moveDraftHandle>=0)modeHint.textContent='Tap the new position for handle '+(moveDraftHandle+1)+'.';};
+    handlePicker.onchange=()=>{moveDraftHandle=Number(handlePicker.value);updateCostDisplay();};
     handleControls.querySelector<HTMLButtonElement>('button')!.onclick=handleRedoPointClick;
     constructionOptions.append(handleControls);
 
