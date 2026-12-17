@@ -322,3 +322,107 @@ test('an unpainted keyboard movement does not stop ordinary drag or pinch captur
         unchanged(f);assert.equal(f.p.map.gesture.size,0);
     }
 });
+
+
+const physicalCities=[
+    ['bangkok',390,740,'BL30 Sam Yot'],['new-york',1120,680,'14 St-Union Sq'],
+];
+
+function physicalCameraGesture(f,w,h,kind){
+    const a={x:w*.41,y:h*.41},b={x:w*.64,y:h*.45};
+    const e=(type,point,id)=>f.pointer(type,point.x,point.y,id);
+    const end=(point,id)=>{
+        e('pointerup',point,id);e('lostpointercapture',point,id);
+        unchanged(f);
+    };
+    e('pointerdown',a,4);
+    if(kind==='pan'){
+        const d={x:a.x+69,y:a.y+43};
+        e('pointermove',d,4);end(d,4);
+    }else{
+        const d={x:a.x-8,y:a.y+13},g={x:b.x+72,y:b.y+39};
+        e('pointerdown',b,8);e('pointermove',g,8);e('pointermove',d,4);
+        if(kind==='pinch-last-primary'){end(g,8);end(d,4);}
+        else{end(d,4);end(g,8);}
+    }
+    assert.equal(f.p.map.gesture.size,0);
+}
+
+for(const [city,width,height,name] of physicalCities)for(const gesture of ['pan','pinch-last-primary','pinch-last-secondary']){
+    test(city+' '+gesture+' never pays on its own release or a separate tap at an old painted stop',()=>{
+        for(const paintDuringFreshTap of [false,true]){
+            const pointerType=gesture==='pan'&&city==='new-york'?'mouse':'touch';
+            const f=fixture(city,{width,height,pointerType,showStationCores:true}),map=f.p.map;
+            const stop=f.stations.features.find(s=>s.properties.name===name),old=map.project(stop.geometry.coordinates);
+            const paintedAt=q=>f.paintArcs.some(a=>a[2]===STATION_DOT_CORE_RADIUS&&Math.hypot(a[0]-q.x,a[1]-q.y)<1e-6);
+            const e=(type,q,id=4)=>f.pointer(type,q.x,q.y,id);
+            const tap=q=>{e('pointerdown',q);e('pointerup',q);e('lostpointercapture',q);};
+            assert.ok(paintedAt(old));f.key('s');tap(old);unchanged(f);
+            const before=cameraPose(map);
+            physicalCameraGesture(f,width,height,gesture);
+            assert.notDeepEqual(cameraPose(map),before);assert.equal(f.frames.length,1);
+            assert.deepEqual(copy(map.paintedTapViewport),[width,height]);assert.ok(paintedAt(old));
+            const ground=tapPosition(f,old.x,old.y);
+            assert.ok(metroDistance(f,ground,stop.geometry.coordinates)>85);
+            e('pointerdown',old);
+            if(paintDuringFreshTap){f.paintArcs.length=0;f.flush();}
+            e('pointerup',old);e('lostpointercapture',old);unchanged(f);
+            if(!paintDuringFreshTap){f.paintArcs.length=0;f.flush();}
+            const freshCore=map.project(stop.geometry.coordinates);
+            assert.ok(paintedAt(freshCore));assert.ok(!paintedAt(old));
+            tap(old);
+            assert.equal(f.stations.features.length,7);
+            assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),ground);
+            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        }
+    });
+}
+
+for(const [city,width,height] of physicalCities)test(city+' retains fresh taps after roundoff-only pan or pinch returns, stationary pinch and a zoom clamp',()=>{
+    for(const gesture of ['pan-return','pinch-return','pinch-stationary','pinch-at-clamp']){
+        const f=fixture(city,{width,height,pointerType:'touch'}),map=f.p.map;
+        f.key('s');
+        if(gesture==='pinch-at-clamp')map.setSceneView({zoomScale:370000,pitch:0,bearing:0});
+        f.flush();const before=cameraPose(map),p={x:width*.4,y:height*.4},q={x:width*.6,y:height*.4};
+        const e=(type,pt,id)=>f.pointer(type,pt.x,pt.y,id);
+        e('pointerdown',p,4);
+        if(gesture==='pan-return'){
+            e('pointermove',{x:p.x+66,y:p.y+37},4);e('pointermove',p,4);
+        }else{
+            e('pointerdown',q,8);
+            const moved=gesture==='pinch-stationary'?q:{x:q.x+50,y:q.y};
+            e('pointermove',moved,8);
+            if(gesture==='pinch-return')e('pointermove',q,8);
+            e('pointerup',gesture==='pinch-return'?q:moved,8);
+        }
+        e('pointerup',p,4);unchanged(f);
+        const after=cameraPose(map);
+        assert.ok(after.every((x,i)=>Math.abs(x-before[i])<1e-9),JSON.stringify({gesture,before,after}));
+        const next={x:width*.64,y:height*.32},expected=tapPosition(f,next.x,next.y);
+        f.window.devicePixelRatio=2;f.resize(width,height);
+        assert.equal(f.frames.length,1);
+        e('pointerdown',next,4);e('pointerup',next,4);
+        assert.equal(f.stations.features.length,7,gesture);
+        assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),expected);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    }
+});
+
+
+for(const [city,width,height] of physicalCities)test(city+' a real one-pixel net pan is not mistaken for numerical roundoff',()=>{
+    const f=fixture(city,{width,height,pointerType:'touch'}),map=f.p.map;
+    f.key('s');
+    const a={x:width*.41,y:height*.4},tap={x:width*.66,y:height*.29};
+    const e=(type,pt,id)=>f.pointer(type,pt.x,pt.y,id);
+    const displayed=map.unproject(tap);
+    e('pointerdown',a,4);e('pointermove',{x:a.x+66,y:a.y+37},4);
+    e('pointermove',{x:a.x+1,y:a.y},4);e('pointerup',{x:a.x+1,y:a.y},4);
+    unchanged(f);assert.equal(f.frames.length,1);
+    const projected=map.project(displayed);
+    assert.ok(Math.hypot(projected.x-tap.x,projected.y-tap.y)>.8);
+    e('pointerdown',tap,4);e('pointerup',tap,4);unchanged(f);
+    f.flush();const correct=tapPosition(f,tap.x,tap.y);
+    e('pointerdown',tap,4);e('pointerup',tap,4);
+    assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),correct);
+    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+});

@@ -380,6 +380,8 @@ self.onmessage = (e) => {
             inspectorWatch={stationId:payload?.stationId??null,lineId:payload?.lineId??null};
             publishInspector(true);break;
         case 'START':
+            // A Run click may reach us before the UI receives the terminal tick.
+            if((arlEnabled&&arlScore.done)||(rushEnabled&&rush.done))break;
             if (simulationInterval===null) {
                 simulationInterval = self.setInterval(simulationTick, playbackInterval(pace));
             }

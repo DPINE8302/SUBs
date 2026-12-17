@@ -5,11 +5,13 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {planReply,elapsedEstimate,journeyEstimateOverCutoff} from '../journey-freshness.ts';
-import {RUSH_START,RUSH_END} from '../rush-hour.ts';
-import {ARL_START,ARL_DRAIN_END} from '../arl-cohort.ts';
+import {RUSH_START,RUSH_END,RUSH_BUDGET,emptyRush,rushOpeningProgress,rushResultArrived,rushObservedOperations,rushFinalPlatformWaiting} from '../rush-hour.ts';
+import {ARL_START,ARL_DRAIN_END,emptyArlScore} from '../arl-cohort.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from '../arl-corridor.ts';
 import {normalizeProgress} from '../scenario-storage.ts';
+import {connectedTrackCount} from '../first-service.ts';
+import {fleetSize,departureInterval} from '../service-fleet.ts';
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
@@ -158,5 +160,111 @@ test('real same-clock Pause reveals the already-accepted live challenge estimate
             assert.equal(ui.publish(actual.late),'');view.isPlaying=false;
             view.checkpoint('CHECKPOINT',altered);assert.equal(status.textContent,'');
         }
+    }
+});
+
+const playbackFns=['setPlaying','setPlayingFromHud','prepareArl','prepareRush'].map(name=>
+    ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name).getText(ast));
+const hud=app.match(/    (?:(?:play|pause)Btn\.onclick = event => setPlayingFromHud[^\n]+)/g);
+const terminalStart=app.indexOf('            if(ARL_MODE&&payload.arl){');
+const terminalEnd=app.indexOf('            if (newGrant ||',terminalStart);
+const guard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
+assert.ok(hud?.length===2&&terminalStart>0&&terminalEnd>terminalStart&&guard);
+const playbackCode=new vm.Script(ts.transpile([...playbackFns,...hud,
+    'function receiveTerminal(payload){'+guard,
+    'const {simTime,budget,totalRidership,stationQueues}=payload;simulationProgress={simTime,budget};',
+    app.slice(terminalStart,terminalEnd)+'}',
+].join('\n'),{target:ts.ScriptTarget.ES2022}));
+
+function cutoffGame(mode,opening=ARL_START){
+    const arl=mode==='arl',rush=mode==='rush',noop=()=>{};
+    let board=rush?rushStarterLayout():arlCorridorLayout(4,360);
+    let last,checkpoint,timer,starts=0,seed=627;
+    const ticks=[],sent=[],math=Object.create(Math);
+    math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+    const self={setInterval(cb){timer=cb;return ++starts;},clearInterval(){timer=undefined;},postMessage(m){
+        if(m.type==='TICK'){last=structuredClone(m.payload);ticks.push(last);}
+        if(m.type==='CHECKPOINT')checkpoint=structuredClone(m.payload);
+    }};
+    workerCode.runInNewContext({self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps.get(n)});
+    const send=(type,payload)=>{sent.push(type);self.onmessage({data:{type,payload}});};
+    const body={},ctx={
+        ARL_MODE:arl,RUSH_MODE:rush,arlHudPauseHandoff:false,rushState:emptyRush(),arlState:emptyArlScore(),
+        ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,emptyRush,rushOpeningProgress,
+        rushStarterLayout,rushResultArrived,rushObservedOperations,rushFinalPlatformWaiting,connectedTrackCount,fleetSize,departureInterval,
+        rushStarted:true,rushCapitalBudget:RUSH_BUDGET,rushCard:null,arlCard:null,rushPlan:undefined,
+        completedSessionTrips:0,simulationRevision:0,simulationProgress:{simTime:opening},isPlaying:false,
+        lines:{features:board.lines},stations:{features:board.stations},panelOpen:false,leftPanelMode:'construction',
+        playBtn:{style:{}},pauseBtn:{style:{}},document:{body,activeElement:body},
+        matchMedia:()=>({matches:false}),setLeftPanelMode(next){ctx.leftPanelMode=next;},
+        showPanel(open){ctx.panelOpen=open;},updateProgressDisplay:noop,storeLayout:noop,
+        renderArl:noop,renderRush:noop,renderFirstService:noop,recordRushResult:noop,formatCashflow:noop,cashflowDisplay:{},
+        updateSimulationNetwork(persist){send('UPDATE_NETWORK',{...board,revision:++ctx.simulationRevision,persist});},
+        loadScenario(layout,restoring){
+            assert.equal(restoring,true);board=layout;ctx.lines.features=layout.lines;ctx.stations.features=layout.stations;
+            ctx.updateSimulationNetwork(false);
+        },
+        simulationWorker:{postMessage:m=>send(m.type,m.payload)},
+    };
+    vm.createContext(ctx);playbackCode.runInContext(ctx);
+    send('SET_CITY',{city:'bangkok'});
+    if(arl)ctx.prepareArl();else if(rush)ctx.prepareRush(true);
+    else{send('RESTORE_PROGRESS',{simTime:opening,budget:5e9});ctx.updateSimulationNetwork(false);}
+    // Expect the real rush challenge to have a started attempt when its HUD is used.
+    // The gate does not depend on the app's setup coaching or saving a baseline.
+    if(rush)ctx.rushStarted=true;
+    const press=play=>{
+        const button=play?ctx.playBtn:ctx.pauseBtn;
+        button.onclick({isTrusted:true,detail:1,currentTarget:button});
+    };
+    return {ctx,press,sent,ticks,get last(){return last;},get checkpoint(){return checkpoint;},get running(){return !!timer;},
+        get starts(){return starts;},step(n){for(let i=0;i<n;i++){assert.equal(typeof timer,'function');timer();}return last;},
+        tryNext(n){for(let i=0;i<n;i++)timer?.();},
+    };
+}
+
+for(const [mode,n,end,arrived] of [['arl',525,ARL_DRAIN_END,5540],['rush',175,RUSH_END,147]]){
+    test(mode+' cannot restart from a real terminal Worker result still queued behind HUD Pause and Run',()=>{
+        const g=cutoffGame(mode),{ctx}=g;
+        g.press(true);g.step(12);g.press(false);assert.equal(g.running,false);
+        g.press(true);assert.equal(g.running,true,'a genuine mid-run pause still resumes');
+        const prior=g.step(n-13);
+        assert.equal(prior.simTime,end-12);ctx.simulationProgress={simTime:prior.simTime,budget:prior.budget};
+        const done=g.step(1);
+        assert.deepEqual([done.simTime,done[mode].done,done[mode].arrived,g.ticks.length],[end,true,arrived,n]);
+        assert.equal(g.running,false);
+        const beforeStarts=g.starts,before=g.sent.length;
+        g.press(false);g.press(true); // Genuine UI still has the last pre-cutoff observation.
+        assert.deepEqual(g.sent.slice(before),['PAUSE','START']);
+        assert.equal(ctx.isPlaying,true);
+        assert.equal(g.starts,beforeStarts,'no timer is registered for a completed attempt');
+        g.tryNext(3);
+        assert.equal(g.ticks.length,n);
+        assert.equal(g.last,done,'no additional simulation tick or settlement');
+        assert.deepEqual(g.checkpoint.progress,{simTime:end,budget:done.budget,careerClock:undefined,funding:undefined,fareCents:undefined});
+        ctx.receiveTerminal(done);
+        assert.equal(ctx.isPlaying,false);
+        assert.equal(ctx.simulationProgress.budget,done.budget);
+        assert.deepEqual(g.checkpoint.progress,{simTime:end,budget:done.budget,careerClock:undefined,funding:undefined,fareCents:undefined});
+        const finished=g.sent.length;
+        if(mode==='arl')ctx.prepareArl();else ctx.prepareRush(true);
+        assert.deepEqual(g.sent.slice(finished),[mode==='arl'?'SET_ARL':'SET_RUSH','RESTORE_PROGRESS','UPDATE_NETWORK']);
+        assert.deepEqual([ctx.simulationRevision,ctx.simulationProgress.simTime],[2,25200]);
+        ctx.receiveTerminal(done);assert.equal(ctx.simulationProgress.simTime,25200,'old terminal cannot change a new attempt');
+        if(mode==='rush')ctx.rushStarted=true;
+        g.press(true);
+        const first=g.step(1);
+        assert.deepEqual([first.simTime,first.revision,first[mode].done],[25212,2,false]);
+        g.press(false);g.press(true);
+        assert.equal(g.step(1).simTime,25224);
+    });
+}
+
+test('ordinary Sandbox can Pause and Run across both challenge wall clocks',()=>{
+    for(const cutoff of [RUSH_END,ARL_DRAIN_END]){
+        const g=cutoffGame('sandbox',cutoff-12);
+        g.press(true);assert.equal(g.step(1).simTime,cutoff);
+        g.press(false);g.press(true);
+        assert.equal(g.step(1).simTime,cutoff+12);
     }
 });

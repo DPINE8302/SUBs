@@ -4246,8 +4246,21 @@ function renderUI() {
             const ownedService=event.isTrusted&&event.detail===0&&event.currentTarget===closePanel&&
                 panelOpen&&leftPanelMode==='route-details'&&!stationService&&document.activeElement===closePanel&&
                 matchMedia('(max-width:700px)').matches&&visibleLayerControl(closePanel)&&getComputedStyle(closePanel).visibility==='visible';
+            const ownedJourney=event.isTrusted&&event.detail===0&&event.currentTarget===closePanel&&
+                panelOpen&&leftPanelMode==='journey-planner'&&mode==='none'&&!RUSH_MODE&&!ARL_MODE&&
+                document.activeElement===closePanel&&matchMedia('(max-width:700px)').matches&&
+                visibleLayerControl(closePanel)&&getComputedStyle(closePanel).visibility==='visible'&&
+                !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
+            const journeyDock=ownedJourney?uiContainer.querySelector<HTMLButtonElement>('#ac-journey'):null;
             dismissInspector();
             const active=document.activeElement;
+            if(journeyDock&&!panelOpen&&leftPanelMode==='journey-planner'&&mode==='none'&&
+                (active===closePanel||active===document.body||active===null)&&
+                uiContainer.querySelector('#ac-journey')===journeyDock&&visibleLayerControl(journeyDock)&&
+                getComputedStyle(journeyDock).visibility==='visible'&&
+                !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')){
+                journeyDock.focus({preventScroll:true});
+            }
             if(ownedService&&!panelOpen&&(active===closePanel||active===document.body||active===null)){
                 const dock=uiContainer.querySelector<HTMLButtonElement>('#service-dock');
                 if(dock&&visibleLayerControl(dock)&&getComputedStyle(dock).visibility==='visible')dock.focus({preventScroll:true});

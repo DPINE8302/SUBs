@@ -15,12 +15,26 @@ export function connectedTrackCount(network: Network): number {
     }).length;
 }
 
+// The objective only needs one connection, not a topology-wide route count.
+function hasConnectedTrack(network: Network): boolean {
+    const stations = new Set(network.stations.map(station => station.geometry.coordinates.join(',')));
+    for (const line of network.lines) {
+        let first: string | undefined;
+        for (const point of line.geometry.coordinates) {
+            const key = point.join(',');
+            if (!stations.has(key)) continue;
+            if (first !== undefined && first !== key) return true;
+            first = key;
+        }
+    }
+    return false;
+}
+
 export function serviceObjective(network: Network, riders: number, running: boolean) {
     const stations = network.stations.length;
-    const connected = connectedTrackCount(network);
     const carried = Number.isFinite(riders) ? Math.max(0, Math.floor(riders)) : 0;
     if (stations < 2) return {stage:'stations', title:'Place two stations', detail:`${stations} / 2 stations`, percent: stations ? 16 : 0};
-    if (!connected) return {stage:'track', title:'Connect the stations', detail:'Start and end the track on a station.', percent:33};
+    if (!hasConnectedTrack(network)) return {stage:'track', title:'Connect the stations', detail:'Start and end the track on a station.', percent:33};
     if (carried >= EXPRESS_SERVICE_RIDERS) return {stage:'complete', title:'Commuter service achieved', detail:`${carried} passengers delivered this session`, percent:100};
     if (carried >= FIRST_SERVICE_RIDERS) return {
         stage:'commuter',title:'First service complete',
