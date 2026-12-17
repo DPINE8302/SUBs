@@ -2019,8 +2019,11 @@ function updateJourneyAge(){
     const text=age||note;
     if(content&&content.textContent!==text)content.textContent=text;
 }
-function resumeTripView(){
-    if(tripNeedsRefresh&&!tripChecking)planJourney(false,true);
+function resumeTripView(recheckFocus?:HTMLButtonElement){
+    if(tripNeedsRefresh&&!tripChecking){
+        planJourney(false,true);
+        if(recheckFocus&&tripChecking&&document.activeElement===recheckFocus)tripRefreshFocus=recheckFocus;
+    }
     mapCurrentJourneyPaths();
     renderJourneyPlannerPanel();
 }
@@ -3934,7 +3937,12 @@ function renderJourneyPlannerPanel() {
         <div id="journey-results-container">${resultHtml}</div>`;
     container.querySelectorAll<HTMLButtonElement>('[data-pick-station]').forEach(b=>b.onclick=()=>finder.open(b.dataset.pickStation as 'origin'|'destination'));
     const recheck=container.querySelector<HTMLButtonElement>('[data-trip-replan]');
-    if(recheck)recheck.onclick=()=>resumeTripView();
+    if(recheck)recheck.onclick=event=>{
+        const owned=event.isTrusted&&event.detail===0&&event.currentTarget===recheck&&document.activeElement===recheck&&
+            panelOpen&&leftPanelMode==='journey-planner'&&container.querySelector('[data-trip-replan]')===recheck&&
+            visibleLayerControl(recheck)&&getComputedStyle(recheck).visibility==='visible';
+        resumeTripView(owned?recheck:undefined);
+    };
     document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
     const clear=container.querySelector<HTMLButtonElement>('#clear-journey-btn')!;
@@ -4125,17 +4133,30 @@ function renderUI() {
     practiceButton = missionMarkup.querySelector('.practice-button');
     practiceButton.addEventListener('click', togglePracticeSites);
     if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(missionMarkup);
+    const runDemoFromBuild=(event:MouseEvent,button:HTMLButtonElement,express=false)=>{
+        const owns=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&
+            matchMedia('(max-width:700px)').matches&&event?.isTrusted&&event.detail===0&&event.currentTarget===button&&
+            document.activeElement===button&&visibleLayerControl(button)&&getComputedStyle(button).visibility==='visible';
+        const scene=owns?map:null,source=scene?.getSource('lines'),revision=simulationRevision,pause=pauseBtn;
+        startDemo(express);
+        if(!scene||!source||map!==scene||scene.getSource('lines')!==source||simulationRevision!==revision+1||
+            !isPlaying||panelOpen||leftPanelMode!=='construction'||mode!=='none'||!leftPanelContainer.inert||!leftPanelContainer.hidden||
+            visibleLayerControl(button)||pauseBtn!==pause)return;
+        const active=document.activeElement;
+        if((active===button||active===document.body||active===null)&&visibleLayerControl(pause)&&getComputedStyle(pause).visibility==='visible')
+            pause.focus({preventScroll:true});
+    };
     demoButton = document.createElement('button');
     demoButton.className = 'demo-button';
     demoButton.type = 'button';
     demoButton.textContent = 'Play demo route';
     demoButton.disabled = true;
-    demoButton.onclick = ()=>startDemo();
+    demoButton.onclick = event=>runDemoFromBuild(event,demoButton);
     if(NYC_MODE){demoButton.textContent='Build and run the L corridor';demoButton.title=formatCurrency(NYC_CORRIDOR_COST)+' modeled construction cost';}
     expressDemoButton=document.createElement('button');
     expressDemoButton.type='button';expressDemoButton.className='demo-button express-demo';
     expressDemoButton.textContent='Try express demo';expressDemoButton.disabled=true;
-    expressDemoButton.onclick=()=>startDemo(true);
+    expressDemoButton.onclick=event=>runDemoFromBuild(event,expressDemoButton,true);
     const demoActions=document.createElement('div');
     demoActions.className='demo-actions';demoActions.append(demoButton);if(!NYC_MODE)demoActions.append(expressDemoButton);
     if(!RUSH_MODE&&!NYC_MODE){
