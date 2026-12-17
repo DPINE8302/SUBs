@@ -78,6 +78,21 @@ const lowerBound=(events:Event[],at:number)=>{
     while(lo<hi){const mid=(lo+hi)>>>1;if(events[mid].at+EPS<at)lo=mid+1;else hi=mid;}
     return lo;
 };
+
+/** A nominal clock marker is credible only if a modeled train offers this ride. */
+export function hasForecastBoarding(table:ReturnType<typeof indexTimetable>,leg:Ride,at:number){
+    const events=table.get(leg.fromStationId);
+    if(!events||!Number.isFinite(at))return false;
+    for(let i=lowerBound(events,at);i<events.length&&events[i].at<=at;i++){
+        const {at:callTime,run,index}=events[i];
+        if(callTime!==at||run.line!==leg.lineId||run.calls[index].vertex!==leg.fromIndex)continue;
+        for(let j=index+1;j<run.calls.length;j++){
+            const call=run.calls[j];
+            if(call.stop===leg.toStationId&&call.vertex===leg.toIndex)return true;
+        }
+    }
+    return false;
+}
 // Timetable multi-label rounds. Every eligible first boarding at origin in the
 // window is considered, including simultaneous departures, overtaking expresses
 // and cases where the best trip is neither the first nor the next 24th. Onward

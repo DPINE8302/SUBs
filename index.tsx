@@ -542,6 +542,8 @@ function startNewYork():StarterResult{
     const fail=(message:string):StarterResult=>{if(modeHint)modeHint.textContent=message;return {built:false,message};};
     if(!NYC_MODE||!map?.getSource('lines'))return fail('The map is not ready yet.');
     if(lines.features.length||stations.features.length)return fail('This starter needs an empty New York layout. Your existing layout was kept.');
+    if(draftWriteGuard?.revisionStatus()==='conflict')
+        return fail('This New York save changed in another tab. Nothing was built or charged. Reload to open it.');
     try{
         const current=loadDraft(localStorage);
         if(current&&(current.savedAt>lastSavedTimestamp||current.layout.lines.length||current.layout.stations.length)){
@@ -776,7 +778,8 @@ function renderFirstService() {
     control.textContent=step.button;
     control.disabled=uiContainer.dataset.mapReady!=='true';
     control.onclick=()=>dispatchAction(step.action);
-    missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE' : goal.stage === 'complete' ? 'CHALLENGE COMPLETE' : 'FIRST SERVICE';
+    missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE'
+        : goal.stage === 'complete' ? (CAREER_MODE?'SERVICE MILESTONE':'CHALLENGE COMPLETE') : 'FIRST SERVICE';
     missionMarkup.querySelector('.mission-title').textContent = goal.title;
     missionMarkup.querySelector('.mission-detail').textContent = goal.detail;
     const progress = missionMarkup.querySelector('progress');
