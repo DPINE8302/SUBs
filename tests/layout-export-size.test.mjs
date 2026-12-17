@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {MAX_IMPORT_BYTES,normalizeLayout} from '../scenario-storage.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
 
 const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
 const names=['handleExportScenario','handleImportScenario'];
@@ -79,8 +81,28 @@ test('oversized export warns by UTF-8 bytes without changing filename, body or s
         assert.equal(Buffer.byteLength(saved,'utf8'),bytes);
         assert.deepEqual(JSON.parse(saved),{lines:[],stations:ctx.stations.features});
         if(bytes>MAX_IMPORT_BYTES)assert.match(notice.textContent,/over.*2 MiB.*keep the download/);
-        else assert.equal(notice.textContent,'');
+        else assert.equal(notice.textContent,'Layout download requested. This copy includes tracks and stations, not balance or clock.');
         assert.equal(draftStatus.textContent,'Another tab changed this save.');
     }
     assert.equal(downloads.length,4);
+});
+
+test('an ordinary export requests the original geometry file without implying a download, save or reload finished',()=>{
+    for(const [city,layout] of [['bangkok',blueCorridorLayout()],['new-york',nycCorridorLayout()]]){
+        const status={textContent:''},draftStatus={textContent:'Save stopped: this mode’s save changed in another tab.'};
+        const active={focus(){assert.fail('export must not move focus');}},attrs={},actions=[];
+        const doc={activeElement:active,body:{appendChild(){actions.push('attach');}},getElementById:id=>id==='layout-export-notice'?status:null,
+            createElement(tag){assert.equal(tag,'a');return {setAttribute:(key,value)=>{attrs[key]=value;},
+                click:()=>actions.push('request'),remove:()=>actions.push('remove')};}};
+        const location={href:`http://127.0.0.1/?city=${city}&map=simple`},href=location.href;
+        const ctx={ACTIVE_CITY:city,lines:{features:layout.lines},stations:{features:layout.stations},draftStatus,TextEncoder,MAX_IMPORT_BYTES,
+            document:doc,location,localStorage:{getItem(){assert.fail('export must not inspect saves');},setItem(){assert.fail('export must not write to saves');}}};
+        vm.createContext(ctx);vm.runInContext(js,ctx);ctx.handleExportScenario();
+        assert.deepEqual(actions,['attach','request','remove']);
+        assert.equal(attrs.download,`Metro-Atlas-${city}-scenario.json`);
+        assert.equal(attrs.href,'data:text/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(layout)));
+        assert.equal(doc.activeElement,active);assert.equal(location.href,href);
+        assert.equal(status.textContent,'Layout download requested. This copy includes tracks and stations, not balance or clock.');
+        assert.equal(draftStatus.textContent,'Save stopped: this mode’s save changed in another tab.');
+    }
 });

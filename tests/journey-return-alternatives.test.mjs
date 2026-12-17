@@ -88,6 +88,7 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
             }
         }
         if(this.acquireFocus)document.activeElement=this.acquireFocus;
+        this.afterRender?.();
     }};
     const ctx={journeyResult:journey,tripNeedsRefresh:false,tripChecking:false,tripAutoRetry:true,
         journeyRequest:5,dispatchRevision:0,journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
@@ -900,6 +901,69 @@ test('a current packaged rail reply preserves only the focused equivalent Journe
             const expected=['closed','hidden replacement'].includes(circumstance)?player.document.body:external;
             assert.equal(player.document.activeElement,expected,circumstance);
             assert.equal(player.focus.length,1,circumstance);
+        }
+    }
+});
+
+test('a current first packaged road or walk answer does not retake the player’s newer Journey endpoint focus',{timeout:22000},async()=>{
+    for(const [city,network] of [['new-york',nycCorridorLayout()],['bangkok',blueCorridorLayout()]]){
+        const origin=network.stations[0].geometry.coordinates;
+        // Stay on a supported road approach as well as the stock Blue rail alignment.
+        const destination=network.stations.at(city==='bangkok'?-2:-1).geometry.coordinates;
+        const worker=engine(city,network);
+        const journey=await worker('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{request:5,dispatchRevision:0,origin,destination});
+        assert.ok(journey.route);
+        for(const [reply,field,start,compare] of [
+            ['DRIVE_PLAN_RESULT','road','requestDrive','[data-compare-driving]'],
+            ['FULL_WALK_RESULT','walk','requestFullWalk','[data-compare-walk]'],
+        ]){
+            if(city==='bangkok'&&field==='walk')continue;
+            const pending=()=>{
+                const f=view({city,journey,lines:network.lines,origin,destination});f.resumeTripView();
+                f.controls.get(compare).focus();f[start]();return f;
+            };
+            const request=pending().requests[0];
+            const current=await worker(request.type,reply,request.payload);
+            const stale=await worker(request.type,reply,{...request.payload,request:request.payload.request+19});
+            assert.equal(current[field].state,'routed');assert.ok(current[field].coords.length>1);
+            const fail=engine(city,network,()=>new Response(null,{status:503}));
+            const unavailable=await fail(request.type,reply,request.payload);
+            assert.equal(unavailable[field],null);
+            const other=city==='new-york'?await worker(field==='road'?'PLAN_FULL_WALK':'PLAN_DRIVE',field==='road'?'FULL_WALK_RESULT':'DRIVE_PLAN_RESULT',request.payload):null;
+            for(const key of ['#set-origin-btn','#set-dest-btn','[data-pick-station="origin"]','[data-pick-station="destination"]']){
+                const f=pending(),old=f.controls.get(key);
+                old.focus();
+                f.receive(reply,stale);
+                if(other)f.receive(field==='road'?'FULL_WALK_RESULT':'DRIVE_PLAN_RESULT',other);
+                assert.equal(old.isConnected,true);assert.equal(f.document.activeElement,old);
+                const accepted=key==='#set-origin-btn'?unavailable:current;
+                f.receive(reply,accepted);
+                assert.equal(old.isConnected,false);
+                const next=f.controls.get(key);
+                assert.equal(f.document.activeElement,next);assert.equal(next.focusOpts.preventScroll,true);
+                assert.equal(f.ctx.journeyResult,journey);assert.equal(f.counts().rail,1);assert.equal(f.requests.length,1);
+            }
+            for(const circumstance of ['outside','acquired','closed','hidden replacement','revision during render','pins during render']){
+                const f=pending(),key='[data-pick-station="destination"]',old=f.controls.get(key);
+                const external={isConnected:true,label:'Map Layers'};
+                old.focus();
+                if(circumstance==='outside')f.document.activeElement=external;
+                if(circumstance==='acquired')f.witness.acquireFocus=external;
+                if(circumstance==='closed')f.ctx.panelOpen=false;
+                if(circumstance==='hidden replacement')f.witness.hideEndpoint=key;
+                if(circumstance==='revision during render')f.witness.afterRender=()=>{f.ctx.dispatchRevision++;};
+                if(circumstance==='pins during render')f.witness.afterRender=()=>{f.ctx.journeyDestination={coordinates:[destination[0]+.002,destination[1]]};};
+                f.receive(reply,current);
+                const expected=['outside','acquired'].includes(circumstance)?external:f.document.body;
+                assert.equal(f.document.activeElement,expected,circumstance);
+                assert.equal(old.isConnected,false);assert.equal(f.ctx.journeyResult,journey);
+            }
+            const moved=pending();
+            moved.ctx.journeyDestination={coordinates:[destination[0]+.002,destination[1]]};moved.planJourney();moved.resumeTripView();
+            const now=moved.controls.get('#set-dest-btn');now.focus();
+            moved.receive(reply,current);
+            assert.equal(moved.document.activeElement,now);assert.equal(now.isConnected,true);
+            assert.equal(field==='road'?moved.ctx.driveResult:moved.ctx.fullWalk,undefined);
         }
     }
 });

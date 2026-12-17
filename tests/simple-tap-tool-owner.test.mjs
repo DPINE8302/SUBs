@@ -20,12 +20,17 @@ const code=ts.transpile([
     'let nextStationId=20,drawingLinePoints=[],draftUndo=[],draftRedo=[],moveDraftHandle=-1,journeyOrigin=null,journeyDestination=null;',
     'let simulationProgress={budget:5e9,simTime:25200},mapActions=null,modeHint={textContent:""},mapHint=null,costDisplay=null;',
     'const blueprintMemory=new BlueprintMemory(),STATION_BUILD_COST=25000000,clamp=(v,a,b)=>Math.min(b,Math.max(a,v));',
-    'class Simple{canvas=canvas;center=[...start];camera=new CityCamera();scale=58000;pitch=30;bearing=-20;',
-    'gesture=new Map();listeners=new Map();stationLabelTargets=[];pickingPointer="";routeFitTerminals=null;',
-    'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}})}};constructor(){this.on("click",onMapClick);',
+    'const HOME=CITY.center;',part(renderer,'const RIVER:','const LABELS:'),
+    'class Simple{canvas=canvas;ctx=paintContext;center=[...start];camera=new CityCamera();scale=58000;pitch=30;bearing=-20;scaleMin=1700;scaleMax=370000;',
+    'gesture=new Map();listeners=new Map();stationLabelTargets=[];pickingPointer="";routeFitTerminals=null;frame=0;layers=[];markers=new Map();',
+    'host={ownerDocument:{getElementById:()=>({dataset:{tool:mode}}),querySelector:()=>null}};constructor(){const host=this.host;this.on("click",onMapClick);',
+    part(renderer,'        this.observer=new ResizeObserver(()=>this.draw());','        const ui=host.ownerDocument.getElementById'),
     part(renderer,"        this.canvas.addEventListener('pointerdown'","    onKeyboardPan?:()=>void;"),
     part(renderer,'    getCanvas(){','    getBounds(){'),
-    'draw(){} moving(){} getLayer(){return {};} getSource(){return {setData(){}};} }',
+    part(renderer,'    zoomIn(){','    setCityBuildings(data:'),
+    part(renderer,'    private draw(){','    private paintAtlas('),
+    part(renderer,'    private paint(){','    private paintLabels('),
+    'paintLabels(){} drawCityVolumes(){} moving(){} getLayer(id){return id==="lines-main"?{}:undefined;} getSource(){return {setData(){}};} }',
     part(app,'function turfDistance(', '// --- LOGIC ---'),
     part(app,'function payForConstruction(', 'function removePracticeSites('),
     part(app,'function setMode(', 'function handleFinishLineClick('),
@@ -36,15 +41,19 @@ const code=ts.transpile([
     'park:(points)=>blueprintMemory.suspend({points,undo:[],redo:[],moveHandle:-1}),pins:()=>[journeyOrigin,journeyDestination]};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const copy=v=>JSON.parse(JSON.stringify(v));
-function fixture(city='bangkok'){
+function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse'}={}){
     const layout=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
     const start=city==='bangkok'?[100.5022,13.7492]:[-73.9901,40.7362];
-    const frame={left:0,top:0,width:1120,height:680},mapEvents=new Map(),shortcuts=new Map(),packets=[],writes=[],plans=[];
+    const frame={left:0,top:0,width,height},mapEvents=new Map(),shortcuts=new Map(),packets=[],writes=[],plans=[],frames=[];
+    let resizeObserver;
     class El{style={};dataset={};classList={toggle(){}};closest(){return null;}setAttribute(){};addEventListener(n,f){mapEvents.set(n,f);}}
     const canvas=new El(),options=new El(),noop=()=>{};
     Object.assign(canvas,{clientWidth:frame.width,clientHeight:frame.height,getBoundingClientRect:()=>frame,setPointerCapture(){}});
     const stations={type:'FeatureCollection',features:layout.stations},lines={type:'FeatureCollection',features:layout.lines};
-    const ctx={Element:El,BlueprintMemory,CityCamera,CITY:CITY_PROFILES[city],start,canvas,stations,lines,stationLabelTarget,normalizeProgress,editTrackDraft,
+    const window={devicePixelRatio:1,setTimeout:()=>1,clearTimeout:noop};
+    const ctx={Element:El,BlueprintMemory,CityCamera,CITY:CITY_PROFILES[city],ACTIVE_CITY:city,start,canvas,stations,lines,stationLabelTarget,normalizeProgress,editTrackDraft,
+        window,darkAtlas:()=>false,paintContext:new Proxy({},{get:(self,k)=>self[k]??noop}),
+        requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},ResizeObserver:class{constructor(fn){resizeObserver=fn;}observe(){}},
         CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,buildTrackBtn:new El(),buildStationBtn:new El(),deleteBtn:new El(),
         draftOptionsOpen:()=>false,showPanel:noop,setLeftPanelMode:noop,dismissInspector:noop,renderJourneyPlannerPanel:noop,planJourney:()=>plans.push(1),
         startNycConstructionSurvey:noop,inspectMapHit:()=>null,nearestBuildStation:()=>undefined,stationsToggle:{checked:true},demandToggle:{checked:false},
@@ -52,9 +61,12 @@ function fixture(city='bangkok'){
         refreshDraftEditor:noop,updateProgressDisplay:noop,simulationWorker:{postMessage:m=>packets.push(copy(m))},updateSimulationNetwork:(...args)=>writes.push(args),
         document:{getElementById:()=>options,querySelector:()=>null,activeElement:canvas,addEventListener:(n,f)=>shortcuts.set(n,f)}};
     vm.runInNewContext(code,ctx);const p=ctx.p;
+    function flush(){while(frames.length)frames.shift()();}
+    flush();
     const key=key=>shortcuts.get('keydown')({key,isTrusted:true,target:canvas,preventDefault(){this.defaultPrevented=true;}});
-    const pointer=(type,x=560,y=340)=>mapEvents.get(type)({type,button:0,pointerType:'mouse',pointerId:3,clientX:x,clientY:y});
-    return {p,key,pointer,ctx,start,canvas,stations,packets,writes,plans};
+    const pointer=(type,x=frame.width/2,y=frame.height/2,pointerId=3)=>mapEvents.get(type)({type,button:0,pointerType,pointerId,clientX:x,clientY:y});
+    const resize=(w,h)=>{Object.assign(frame,{width:w,height:h});Object.assign(canvas,{clientWidth:w,clientHeight:h});resizeObserver();};
+    return {p,key,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame};
 }
 const expectedCharge={type:'BUILD_INFRASTRUCTURE',payload:{cost:25e6}};
 function unchanged(f){
@@ -107,4 +119,65 @@ test('a failed empty Resume is a no-op, but a successful new ownership in the sa
     f.p.setMode('draw-track');f.p.park(parked);f.pointer('pointerdown');f.p.setMode('draw-track','resume');f.pointer('pointerup');
     assert.deepEqual(copy(f.p.points()),parked);assert.equal(f.p.mode(),'draw-track');unchanged(f);
     f.pointer('pointerdown');f.pointer('pointerup');assert.deepEqual(copy(f.p.points()),[...parked,f.start]);unchanged(f);
+});
+
+
+for(const city of ['bangkok','new-york'])test(`${city}: a fresh Stop tap waits for a completed resized CSS map`,()=>{
+    const f=fixture(city,{width:390,height:740,pointerType:'touch'});
+    f.key('s');f.resize(667,390);
+    assert.deepEqual([f.p.map.camera.cx,f.p.map.camera.cy],[195,370]);
+    if(f.p.map.paintedTapViewport)assert.deepEqual(copy(f.p.map.paintedTapViewport),[390,740]);
+    assert.equal(f.frames.length,1);
+    f.pointer('pointerdown');f.pointer('pointerup');unchanged(f);
+    assert.equal(f.p.mode(),'place-station');
+    f.flush();if(f.p.map.paintedTapViewport)assert.deepEqual(copy(f.p.map.paintedTapViewport),[667,390]);
+    f.pointer('pointerdown');f.pointer('pointerup');oneStation(f);
+});
+
+test('syncing the projector or completing a paint during a stale capture cannot revive it',()=>{
+    const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+    f.key('s');f.resize(667,390);f.p.map.resize();
+    assert.deepEqual([f.p.map.camera.cx,f.p.map.camera.cy],[333.5,195]);
+    if(f.p.map.paintedTapViewport)assert.deepEqual(copy(f.p.map.paintedTapViewport),[390,740]);
+    f.pointer('pointerdown');f.flush();f.pointer('pointerup');unchanged(f);
+    f.pointer('pointerdown');f.pointer('pointerup');oneStation(f);
+});
+
+test('a pending DPR-only paint keeps a same-CSS stop tap eligible',()=>{
+    const f=fixture('new-york',{width:390,height:740,pointerType:'touch'});
+    f.key('s');assert.equal(f.canvas.width,390);
+    f.window.devicePixelRatio=3;f.resize(390,740);
+    f.pointer('pointerdown');f.pointer('pointerup');oneStation(f);
+    f.flush();assert.equal(f.canvas.width,780);
+    if(f.p.map.paintedTapViewport)assert.deepEqual(copy(f.p.map.paintedTapViewport),[390,740]);
+});
+
+test('pan and two-finger pinch stay live across a pending viewport paint, without placing a stop',()=>{
+    const pose=f=>[...f.p.map.center,f.p.map.scale,f.p.map.pitch,f.p.map.bearing];
+    for(const pinch of [false,true]){
+        const pending=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+        const ready=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+        for(const f of [pending,ready]){f.key('s');f.resize(667,390);}
+        ready.flush();assert.deepEqual(pose(pending),pose(ready));
+        const gesture=f=>{
+            f.pointer('pointerdown',310,160,3);
+            if(pinch)f.pointer('pointerdown',390,180,4);
+            f.pointer('pointermove',pinch?425:352,pinch?183:176,pinch?4:3);
+            if(pinch)f.pointer('pointerup',425,183,4);
+            f.pointer('pointerup',pinch?310:352,pinch?160:176,3);
+        };
+        const before=pose(pending);gesture(pending);gesture(ready);
+        assert.notDeepEqual(pose(pending),before);
+        if(!pinch)assert.deepEqual(pose(pending),pose(ready));
+        unchanged(pending);unchanged(ready);
+    }
+});
+
+
+test('a subpixel rect change that crosses an actual client-width boundary is checked again at release',()=>{
+    const f=fixture('bangkok',{width:390,height:740,pointerType:'touch'});
+    f.key('s');f.frame.width=390.45;f.pointer('pointerdown',195,370);
+    f.resize(391,740);f.frame.width=390.55;
+    f.pointer('pointerup',195,370);unchanged(f);
+    f.flush();f.pointer('pointerdown',195.5,370);f.pointer('pointerup',195.5,370);oneStation(f);
 });

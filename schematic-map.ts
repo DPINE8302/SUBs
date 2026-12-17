@@ -94,6 +94,7 @@ export class SchematicMap {
     private hoverClientX=NaN;
     private hoverClientY=NaN;
     private tapFrame?:Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>;
+    private paintedTapViewport?:readonly [number,number];
     private frame=0;
     private moveTimer=0;
     private lastView='';
@@ -186,7 +187,10 @@ export class SchematicMap {
             const rect=this.canvas.getBoundingClientRect();
             if (!this.gesture.size){
                 this.moved=false;this.orbit=e.button===2||e.shiftKey;this.cancel=this.orbit;
-                this.tapFrame={left:rect.left,top:rect.top,width:rect.width,height:rect.height};
+                const painted=this.paintedTapViewport;
+                // Layout can stretch the old raster before its new projection is painted.
+                const current=!painted||(painted[0]===this.canvas.clientWidth&&painted[1]===this.canvas.clientHeight);
+                this.tapFrame=current?{left:rect.left,top:rect.top,width:rect.width,height:rect.height}:undefined;
             }else this.cancel=true;
             this.gesture.set(e.pointerId,{x:e.clientX-rect.left,y:e.clientY-rect.top}); this.canvas.setPointerCapture(e.pointerId);
         });
@@ -221,10 +225,10 @@ export class SchematicMap {
             const began=this.tapFrame;
             if(!this.gesture.size)this.tapFrame=undefined;
             if(e.type==='pointerup'&&!this.cancel&&!this.moved){
-                const rect=this.canvas.getBoundingClientRect();
-                // A responsive layout change can put a different map point
-                // under a captured pointer. Keep the armed pick for a fresh tap.
+                const rect=this.canvas.getBoundingClientRect(),painted=this.paintedTapViewport;
+                // Keep the armed pick for a fresh tap on a matching painted viewport.
                 if(!began||began.width<=0||began.height<=0||rect.width<=0||rect.height<=0||
+                    (painted&&(painted[0]!==this.canvas.clientWidth||painted[1]!==this.canvas.clientHeight))||
                     (['left','top','width','height'] as const).some(k=>
                         !Number.isFinite(began[k])||!Number.isFinite(rect[k])||Math.abs(began[k]-rect[k])>.5))return;
                 this.pickingPointer=e.pointerType;
@@ -888,6 +892,8 @@ export class SchematicMap {
         }
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
         this.paintLabels(ctx,w,h,night,annotationRects);
+        const painted=this.paintedTapViewport;
+        if(!painted||painted[0]!==w||painted[1]!==h)this.paintedTapViewport=[w,h];
     }
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
         const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
