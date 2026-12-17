@@ -20,14 +20,16 @@ const workerCode=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify
 });
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true);
-const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel'];
+const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel','setLeftPanelMode'];
+const finishCode=ts.transpile(app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
+ app.indexOf('            if(RUSH_MODE&&payload.rush){')),{target:ts.ScriptTarget.ES2022});
 const runCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fns.includes(s.name?.text))
  .map(s=>s.getText()).join('\n')+'\n'+app.match(/    (?:play|pause)Btn\.onclick = event => setPlayingFromHud[^\n]+/g).join('\n')+'\ncreateArlPanel();renderArl();',{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,initial='paused',detail=0,focused=true,connected=true,
-    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause,fromHud=false,hudResume}={}){
+    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause,fromHud=false,hudResume,complete}={}){
  const board=arlCorridorLayout(6,300),received=[],commands=[],focusCalls=[];
- let timer,seed=429,last,restarting=false;
+ let timer,seed=429,last,restarting=false,finishing=false,completion;
  const math=Object.create(Math);
  math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const worker={postMessage(m){received.push(m.type);if(m.type==='TICK')last=structuredClone(m.payload);},
@@ -83,16 +85,18 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         return history.get(key);
     }};
  };
- const noop=()=>{};
+ const noop=()=>{},workspace={classList:{toggle:noop},setAttribute:noop,prepend:noop,scrollTop:0};
+ sheet.querySelector=()=>null;
  const cx={document,arlCard:null,arlState:last?.arl??emptyArlScore(),isPlaying:false,
     lines:{features:lines},stations:{features:stations},panelOpen:true,leftPanelMode:'construction',leftPanelContainer:sheet,
-    constructionPanel:{prepend:noop,scrollTop:0},constructionBtn:null,uiContainer:{dataset:{},querySelector:()=>null},
+    constructionPanel:workspace,journeyPlannerPanel:workspace,routeDetailsPanel:workspace,demandDetailsPanel:workspace,
+    stationDetailsPanel:workspace,constructionBtn:workspace,analyticsBtn:workspace,plannerBtn:workspace,uiContainer:{dataset:{},querySelector:()=>null},
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
     ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,simulationProgress:{},
     matchMedia:q=>({matches:q==='(min-width:701px)'?width>=701:q==='(max-width:700px)'?width<=700:q==='(min-width:1100px)'?width>=1100:false}),
-    getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden?'hidden':'visible'}),visibleLayerControl,
-    setLeftPanelMode:noop,watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
-    renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
+    getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,
+    clearStationService:noop,selectStationForInspection:noop,setSelectedLine:noop,mode:'none',watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
+    renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside||finishing&&complete?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
     setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,
     loadScenario(layout){send('UPDATE_NETWORK',{...layout,revision:2,persist:false});},
     simulationWorker:{postMessage(m){commands.push(m.type);send(m.type,m.payload);}},
@@ -104,6 +108,28 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     const start=fromHud?hudRun:run;
     document.activeElement=focused?start:external;
     start.onclick({detail,isTrusted:trusted,currentTarget:correctSource?start:pause});
+    if(complete){
+        assert.equal(cx.isPlaying,true);
+        const reached=tick((31500-(last?.simTime??ARL_START))/12);
+        assert.equal(reached.simTime,31500);
+        assert.equal(reached.arl.done,true);
+        const focusBefore=document.activeElement?.id;
+        if(complete.external)document.activeElement=external;
+        if(complete.targetDisabled)run.disabled=true;
+        cx.payload=reached;
+        finishing=true;
+        vm.runInContext(finishCode,cx);
+        assert.equal(timer,undefined);
+        // Identical trailing completed data is accepted without moving focus twice.
+        vm.runInContext(finishCode,cx);
+        finishing=false;
+        completion={focusBefore,focus:document.activeElement?.id??null,calls:[...focusCalls],runDisabled:hudRun.disabled,
+           snapshot:reached.arl,stage:history.get('[data-arl-stage]').textContent,button:run.textContent,sheet:sheet.hidden};
+        if(complete.manualReplay){
+            document.activeElement=run;
+            run.onclick({detail:0,isTrusted:true,currentTarget:run});
+        }
+    }
     if(hudPause){
         assert.equal(cx.isPlaying,true);
         tick(1);
@@ -125,7 +151,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  }finally{if(original===undefined)delete globalThis.HTMLButtonElement;else globalThis.HTMLButtonElement=original;}
  const result=cx.isPlaying?tick(1):last;
  return {playing:cx.isPlaying,focus:document.activeElement?.id??null,sheet:sheet.hidden,focusCalls,commands,arrived:result?.arl.arrived,
-    time:result?.simTime,button:run.textContent,pause:pause.style.display,hudRun:hudRun.style.display};
+    time:result?.simTime,button:run.textContent,pause:pause.style.display,hudRun:hudRun.style.display,hudRunDisabled:hudRun.disabled,completion};
 }
 test('owned compact historical Resume starts actual playback and hands focus to the visible HUD Pause',()=>{
  for(const [width,blur] of [[320,'body'],[700,'keep'],[390,'null']]){
@@ -265,4 +291,49 @@ test('historical HUD Run keeps external focus and does not hand off if playback 
     assert.deepEqual(wide.focusCalls,[]);
     assert.deepEqual(wide.commands,['START']);
  }
+});
+
+test('real compact completion disables HUD Run and focuses the revealed Replay, without restarting',()=>{
+ for(const [width,blur] of [[320,'body'],[700,'keep'],[390,'null']]){
+    const r=exercise({width,blur,complete:{}});
+    assert.equal(r.time,31500);
+    assert.equal(r.arrived,5647);
+    assert.equal(r.playing,false);
+    assert.equal(r.pause,'none');
+    assert.equal(r.hudRun,'block');
+    assert.equal(r.completion.focusBefore,'Pause');
+    assert.equal(r.completion.sheet,false);
+    assert.equal(r.completion.button,'Replay same morning');
+    assert.equal(r.completion.stage,'REPLAY COMPLETE');
+    assert.equal(r.completion.runDisabled,true);
+    assert.deepEqual(r.commands,['START','PAUSE']);
+    assert.equal(r.completion.focus,'card');
+    assert.deepEqual(r.completion.calls,[['Pause',true],['card',true]]);
+ }
+});
+test('completion keeps external and wide focus, and only the existing Replay restarts the morning',()=>{
+ for(const [complete,target] of [[{external:true},'external'],[{transferOutside:true},'external'],
+    [{targetHidden:true},'body'],[{targetDisabled:true},'body']]){
+    const r=exercise({complete});
+    assert.equal(r.time,31500);
+    assert.equal(r.completion.runDisabled,true);
+    assert.equal(r.completion.focus,target);
+    assert.deepEqual(r.completion.calls,[['Pause',true]]);
+    assert.deepEqual(r.commands,['START','PAUSE']);
+ }
+ for(const width of [701,768]){
+    const wide=exercise({width,complete:{}});
+    assert.equal(wide.time,31500);
+    assert.equal(wide.completion.focusBefore,'card');
+    assert.equal(wide.completion.focus,'card');
+    assert.equal(wide.completion.runDisabled,true);
+    assert.deepEqual(wide.completion.calls,[]);
+    assert.deepEqual(wide.commands,['START','PAUSE']);
+ }
+ const replay=exercise({complete:{manualReplay:true}});
+ assert.equal(replay.time,25212);
+ assert.equal(replay.arrived,0);
+ assert.equal(replay.hudRunDisabled,false);
+ assert.equal(replay.focus,'Pause');
+ assert.deepEqual(replay.commands,['START','PAUSE','SET_ARL','RESTORE_PROGRESS','START']);
 });

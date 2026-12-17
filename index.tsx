@@ -1103,6 +1103,15 @@ function renderStationDetails(){
     watchInspector();renderLiveInspector();
 }
 
+function ownsCompactRemoveFocus(event:MouseEvent,source:HTMLButtonElement){
+    return event.isTrusted&&event.detail===0&&event.currentTarget===source&&document.activeElement===source&&
+        matchMedia('(max-width:700px)').matches&&visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible';
+}
+function focusAfterRemoveControl(source:HTMLButtonElement,target:HTMLElement|null|undefined){
+    const active=document.activeElement;
+    if(active!==source&&active!==document.body&&active!==null)return;
+    if(target&&visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible')target.focus({preventScroll:true});
+}
 function renderMapActions(){
     mapActions=document.createElement('section');mapActions.className='map-actions';
     mapActions.innerHTML=`<div class="map-hint" data-map-hint role="status"></div>
@@ -1128,7 +1137,13 @@ function renderMapActions(){
             options.focus({preventScroll:true});
         }
     };
-    mapActions.querySelector<HTMLButtonElement>('[data-map-cancel]')!.onclick=()=>{setMode('none');if(leftPanelMode==='journey-planner')showPanel(true);};
+    const done=mapActions.querySelector<HTMLButtonElement>('[data-map-cancel]')!;
+    done.onclick=event=>{
+        const owned=mode==='delete'&&leftPanelMode==='construction'&&ownsCompactRemoveFocus(event,done);
+        setMode('none');
+        if(leftPanelMode==='journey-planner')showPanel(true);
+        if(owned&&mode==='none'&&!panelOpen)focusAfterRemoveControl(done,uiContainer.querySelector<HTMLElement>('#ac-build'));
+    };
     mapActions.querySelectorAll<HTMLButtonElement>('[data-map-tool]').forEach(btn=>btn.onclick=()=>{
         if(!map?.getSource('lines'))return;
         const target=btn.dataset.mapTool as Mode;
@@ -2380,6 +2395,7 @@ function renderArl(){
     button.textContent=arlState.done?'Replay same morning':isPlaying?'Pause replay':started?'Resume observed morning':'Run observed morning';
     const indicator=arlCard.querySelector('[data-arl-stage]')!;
     indicator.textContent=arlState.done?'REPLAY COMPLETE':isPlaying?'RUNNING':started?'Paused':'READY';
+    if(playBtn&&arlState.done)playBtn.disabled=true;
 }
 function prepareArl(){
     if(isPlaying)setPlaying(false);
@@ -2387,6 +2403,7 @@ function prepareArl(){
     const fleet=fleetSize(existing?.properties.fleet);
     const interval=existing?departureInterval(existing.properties.interval):360;
     arlState=emptyArlScore();completedSessionTrips=0;
+    if(playBtn)playBtn.disabled=false;
     simulationProgress={simTime:ARL_START,budget:ARL_BASE_BUDGET};
     updateProgressDisplay();
     simulationWorker.postMessage({type:'SET_ARL',payload:{enabled:true}});
@@ -3329,7 +3346,12 @@ function renderUI() {
     
     deleteBtn = document.createElement('button');
     deleteBtn.textContent = 'Remove';
-    deleteBtn.onclick = () => setMode(mode === 'delete' ? 'none' : 'delete');
+    deleteBtn.onclick = event=>{
+        const enter=mode!=='delete';
+        const owned=enter&&panelOpen&&leftPanelMode==='construction'&&ownsCompactRemoveFocus(event,deleteBtn);
+        setMode(enter?'delete':'none');
+        if(owned&&mode==='delete'&&!panelOpen)focusAfterRemoveControl(deleteBtn,mapActions?.querySelector<HTMLElement>('[data-map-cancel]'));
+    };
     constructionTools.appendChild(deleteBtn);
 
     const constructionOptions = document.createElement('div');
@@ -4229,7 +4251,15 @@ function initSimulationWorker() {
             updateJourneyAge();
             if(ARL_MODE&&payload.arl){
                 arlState=payload.arl;renderArl();
-                if(arlState.done&&isPlaying){setPlaying(false);setLeftPanelMode('construction');}
+                if(arlState.done&&isPlaying){
+                    const handoff=matchMedia('(max-width:700px)').matches&&document.activeElement===pauseBtn;
+                    setPlaying(false);setLeftPanelMode('construction');
+                    if(handoff&&pauseBtn.style.display==='none'){
+                        const active=document.activeElement,replay=arlCard?.querySelector<HTMLButtonElement>('[data-arl-run]');
+                        if(replay&&(active===pauseBtn||active===document.body||active===null)&&
+                            visibleLayerControl(replay)&&getComputedStyle(replay).visibility==='visible')replay.focus({preventScroll:true});
+                    }
+                }
             }
             if(RUSH_MODE&&payload.rush){
                 const finished=rushResultArrived(rushStarted,rushState,payload.rush);
