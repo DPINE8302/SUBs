@@ -190,7 +190,7 @@ function cutoffGame(mode,opening=ARL_START){
     const send=(type,payload)=>{sent.push(type);self.onmessage({data:{type,payload}});};
     const body={},ctx={
         ARL_MODE:arl,RUSH_MODE:rush,arlHudPauseHandoff:false,rushState:emptyRush(),arlState:emptyArlScore(),
-        ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,emptyRush,rushOpeningProgress,
+        ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,RUSH_END,rushClosingBudget:null,emptyRush,rushOpeningProgress,
         rushStarterLayout,rushResultArrived,rushObservedOperations,rushFinalPlatformWaiting,connectedTrackCount,fleetSize,departureInterval,
         rushStarted:true,rushCapitalBudget:RUSH_BUDGET,rushCard:null,arlCard:null,rushPlan:undefined,
         completedSessionTrips:0,simulationRevision:0,simulationProgress:{simTime:opening},isPlaying:false,

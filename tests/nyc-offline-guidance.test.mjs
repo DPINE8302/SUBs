@@ -61,7 +61,7 @@ function view(city='new-york',hasFarePanel=false){
         completedSessionTrips:0,isPlaying:true,simulationRevision:1,lines:{features:network.lines},stations:{features:network.stations},
         missionMarkup:{querySelector:key,dataset:{}},demoButton:{disabled:true},expressDemoButton:null,blueCorridorCard:null,
         uiContainer:{dataset:{mapReady:'true'}},dispatchGuide:{update:x=>notices.push(x)},missionSignature:'',practiceButton:{},
-        nycDemandState:'loading',routeDetailsPanel:hasFarePanel?{querySelector:selector=>selector==='[data-fare-samples]'?key(selector):null}:null,
+        nycDemandState:'loading',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,routeDetailsPanel:hasFarePanel?{querySelector:selector=>selector==='[data-fare-samples]'?key(selector):null}:null,
         FARE_PLANS,estimateFare:emptyFareComparison(),document:{querySelector:key,getElementById:key},formatNumber:String,practiceMarkers:[],
         updateDrawingUIState(){},dispatchAction:action=>actions.push(action),
         panelOpen:false,leftPanelMode:'construction',constructionSurvey:{fail(){survey.push('failed');}},
@@ -219,8 +219,8 @@ test('Bangkok first-service coverage waits for genuine ready observations on the
 const basePacks=['nyc-corridor-job-pairs-2024.json.gz','nyc-ground-alternatives.json.gz'];
 const extendedPacks=['nyc-l-6-job-pairs-2024.json.gz','nyc-l-6-ground-alternatives.json.gz'];
 const walkPack='nyc-walk.pack.gz',packBytes=new Map();
-function nycPackRace({baseOnly=false,requestBase=true}={}){
-    let timer,seed=627;
+function nycPackRace({baseOnly=false,requestBase=true,career=false}={}){
+    let timer,seed=627,scopeComputations=0;
     const events=[],fetches=[],pending=new Map();
     const base=nycCorridorLayout(),six=nycSixLayout(7,2);
     const current={lines:[...base.lines,...six.lines],stations:[...base.stations,...six.stations]};
@@ -241,14 +241,17 @@ function nycPackRace({baseOnly=false,requestBase=true}={}){
                 resolve({ok:true,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)});
             }));
         }};
-    vm.runInNewContext(workerCode,{self,URL,Math:math,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const scopeModule=deps['./nyc-first-service-access'];
+    vm.runInNewContext(workerCode,{self,URL,Math:math,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>n==='./nyc-first-service-access'?
+        {...scopeModule,nycSampleAccessUpperBound(...args){scopeComputations++;return scopeModule.nycSampleAccessUpperBound(...args);}}:deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const network=(board,revision)=>send('UPDATE_NETWORK',{...board,revision,persist:false});
     const rows=type=>events.filter(m=>m.type===type).map(m=>m.payload),latest=type=>rows(type).at(-1);
     const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    if(career)send('SET_CAREER');
     send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',{simTime:28804,budget:5e9,fareCents:60});
     network(baseOnly?base:current,1);if(requestBase)send('GET_DEMAND_GRID');
-    return {send,fetches,rows,latest,flush,network,current,removed,restored,
+    return {send,fetches,rows,latest,flush,network,current,removed,restored,scopeComputations:()=>scopeComputations,
         async deliver(names,ok=true){
             for(const name of names){assert.ok(pending.has(name),name);const resolve=pending.get(name);pending.delete(name);resolve(ok);}
             await flush();
@@ -476,4 +479,96 @@ test('NYC renderer requests cannot resurrect a revoked grid while loading or una
     w.network(w.restored,3);renderer.deliver();assert.equal(renderer.count(),215);
     renderer.setup();assert.equal(renderer.count(),215);
     assert.deepEqual(gridSizes(w),[215,215,0,215,215]);assert.equal(w.fetches.length,4);
+});
+
+
+const twoNycStops=(a,b)=>normalizeLayout({
+    stations:[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},
+        properties:{id:i+1,name:i?'East stop':'West stop',cost:25e6}})),
+    lines:[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1,fleet:3,interval:0,color:'#2255BB'}}],
+});
+const farA=[-73.890,40.750],farB=[-73.879,40.754],knownNyc=network.stations[0].geometry.coordinates;
+test('NYC first-service receipt belongs to the current accepted ready Census and actual service',async()=>{
+    const w=nycPackRace({baseOnly:true}),app=view();
+    const first=(kind='map')=>app.key(kind==='map'?'.mission-title':'.mission-detail').textContent;
+    const adopt=(board,revision)=>{
+        w.network(board,revision);app.ctx.simulationRevision=revision;
+        app.ctx.lines={features:board.lines};app.ctx.stations={features:board.stations};
+        app.renderFirstService();
+    };
+    adopt(twoNycStops(farA,farB),2);
+    const before=w.run(3);assert.equal(before.nycDemand.state,'loading');assert.equal(before.nycDemand.maxSampleAccessStops,undefined);
+    assert.equal(w.scopeComputations(),0);app.observeCoverage(before);
+    assert.equal(first(),'Deliver your first riders');
+    await w.deliver(basePacks);const base=w.latest('NYC_DATA_STATE');app.receive('NYC_DATA_STATE',base);
+    assert.equal(base.jobs,124492);assert.equal(first(),'Deliver your first riders','pack ready is not a current service observation');
+    const remote=w.run(15);assert.equal(remote.nycDemand.maxSampleAccessStops,0);
+    assert.equal(remote.trains.features.length,3);assert.equal(remote.totalRidership,0);assert.ok(choices(remote)>0);
+    app.observeCoverage(remote);assert.equal(first(),'Limited NYC commute coverage');
+    assert.match(first('detail'),/^No served stops.*Trains can still run/);
+    app.key('[data-first-step]').onclick();assert.deepEqual(app.actions,['pause']);
+    const notices=app.notices.length;app.observeCoverage(remote);assert.equal(app.notices.length,notices);
+    assert.equal(w.scopeComputations(),1,'stays precomputed across playback ticks');
+    adopt(twoNycStops(knownNyc,farB),3);app.observeCoverage(remote);
+    assert.equal(first(),'Deliver your first riders');
+    const one=w.run(15);
+    assert.equal(one.nycDemand.maxSampleAccessStops,1);
+    app.observeCoverage(one);assert.match(first('detail'),/^Only one served stop/);
+    assert.equal(w.scopeComputations(),2);
+    app.ctx.isPlaying=false;app.renderFirstService();app.key('[data-first-step]').onclick();assert.equal(app.actions.at(-1),'run');
+    app.ctx.CAREER_MODE=true;app.renderFirstService();assert.equal(first(),'Run your first line');
+    app.ctx.isPlaying=true;app.ctx.CAREER_MODE=false;
+    app.receive('NYC_DATA_STATE',{...base,extended:true,jobs:306779});
+    assert.equal(first(),'Deliver your first riders','a pack transition revokes even same-topology partial proof');
+    app.observeCoverage(one);
+    assert.equal(first(),'Deliver your first riders','do not apply a receipt for the displaced job pack');
+    app.observeCoverage({...one,nycDemand:{...one.nycDemand,state:'loading'}});
+    assert.equal(first(),'Deliver your first riders');
+    adopt(network,4);
+    const healthy=w.run(150);assert.equal(healthy.nycDemand.maxSampleAccessStops,undefined);
+    assert.ok(healthy.totalRidership>0);
+    app.observeCoverage(healthy);assert.equal(first(),'Deliver your first riders','the positive topology does not invent a readiness label');
+    app.ctx.completedSessionTrips=healthy.totalRidership;app.renderFirstService();
+    assert.notEqual(first(),'Limited NYC commute coverage');assert.equal(w.scopeComputations(),3);
+});
+
+test('NYC access preflight follows active pack ownership, not late disconnected assets',async()=>{
+    const w=nycPackRace();await w.deliver(basePacks);
+    assert.equal(w.run(3).nycDemand.maxSampleAccessStops,undefined);
+    const oneStop=twoNycStops(knownNyc,farB);w.network(oneStop,2);
+    assert.equal(w.run(4).nycDemand.maxSampleAccessStops,1);
+    const unchanged=w.scopeComputations();
+    await w.deliver(extendedPacks);
+    assert.equal(w.run(20).nycDemand.maxSampleAccessStops,1);
+    assert.equal(w.scopeComputations(),unchanged,'a disconnected cached expansion does not recalculate the active sample');
+    w.network(w.restored,3);
+    const connected=w.run(15);
+    assert.equal(connected.nycDemand.jobs,306779);assert.equal(connected.nycDemand.maxSampleAccessStops,undefined);
+    assert.equal(w.scopeComputations(),unchanged+1,'a synchronous pack and topology change coalesces to one measure');
+    w.network(twoNycStops(farA,farB),4);
+    const downgraded=w.run(15);
+    assert.deepEqual(downgraded.nycDemand,{state:'ready',jobs:124492,mappedAlternatives:true,maxSampleAccessStops:0});
+    assert.equal(w.scopeComputations(),unchanged+2);assert.equal(w.fetches.length,4);
+});
+
+test('NYC optional ground failure keeps estimate mode; missing jobs and Career never publish a bound',async()=>{
+    const w=nycPackRace({baseOnly:true});
+    w.network(twoNycStops(farA,farB),2);
+    await w.deliver([basePacks[0]]);await w.deliver([basePacks[1]],false);
+    assert.deepEqual(w.run(4).nycDemand,{state:'ready',jobs:124492,mappedAlternatives:false,maxSampleAccessStops:0});
+    w.network(network,3);const estimates=w.run(60);
+    assert.deepEqual(estimates.nycDemand,{state:'ready',jobs:124492,mappedAlternatives:false});
+    assert.ok(estimates.sandboxModes.rail>0,'both surviving estimates and simulation still work');
+    const unavailable=nycPackRace({baseOnly:true});
+    unavailable.network(twoNycStops(knownNyc,farB),2);
+    await unavailable.deliver(basePacks,false);
+    const noJob=unavailable.run(15);
+    assert.ok(noJob.trains.features.length>0);assert.equal(choices(noJob),0);
+    assert.deepEqual(noJob.nycDemand,{state:'unavailable',jobs:0,mappedAlternatives:false});
+    assert.equal(unavailable.scopeComputations(),0);
+    const career=nycPackRace({baseOnly:true,career:true});
+    career.network(twoNycStops(farA,farB),2);
+    await career.deliver(basePacks);const careerTick=career.run(10);
+    assert.ok(careerTick.careerClock);assert.equal(careerTick.nycDemand.maxSampleAccessStops,undefined);
+    assert.equal(career.scopeComputations(),0);
 });

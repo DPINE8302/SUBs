@@ -28,11 +28,11 @@ const transfer=worker(2,0,opening,160,twoLines).accounting.final,cleared=worker(
 const baselineKey='rush-first-run-fixture',format=n=>String(n),noop=()=>{};
 function screen(network=layout,{rushMode=true,playing=true}={}){
     const nodes=new Map(),saved=new Map(),commands=[];
-    const node=k=>{if(!nodes.has(k))nodes.set(k,{textContent:'',dataset:{},focus:noop,querySelector:node});return nodes.get(k);};
+    const node=k=>{if(!nodes.has(k))nodes.set(k,{textContent:'',dataset:{},focus:noop,querySelector:child=>node(k+' '+child)});return nodes.get(k);};
     class FakeWorker{postMessage(message){commands.push(structuredClone(message));}}
     const ctx={...rush,...advisor,...recovery,matchedRushCoverage,MAX_FLEET,fleetSize,departureInterval,normalizeProgress,URL,Worker:FakeWorker,
         RUSH_MODE:rushMode,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',
-        rushState:rush.emptyRush(),rushStarted:true,rushFinalWaiting:null,rushCapitalBudget:opening,rushFirstStudy:null,rushPlan:undefined,rushOperations:undefined,rushPreparedReplay:undefined,
+        rushState:rush.emptyRush(),rushStarted:true,rushFinalWaiting:null,rushClosingBudget:null,rushCapitalBudget:opening,rushFirstStudy:null,rushPlan:undefined,rushOperations:undefined,rushPreparedReplay:undefined,
         rushCard:rushMode?{querySelector:node,querySelectorAll:()=>[],dataset:{}}:undefined,playBtn:{},
         lines:{features:network.lines},stations:{features:network.stations},trains:{features:[]}, simulationRevision:1,
         simulationProgress:rush.rushOpeningProgress(opening),isPlaying:playing,leftPanelMode:'construction',panelOpen:true,
@@ -50,7 +50,7 @@ function screen(network=layout,{rushMode=true,playing=true}={}){
     };
     vm.createContext(ctx);code.runInContext(ctx);ctx.initSimulationWorker();
     const tick=payload=>ctx.simulationWorker.onmessage({data:{type:'TICK',payload}});
-    return {ctx,tick,commands,saved,text:()=>node('[data-rush-hint]').textContent};
+    return {ctx,tick,commands,saved,node,text:()=>node('[data-rush-hint]').textContent};
 }
 
 test('real Rush deadline shows ready platform riders, distinguishes measured zero and omits clear results',()=>{
@@ -106,4 +106,26 @@ test('Rush final platform observation only accepts the first matching exact comp
     assert.deepEqual(JSON.parse(tab.saved.get(baselineKey)),{arrived:119,rail:148,car:slotted.rush.car,walk:slotted.rush.walk});
     const sandbox=screen(layout,{rushMode:false});sandbox.tick(slotted);
     assert.equal(sandbox.text(),'');assert.equal(sandbox.ctx.rushFinalWaiting,null);
+});
+
+
+test('a completed cash receipt is accepted once, uses raw finite cents and never falls back to live cash',()=>{
+    for(const patch of [{budget:NaN},{budget:Infinity},{simTime:rush.RUSH_END-12},{simTime:rush.RUSH_END+12}]){
+        const tab=screen();
+        tab.tick({...slotted,...patch});
+        assert.equal(tab.node('[data-rush-budget]').textContent,'—');
+        assert.equal(tab.node('[data-rush-goal="budget"] [data-rush-check]').textContent,'Unavailable');
+        assert.ok(tab.node('[data-rush-try]').hidden);
+        tab.tick(slotted);
+        assert.equal(tab.node('[data-rush-budget]').textContent,'—','later packet cannot fill an unknown closing receipt');
+    }
+    for(const [budget,label,check] of [[0,'0','Met'],[-.01,'Below $0','Missed']]){
+        const tab=screen();
+        tab.tick({...slotted,budget});
+        assert.equal(tab.node('[data-rush-budget]').textContent,label);
+        assert.equal(tab.node('[data-rush-goal="budget"] [data-rush-check]').textContent,check);
+        tab.tick({...slotted,budget:1e6});
+        assert.equal(tab.node('[data-rush-budget]').textContent,label);
+        assert.equal(tab.node('[data-rush-goal="budget"] [data-rush-check]').textContent,check);
+    }
 });

@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
-import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM} from '../nyc-interchanges.ts';
+import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM,samePlatformPoint} from '../nyc-interchanges.ts';
 import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
 import {servedStops} from '../shared-service.ts';
-import {NYC_Q_HEADER} from '../nyc-q-corridor.ts';
+import {NYC_Q_HEADER,buildQProposal} from '../nyc-q-corridor.ts';
+import {normalizeLayout,saveDraft,loadDraft} from '../scenario-storage.ts';
 import {stationQueueHeadline,stationLive} from '../atlas-inspector-views.ts';
 
 const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
@@ -31,11 +33,13 @@ const code=ts.transpile([
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
 function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resultInvisible=false,resultHidden=false,
-                   holdActivation=false,externalDuringPaint=false,sourceHidden=false,changeWorkspace=false,staleSelection=false}={}){
-    const l=ny?nycCorridorLayout():blueCorridorLayout(),six=ny?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
+                   holdActivation=false,externalDuringPaint=false,sourceHidden=false,changeWorkspace=false,staleSelection=false,
+                   savedLayout,selected=3}={}){
+    const l=savedLayout??(ny?nycCorridorLayout():blueCorridorLayout());
+    const six=ny&&!savedLayout?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
     const stations={features:[...l.stations,...six.stations]},lines={features:[...l.lines,...six.lines]};
     for(const line of lines.features)if(reverse.includes(line.id))line.geometry.coordinates.reverse();
-    const watched=[],highlights=[],focus=[],scene=[],root={hidden:false};let active=null,writes=0;
+    const watched=[],highlights=[],focus=[],scene=[],root={hidden:false};let active=null,writes=0,distances=0;
     class Node{
         constructor(name,options={}){this.name=name;this.visibility=options.visibility??'visible';this.hidden=!!options.hidden;
             this.isConnected=true;this.dataset={};this.disabled=false;this.textContent=name;}
@@ -73,14 +77,15 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
             count=new Node('');caption=new Node('Count pending');
         }};
     const ctx={document,HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
-        selectedStationId:3,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
-        NYC_MODE:ny,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,walkTrackChainage,servedStops,stationQueueHeadline,stationLive,
+        selectedStationId:selected,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
+        NYC_MODE:ny,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,samePlatformPoint,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,servedStops,stationQueueHeadline,stationLive,
+        walkTrackChainage:(coords,anchors,measure)=>walkTrackChainage(coords,anchors,(a,b)=>{distances++;return measure(a,b);}),
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
         map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
         showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){}};
     vm.runInNewContext(code,ctx);ctx.p.renderStationDetails();
-    return {ctx,panel,watched,highlights,scene,focus,outside,body,
+    return {ctx,panel,watched,highlights,scene,focus,outside,body,get chainageDistances(){return distances;},
         get transferTitle(){return html.match(/<div><h3[^>]*>[^<]+<\/h3><small>([^<]+)/)?.[1];},get active(){return active;},get rows(){return rows;},get title(){return heading;},
         key(btn,{detail=0,trust=true,target=btn,owner=btn}={}){
             active=owner;btn.onclick({isTrusted:trust,detail,currentTarget:target});
@@ -137,4 +142,69 @@ test('mapped Union Square transfers keep their timed link when custom route name
         assert.equal(f.transferTitle,title);
         assert.equal(f.rows.find(n=>n.name==='14 St-Union Sq (6)').caption,'MTA platform link · 3 min');
     }
+});
+
+
+function restored(layout){
+    const memory=new Map();
+    saveDraft({setItem:(key,value)=>memory.set(key,value)},normalizeLayout(layout),{simTime:25200,budget:5e9,fareCents:120},81);
+    return loadDraft({getItem:key=>memory.get(key)??null}).layout;
+}
+
+function realNYC(){
+    const l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const pack=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
+    const q=buildQProposal(pack,17,3).layout;
+    return {lines:[...l.lines,...six.lines,...q.lines],stations:[...l.stations,...six.stations,...q.stations]};
+}
+
+test('restored NYC Station cards only walk all alignments for potential mapped transfer anchors',()=>{
+    const stock=realNYC(),linkedIds=[3,11,15,18,19];
+    const extra=Array.from({length:190},(_,i)=>{
+        const line=stock.lines[i%stock.lines.length],id=901+i;
+        const coordinates=line.geometry.coordinates.map(c=>[c[0]+.000392*(i%18+1),c[1]-.000517*(Math.floor(i/18)+1)]);
+        return {...line,id,properties:{...line.properties,id},geometry:{type:'LineString',coordinates}};
+    });
+    for(const [lines,fullChainage,expected] of [[stock.lines,358,1790],[[...stock.lines,...extra],22933,114665]]){
+        const savedLayout=restored({...stock,lines});
+        let total=0;
+        for(const station of savedLayout.stations){
+            const f=fixture({ny:true,savedLayout,selected:station.id});
+            total+=f.chainageDistances;
+            assert.equal(f.title.name,station.properties.name);
+            assert.deepEqual(f.watched,[['WATCH_INSPECTOR',{stationId:station.id}]]);
+            assert.deepEqual(f.scene,[]);assert.deepEqual(f.focus,[]);
+            if(linkedIds.includes(station.id)){
+                assert.equal(f.chainageDistances,fullChainage);
+                assert.match(f.transferTitle,/MTA minimum 3 min/);
+                assert.ok(f.rows.some(row=>row.caption==='MTA platform link · 3 min'));
+            }else{
+                assert.equal(f.chainageDistances,0);
+                assert.doesNotMatch(f.transferTitle,/MTA minimum/);
+                assert.ok(f.rows.every(row=>row.caption.endsWith('m straight-line')));
+            }
+        }
+        assert.equal(total,expected);
+    }
+    const bangkok=fixture({savedLayout:restored(blueCorridorLayout())});
+    assert.equal(bangkok.chainageDistances,0);
+    assert.equal(bangkok.rows.find(row=>row.name==='BL31 Sanam Chai').caption,'873 m straight-line');
+});
+
+test('co-located and near-precision aliases retain the actual ownership and no false bridge',()=>{
+    const stock=realNYC(),union=stock.stations.find(station=>station.id===3);
+    const aliases=[0,.00000005,.0000002].map((shift,i)=>({...union,id:900+i,
+        properties:{...union.properties,id:900+i,name:'Dormant alias '+i},
+        geometry:{type:'Point',coordinates:[union.geometry.coordinates[0]+shift,union.geometry.coordinates[1]]}}));
+    const savedLayout=restored({...stock,stations:[...stock.stations,...aliases]});
+    for(const [id,cost] of [[900,358],[901,358],[902,0]]){
+        const f=fixture({ny:true,savedLayout,selected:id});
+        assert.equal(f.chainageDistances,cost);
+        assert.doesNotMatch(f.transferTitle,/MTA minimum/);
+        assert.match(f.panel.innerHTML,/No service yet/);
+        assert.ok(f.rows.every(row=>row.caption.endsWith('m straight-line')));
+    }
+    const actual=fixture({ny:true,savedLayout,selected:union.id});
+    assert.equal(actual.chainageDistances,358);
+    assert.match(actual.transferTitle,/L ↔ 6 ↔ Q · MTA minimum 3 min/);
 });

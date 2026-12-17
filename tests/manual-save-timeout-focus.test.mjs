@@ -26,7 +26,7 @@ function setup(outcome='saved'){
     const ctx={uiContainer:parent,document:{body,get activeElement(){return active;},querySelector:()=>({}),createElement:t=>new Element(t),getElementById:id=>parent.children.find(n=>n.id===id)},
         setTimeout:(fn,ms)=>timers.push({fn,ms}),draftStatus:{textContent:'Layout, balance, and clock saved on this device.'},
         storeLayout:()=>outcome,manualSaveMessage:(kind,n,message)=>message??kind,simulationRevision:3,pendingSandboxFare:undefined,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,
-        drawingLinePoints:[],blueprintMemory:{summary:null}};
+        mode:'none',drawingLinePoints:[],blueprintMemory:{summary:null}};
     vm.runInNewContext(js,ctx);
     const save=()=>{ctx.runManualSave();const notice=parent.children.find(n=>n.id==='metro-manual-save');return {notice,dismiss:notice.querySelector('button')};};
     return {save,parent,timers,outside,notice:(...a)=>ctx.showBanner(...a),set active(v){active=v;},get active(){return active;}};

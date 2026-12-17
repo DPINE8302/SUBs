@@ -111,7 +111,7 @@ async function run(mode){
         map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},
         document:doc,MutationObserver:class{observe(){}},
         mode:'none',panelOpen:false,leftPanelMode:'construction',lines:{features:[]},stations:{features:[]},simulationRevision:0,
-        simulationWorker:null,setTimeout:fn=>timers.push(fn),pendingSandboxFare:undefined,setLeftPanelMode:noop,drawingLinePoints:[],blueprintMemory:{summary:null},nycDemandState:'ready',lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
+        simulationWorker:null,setTimeout:fn=>timers.push(fn),pendingSandboxFare:undefined,setLeftPanelMode:noop,drawingLinePoints:[],blueprintMemory:{summary:null},nycDemandState:'ready',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:-1,suppressSave:false,
         draftWriteGuard:undefined,modeHint,blueCorridorError,stationService:null,selectedStationId:null,hoveredStationId:null,selectedLineId:null,
         stationQueueObservation:null,inspectorWatch:'',rushStarted:false,completedSessionTrips:0,missionSignature:null,isPlaying:false,
         nextLineId:1,nextStationId:1,estimateFare:null,pendingFareReset:undefined,catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},inspectorWatch:'',emptyFareComparison:noop,practiceMarkers:[],mapActions:null,constructionBtn:null,plannerBtn:null,analyticsBtn:null,

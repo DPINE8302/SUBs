@@ -23,19 +23,21 @@ export function buildNycDemand(pack:NycJobPack){
             throw new Error('Invalid NYC tract coordinates');
         return [x,y] as Coord;
     });
-    const running:number[]=[],home=new Float64Array(tractList.length);
+    const running:number[]=[],home=new Float64Array(tractList.length),endpoints=tractList.length<=500?new Uint8Array(tractList.length):undefined;
     let total=0;
     for(const [from,to,count] of pack.jobs){
         if(!tractList[from]||!tractList[to]||!(Number.isSafeInteger(count)&&count>0))
             throw new Error('Invalid NYC job count');
         total+=count;home[from]+=count;running.push(total);
+        if(endpoints)endpoints[from]=endpoints[to]=1;
     }
     if(total!==pack.meta.primaryJobs||total<1||pack.meta.year!==2024)throw new Error('NYC job sample total mismatch');
     const homes=tractList.map(([x,y],i)=>[x,y,home[i]] as [number,number,number]).filter(p=>p[2]>0);
     // Lazy: the live simulator does not allocate the pair inspector until opened.
     let cohortIndex:ReturnType<typeof createNycCohortIndex>|undefined;
     const ledger=createNycModeLedger(pack);
-    return {total,homes,...ledger,get cohorts(){return cohortIndex??=createNycCohortIndex(pack);},draw(fraction:number,hour:number):[Coord,Coord,number,number,number]{
+    const sampleEndpoints=endpoints?tractList.filter((_,i)=>endpoints[i]===1):undefined;
+    return {total,homes,sampleEndpoints,...ledger,get cohorts(){return cohortIndex??=createNycCohortIndex(pack);},draw(fraction:number,hour:number):[Coord,Coord,number,number,number]{
         const target=Math.max(0,Math.min(.99999999999,fraction))*total;
         let lo=0,hi=running.length-1;
         while(lo<hi){const m=(lo+hi)>>1;if(running[m]<=target)lo=m+1;else hi=m;}

@@ -5,6 +5,7 @@ import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './ra
 import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
+import {indexNycSampleEndpoints,nycSampleAccessUpperBound,NYC_FIRST_SERVICE_MAX_LAYOUT} from './nyc-first-service-access';
 import {forecastRuns,indexTimetable,chooseTimetableJourney,hasForecastBoarding} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
@@ -118,7 +119,25 @@ const NY_ALTERNATIVES=new URL('./assets/cities/NYC/nyc-ground-alternatives.json.
 const NY_DEMAND_URL=new URL('./assets/cities/NYC/nyc-corridor-job-pairs-2024.json.gz',import.meta.url);
 const NY_EXTENDED_ALTERNATIVES=new URL('./assets/cities/NYC/nyc-l-6-ground-alternatives.json.gz',import.meta.url);
 const NY_EXTENDED_DEMAND=new URL('./assets/cities/NYC/nyc-l-6-job-pairs-2024.json.gz',import.meta.url);
-type NycDataset={demand:ReturnType<typeof buildNycDemand>;ground?:ReturnType<typeof nycGroundCosts>};
+type NycDataset={demand:ReturnType<typeof buildNycDemand>;ground?:ReturnType<typeof nycGroundCosts>;
+    sampleGrid?:ReturnType<typeof indexNycSampleEndpoints>};
+type NycSampleTopology={revision:number;served:readonly SimStation[]};
+let nycSampleTopology:NycSampleTopology|undefined;
+let activeNycSample:NycDataset|undefined;
+let nycSampleAccess:{dataset:NycDataset;topology:NycSampleTopology;max:0|1|undefined}|undefined;
+function refreshNycSampleAccess(){
+    if(!nycEnabled||careerClock||rushEnabled||arlEnabled||!activeNycSample||!nycSampleTopology||
+        nycSampleTopology.revision!==revision){
+        nycSampleAccess=undefined;return;
+    }
+    if(nycSampleAccess?.dataset===activeNycSample&&nycSampleAccess.topology===nycSampleTopology)return;
+    const max=nycSampleAccessUpperBound(activeNycSample.sampleGrid,nycSampleTopology.served,turfDistance,MAX_ACCESS_METERS);
+    nycSampleAccess={dataset:activeNycSample,topology:nycSampleTopology,max};
+}
+function createNycDataset(jobs:NycJobPack,ground?:ReturnType<typeof nycGroundCosts>):NycDataset{
+    const demand=buildNycDemand(jobs);
+    return {demand,ground,sampleGrid:indexNycSampleEndpoints(demand.sampleEndpoints)};
+}
 let nycBase:NycDataset|undefined,nycExtended:NycDataset|undefined;
 let nycBaseFailed=false;
 let nycExpansionWanted=false,nycExtendedLoad:Promise<void>|undefined;
@@ -134,6 +153,7 @@ async function readNycPack<T>(url:URL):Promise<T>{
 function applyNycDataset(){
     const active=nycExpansionWanted&&nycExtended?nycExtended:nycBase;
     if(!active){
+        activeNycSample=undefined;nycSampleAccess=undefined;
         if(nycDemand){
             // A cached expansion is not the active city sample without the published interchange.
             nycDemand=undefined;nycGround=undefined;nycAccessCache.clear();DEMAND_GRID=null;
@@ -148,6 +168,7 @@ function applyNycDataset(){
     }
     if(active.demand===nycDemand)return;
     nycDemand=active.demand;nycGround=active.ground;nycDemandState='ready';
+    activeNycSample=active;refreshNycSampleAccess();
     nycAccessCache.clear();
     DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
         type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
@@ -158,7 +179,7 @@ function applyNycDataset(){
 function loadNycData(){
     return nycLoad??=Promise.all([readNycPack<NycJobPack>(NY_DEMAND_URL),
         readNycPack<GroundNetworkPack>(NY_ALTERNATIVES).catch(()=>undefined)]).then(([jobs,ground])=>{
-        nycBase={demand:buildNycDemand(jobs),ground:ground&&ground.meta.points===jobs.tracts.length?nycGroundCosts(ground):undefined};
+        nycBase=createNycDataset(jobs,ground&&ground.meta.points===jobs.tracts.length?nycGroundCosts(ground):undefined);
         applyNycDataset();
     }).catch(()=>{
         nycBaseFailed=true;
@@ -169,7 +190,7 @@ function loadNycExtension(){
     return nycExtendedLoad??=Promise.all([readNycPack<NycJobPack>(NY_EXTENDED_DEMAND),
         readNycPack<GroundNetworkPack>(NY_EXTENDED_ALTERNATIVES)]).then(([jobs,ground])=>{
         if(jobs.tracts.length!==ground.meta.points)throw Error('NYC expansion reference mismatch');
-        nycExtended={demand:buildNycDemand(jobs),ground:nycGroundCosts(ground)};
+        nycExtended=createNycDataset(jobs,nycGroundCosts(ground));
         applyNycDataset();
     }).catch(()=>{
         nycExtendedLoad=undefined;
@@ -436,6 +457,8 @@ self.onmessage = (e) => {
         case 'UPDATE_NETWORK': {
             if(preserveAfterUnusedStationRemoval(payload)){
                 revision=payload.revision;
+                // This guarded removal cannot alter any served stop's identity or coordinates.
+                if(nycSampleTopology)nycSampleTopology.revision=revision;
                 publishServiceState(undefined,undefined,{stationId:payload.removedStation,comparison:fareComparison});
             }else{
                 const previousRevision=revision;
@@ -701,6 +724,8 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     previousImportEnvelopes?:Map<string,ImportRailEnvelope>) {
     clearJourneyCache();
     nycAccessCache.clear();
+    // Do not compute with old served anchors if the active pack switches during rebuild.
+    nycSampleTopology=undefined;nycSampleAccess=undefined;
     const oldLines=additive?{...simLines}:null;
     const oldQueues=additive?{...stationQueues}:null;
     // Topology is rebuilt first; runtime state is kept only if every existing
@@ -759,6 +784,10 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         Object.values(simLines).forEach(line=>arrangeFleet(line));
     }
     const served=Object.values(simStations).filter(station=>[...station.lines].some(id=>simLines[id]?.stationDistances.length>=2));
+    if(nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&served.length>=2&&
+        lineFeatures.length+stationFeatures.length<=NYC_FIRST_SERVICE_MAX_LAYOUT){
+        nycSampleTopology={revision,served};refreshNycSampleAccess();
+    }
     // Rebuild only when tracks or stations change, never for each passenger.
     localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));
     catchmentAttempts=0;catchmentRail=0;
@@ -886,6 +915,9 @@ function simulationTick() {
         queueSizes[id] = stationQueues[id].reduce((count,p)=>count+Number(p.readyAt<=simTime),0);
     });
 
+    // Only publish a completed negative bound for this actual topology and active pack.
+    const maxSampleAccessStops=nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&nycDemandState==='ready'&&
+        nycSampleAccess?.topology.revision===revision&&nycSampleAccess.dataset===activeNycSample?nycSampleAccess.max:undefined;
     self.postMessage({
         type: 'TICK',
         payload: {
@@ -899,7 +931,8 @@ function simulationTick() {
             rush:rushEnabled?{...rush}:undefined,
             arl:arlEnabled?{...arlScore}:undefined,
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
-            nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0,mappedAlternatives:!!nycGround}:undefined,
+            nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0,mappedAlternatives:!!nycGround,
+                ...(maxSampleAccessStops===undefined?{}:{maxSampleAccessStops})}:undefined,
             catchmentDemand:nycEnabled||rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
             fareReceipts,
             servicePayments,
