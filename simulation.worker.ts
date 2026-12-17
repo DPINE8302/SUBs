@@ -19,7 +19,7 @@ import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECOND
 import {CAREER_RULES,careerFareCents,postCareerCash,openCareerClock,restoreCareerClock,settleCareer,type CareerClock} from './career-finance';
 import { normalizeFunding, fundArrival } from './city-funding';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
-import {chooseMode,emptyRush,rushPass,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
+import {chooseMode,emptyRush,rushPass,RUSH_COHORT,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
 import { SharedTerminalDispatcher,CONSIST_METERS } from './terminal-signals';
 import { servedStops } from './shared-service';
@@ -296,11 +296,12 @@ const historicalStationId=(code:string)=>arlSource.stationCodes.indexOf(code)+1;
 let rush=emptyRush();
 let rushIndex=0;
 const journeyCache=new Map<string,Itinerary|null>();
+const rushFallbackCache=new Map<string,ReturnType<typeof findAccessibleJourney>>();
 const clockServices=new Map<string|number,ServiceLine>();
 let clockServicesTime=-1;
 let plannerEpoch=0; // Invalidates an in-flight walking-access load after a service/layout/clock edit.
 let timedProfile:{base:number;eligible:Set<string|number>;needsNominalFallback:boolean;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
-function clearJourneyCache(){plannerEpoch++;timedProfile=null;journeyCache.clear();clockServices.clear();clockServicesTime=-1;}
+function clearJourneyCache(){plannerEpoch++;timedProfile=null;journeyCache.clear();rushFallbackCache.clear();clockServices.clear();clockServicesTime=-1;}
 
 
 // Economic State
@@ -449,6 +450,7 @@ self.onmessage = (e) => {
             }
             rush=emptyRush();
             rushIndex=0;
+            rushFallbackCache.clear();
             if(rushEnabled){totalRidership=0;transfersDelivered=0;fareReceipts=0;servicePayments=0;operatingSpend=0;stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
                 totalPassengerWaitTime=0;completedTrips=0;}
             break;
@@ -1067,9 +1069,24 @@ function spawnRush(){
     if(simTime<RUSH_START||simTime>RUSH_DEMAND_END||rush.done)return;
     for(let i=0;i<4;i++){
         const {from,to,salt}=tripFor(rushIndex++);
-        const origin=findNearestRushServedStation(from),destination=findNearestRushServedStation(to);
-        const route=origin&&destination?findRoute(origin.id,destination.id):null;
-        const access=origin&&destination?(turfDistance(from,origin.coords)+turfDistance(to,destination.coords))/WALK_SPEED_MPS:Infinity;
+        let origin=findNearestRushServedStation(from),destination=findNearestRushServedStation(to);
+        let route=origin&&destination?findRoute(origin.id,destination.id):null;
+        let access=origin&&destination?(turfDistance(from,origin.coords)+turfDistance(to,destination.coords))/WALK_SPEED_MPS:Infinity;
+        // Keep any canonical result, including a same-stop walk. Only a missing
+        // route may try the existing bounded walk-to-station search.
+        if(route===null&&origin&&destination){
+            // Rush reuses fixed pins. Cache the bounded search, even when none connect.
+            const key=JSON.stringify([from,to]);
+            let fallback=rushFallbackCache.get(key);
+            if(fallback===undefined){
+                fallback=accessibleRail(from,to);
+                if(rushFallbackCache.size<RUSH_COHORT)rushFallbackCache.set(key,fallback);
+            }
+            if(fallback){
+                origin=simStations[fallback.origin];destination=simStations[fallback.destination];
+                route=fallback.route;access=fallback.walkIn+fallback.walkOut;
+            }
+        }
         const mode=chooseMode(turfDistance(from,to),access,route,salt);
         rush[mode]++;
         if(mode!=='rail'||!origin||!destination||!route?.legs.length)continue;

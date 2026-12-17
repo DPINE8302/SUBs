@@ -38,7 +38,10 @@ function engine(city,layout={lines:[],stations:[]},fetchGraph){
     return Object.assign((type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);}),{send});
 }
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const clearMarkup=app.match(/<button id="clear-journey-btn">Clear<\/button>/)?.[0];
+assert.ok(clearMarkup);
 const part=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i+a.length);assert.ok(i>=0&&j>i);return app.slice(i,j);};
+const clearBinding=part("    const clear=container.querySelector<HTMLButtonElement>('#clear-journey-btn')", "    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');");
 const lifecycle=ts.transpile([
     'let pendingJourneyMap=null;',
     part('function groundComparisonPair(', 'function hideTripMap('),
@@ -49,10 +52,10 @@ const lifecycle=ts.transpile([
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
     part('function hasDrawableJourneyPath(', 'function renderJourneyPlannerPanel('),
-    'function renderJourneyPlannerPanel(){let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
+    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel;let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
     part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    if(hasBoth&&(journeyResult||driveResult!==undefined||drivePending)&&!RUSH_MODE){', '    const example=demoCoordinates'),
-    'witness.render(resultHtml);',
+    'witness.render(resultHtml+'+JSON.stringify(clearMarkup)+');',clearBinding,
     part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
     '}',
     'function receive(type,payload){if(false){',
@@ -61,8 +64,8 @@ const lifecycle=ts.transpile([
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function view({city,journey,drive,walk,origin,destination,lines=[]}){
     const layers={},requests=[],ny=city==='new-york';
-    const body={name:'body',isConnected:true},document={body,activeElement:body};
-    const focus=[],controls=new Map();
+    const body={name:'body',isConnected:true},focus=[],controls=new Map();
+    const document={body,activeElement:body};
     const witness={html:'',render(html){
         this.html=html;
         for(const node of controls.values()){
@@ -70,8 +73,9 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
             if(document.activeElement===node)document.activeElement=body;
         }
         controls.clear();
-        for(const key of ['#set-origin-btn','#set-dest-btn']){
-            controls.set(key,{isConnected:true,label:key,focus(){focus.push(key);document.activeElement=this;}});
+        for(const key of ['#set-origin-btn','#set-dest-btn',...(html.includes(clearMarkup)?['#clear-journey-btn']:[])]){
+            controls.set(key,{isConnected:true,label:key,hidden:!!(key==='#clear-journey-btn'&&this.hideClear),
+                focus(opts){focus.push(key);this.focusOpts=opts;document.activeElement=this;}});
         }
         for(const match of html.matchAll(/<(button|p) ([^>]+)>([^<]*)<\/(?:button|p)>/g)){
             const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,focus(){focus.push(label);document.activeElement=this;}};
@@ -87,6 +91,8 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
         driveResult:drive,driveVisible:!!drive,drivePending:false,fullWalk:walk,fullWalkVisible:!!walk,fullWalkPending:false,
         RUSH_MODE:false,NYC_MODE:ny,CITY:{name:ny?'New York':'Bangkok'},WALK_SPEED_MPS:1.4,lines:{features:lines},
         panelOpen:true,leftPanelMode:'journey-planner',journeyPlannerPanel:{querySelector:key=>controls.get(key)??null},witness,document,
+        visibleLayerControl:node=>node.isConnected&&!node.hidden&&!node.disabled,
+        getComputedStyle:node=>({visibility:node.hidden?'hidden':'visible'}),
         simulationWorker:{postMessage:m=>requests.push(m)},formatJourneyTime:n=>n+'s',
         planReply,fleetSize,MAX_FLEET,departureInterval,rushState:{done:false},serviceCounts:{},fleetChangeMessage:'',estimateFare:null,
         simulationRevision:1,serviceScheduleFeedback:{begin:(revision,id,interval)=>({revision,id,interval,request:1})},
@@ -845,5 +851,39 @@ test('the genuine later rail reply leaves focus on the exact owned same-pin grou
                 assert.notEqual(f.document.activeElement,groundControl);
             }else assert.equal(f.document.activeElement,circumstance==='closed'?f.document.body:external);
         }
+    }
+});
+
+
+test('native keyboard Clear keeps focus on its visible replacement and never changes external or internal focus',{timeout:10000},async()=>{
+    const network=nycCorridorLayout();
+    const p=await options('new-york',network.stations[0].geometry.coordinates,network.stations.at(-1).geometry.coordinates,network);
+    for(const activation of ['keyboard','pointer','outside','programmatic','internal','hidden successor','moved focus','closed pane']){
+        const f=view(p);f.resumeTripView();
+        assert.deepEqual(f.counts(),{rail:1,road:1,walk:1});
+        const clear=f.controls.get('#clear-journey-btn');
+        assert.equal(typeof clear.onclick,'function');
+        const external={isConnected:true,label:'outside control'};
+        if(activation==='outside'||activation==='internal')f.document.activeElement=external;
+        else clear.focus();
+        if(activation==='hidden successor')f.witness.hideClear=true;
+        if(activation==='moved focus')f.witness.acquireFocus=external;
+        if(activation==='closed pane')f.ctx.panelOpen=false;
+        if(activation==='internal')f.clearJourney();
+        else clear.onclick({detail:['pointer','outside'].includes(activation)?1:0,currentTarget:clear,isTrusted:activation!=='programmatic'});
+        assert.equal(clear.isConnected,false);
+        const newClear=f.controls.get('#clear-journey-btn');
+        assert.ok(newClear.isConnected,'the same Clear action is still available');
+        switch(activation){
+            case 'keyboard':
+                assert.equal(f.document.activeElement,newClear);assert.equal(newClear.focusOpts.preventScroll,true);break;
+            case 'outside':case 'internal':case 'moved focus':
+                assert.equal(f.document.activeElement,external);break;
+            default:assert.equal(f.document.activeElement,f.document.body);
+        }
+        assert.deepEqual(f.counts(),{rail:0,road:0,walk:0});
+        assert.equal(f.ctx.journeyOrigin,null);assert.equal(f.ctx.journeyDestination,null);
+        assert.equal(f.ctx.journeyResult,null);assert.equal(f.ctx.driveResult,undefined);assert.equal(f.ctx.fullWalk,undefined);
+        assert.equal(f.requests.length,0);
     }
 });
