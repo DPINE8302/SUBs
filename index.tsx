@@ -21,7 +21,8 @@ import { BMA_POPULATION_SOURCE, POPULATION_YEAR, type DistrictPopulation } from 
 import { PLAYBACK_SPEEDS, gameMinutesPerRealSecond, type PlaybackSpeed } from './simulation-clock';
 import { CITY_CONTRACTS, normalizeFunding, fundingEarned } from './city-funding';
 import type {ModeCounts} from './sandbox-demand';
-import {CORRIDOR,emptyRush,finishedRun,rushDifference,railShare,RUSH_BUDGET,RUSH_END,RUSH_RIDERS,RUSH_SHARE,RUSH_START,TRAIN_PURCHASE,type RushScore,type RushRun} from './rush-hour';
+import {CORRIDOR,emptyRush,finishedRun,rushDifference,rushReport,rushShareText,rushCapitalAfterBuild,rushOpeningProgress,rushObservedOperations,rushNetworkKey,rushComparison,RUSH_BUDGET,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,type RushScore,type RushRun,type RushPlan,type RushOperations} from './rush-hour';
+import './rush-briefing.css';
 
 
 import maplibregl from 'maplibre-gl';
@@ -142,6 +143,10 @@ let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
 let rushCompared=false;
+let rushCapitalBudget=RUSH_BUDGET;
+let rushStarted=false;
+let rushPlan:RushPlan|undefined;
+let rushOperations:RushOperations|undefined;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
 let journeyRequest=0;
@@ -374,11 +379,11 @@ function storeLayout():SaveOutcome {
             return 'updated-elsewhere';
         }
         const savedAt = Math.max(lastSavedTimestamp + 1, Date.now());
-        saveDraft(localStorage, currentLayout(), simulationProgress, savedAt);
+        saveDraft(localStorage, currentLayout(), RUSH_MODE?rushOpeningProgress(rushCapitalBudget):simulationProgress, savedAt);
         lastSavedTimestamp = savedAt;
         lastProgressSave = Date.now();
         savedMinute = Math.floor(simulationProgress.simTime / 60);
-        draftStatus.textContent = 'Layout, balance, and clock saved on this device.';
+        draftStatus.textContent = RUSH_MODE ? 'Rush Hour setup saved. A reload restarts at 07:00.' : 'Layout, balance, and clock saved on this device.';
         return 'saved';
     } catch {
         draftStatus.textContent = 'Could not save to this browser. Use Export to keep a copy.';
@@ -414,6 +419,7 @@ function updateProgressDisplay() {
 }
 function payForConstruction(cost: number) {
     if(CAREER_MODE)cost=Math.round(cost*100)/100;
+    if(RUSH_MODE)rushCapitalBudget=rushCapitalAfterBuild(rushCapitalBudget,cost);
     simulationProgress = normalizeProgress({
         ...simulationProgress,
         budget: simulationProgress.budget - cost
@@ -717,6 +723,12 @@ function renderFirstService() {
 }
 
 function updateSimulationNetwork(persist = true, additive = false) {
+    if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
+        if(isPlaying)setPlaying(false);
+        prepareRush(true);
+        showErrorBanner('Network changed. The same Rush Hour cohort is ready to start again at 07:00.');
+        return;
+    }
     estimateFare=emptyFareComparison();
     catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
     simulationRevision++;
@@ -1161,6 +1173,11 @@ function setPlaying(play: boolean) {
         setLeftPanelMode('construction');
         if (modeHint) modeHint.textContent = 'Connect two stations first, or tap Play demo route to try a working line.';
         return;
+    }
+    if(play&&RUSH_MODE&&!rushStarted){
+        rushStarted=true;
+        const line=lines.features.find(l=>l.id===1);
+        rushPlan=line?{fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
     }
     isPlaying = play;
     const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
@@ -1676,6 +1693,7 @@ function escapeHtml(text: unknown): string {
 }
 
 function changeFleet(line:Feature<LineString>,delta:number){
+    if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
     const count=fleetSize(line.properties.fleet)+delta;
     if(count<1||count>MAX_FLEET||rushState.done)return;
     if(RUSH_MODE&&delta>0){
@@ -1693,7 +1711,7 @@ function changeFleet(line:Feature<LineString>,delta:number){
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
 function recordRushResult(score:RushScore){
-    const run=finishedRun(score);
+    const run=finishedRun(score,rushPlan,rushOperations);
     if(!run)return;
     rushCompared=!!rushBaseline;
     if(!rushBaseline){
@@ -1706,43 +1724,94 @@ function renderRush(){
     const line=lines.features.find(l=>l.id===1);
     const read=(selector:string)=>rushCard!.querySelector<HTMLElement>(selector)!;
     const write=(selector:string,value:string)=>{const el=read(selector);if(el.textContent!==value)el.textContent=value;};
-    write('[data-rush-title]',rushState.done?(rushState.passed?'Rush hour cleared':'Rush hour missed'):isPlaying?'Rush hour in progress':'Beat the morning rush');
-    write('[data-rush-budget]',formatCurrency(simulationProgress.budget));
+    const report=rushReport(rushState,simulationProgress.budget),shown=report.total,uncleared=report.railUnfinished;
+    const cash=formatCurrency(simulationProgress.budget);
+    write('[data-rush-title]',rushState.done?(rushState.passed?'Rush hour cleared':'Rush hour missed'):isPlaying?'Rush hour in progress':rushStarted?'Rush hour paused':'Beat the morning rush');
+    write('[data-rush-budget]',rushState.done&&!report.checks.budget?'Below $0':cash);
     write('[data-rush-arrivals]',formatNumber(rushState.arrived)+' / '+RUSH_RIDERS);
-    write('[data-rush-share]',Math.round(railShare(rushState)*100)+'% / '+Math.round(RUSH_SHARE*100)+'%');
+    write('[data-rush-share]',rushShareText(rushState)+(shown?' / '+Math.round(RUSH_SHARE*100)+'%':''));
     write('[data-rush-trips]',`Rail ${rushState.rail} · Drive ${rushState.car} · Walk ${rushState.walk}`);
+    write('[data-rush-intake]',shown+' of '+RUSH_COHORT+(rushState.done?' trips decided':' trips released'));
+    for(const [key,passed] of Object.entries(report.checks)){
+        const el=read('[data-rush-goal="'+key+'"]');
+        el.dataset.met=rushState.done?String(passed):'';
+        const status=el.querySelector('[data-rush-check]')!;
+        const value=rushState.done?(passed?'Met':'Missed'):'';
+        if(status.textContent!==value)status.textContent=value;
+    }
     write('[data-rush-fleet]',line?String(fleetSize(line.properties.fleet)):'—');
-    write('[data-rush-hint]',rushState.done?(rushState.passed?'You met the ridership, mode-share and budget targets.':'Too few commuters chose rail or arrived on time. Try more trains or shorter departures.')
-        :'Reach both targets by 07:35. Each extra train costs $18M.');
+    read('.rush-rules').hidden=rushState.done;
+    const explain=read('[data-rush-operations]');
+    explain.hidden=!rushState.done||!rushOperations;
+    if(rushState.done&&rushOperations){
+        const o=rushOperations;
+        write('[data-rush-slots]',o.served!==null?`${o.served} of ${o.scheduled} scheduled terminal departures ran on the challenge line.`:
+            rushPlan?.interval===0?'Automatic dispatch: no scheduled slots to compare.':'Scheduled departure counts were unavailable.');
+        write('[data-rush-cashdetail]',o.netCents!==null?`Fares ${formatLedger(o.fareCents!/100)} · Operating costs ${formatLedger(o.costCents!/100)} · Net ${formatLedger(o.netCents/100,true)}`:
+            'Operating totals were unavailable.');
+    }
+    write('[data-rush-hint]',rushState.done?`${rushState.rail} chose rail. ${rushState.arrived} arrived by 07:35${uncleared>0?`; ${uncleared} did not`:''}.`:
+        rushStarted?'Choices are set for this run. Change them after the result.':'Get 210 riders to their stop by 07:35, win 60% of all 500 trips for rail, and finish with cash at or above $0.');
+    write('[data-rush-next]',!report.checks.budget?'Keep enough cash for operating costs after buying trains.':
+        !report.checks.railShare?`Rail fell ${report.choicesShort} choices short. Shorter departure slots do not help if no train is ready. Try another train if cash allows.`:
+        !report.checks.arrivals?`Rail drew enough riders, but ${report.journeysShort} more needed to arrive by 07:35. Try deploying the fleet more frequently.`:
+        'All three targets met. Try a different plan to see if you can meet them for less.');
+    const recap=read('[data-rush-debrief]');recap.hidden=!rushState.done;
     const interval=read('[data-rush-interval]') as HTMLSelectElement;
-    interval.disabled=!line||rushState.done;
+    interval.disabled=!line||rushStarted;
     interval.value=String(departureInterval(line?.properties.interval));
     const comparison=read('[data-rush-comparison]');
     comparison.hidden=!rushState.done;
+    read('[data-rush-experiment]').hidden=true;
+    read('[data-rush-two-plans]').hidden=true;
     if(rushState.done&&rushBaseline&&rushCompared){
-        const run=finishedRun(rushState);
+        const run=finishedRun(rushState,rushPlan,rushOperations);
         if(run){
             const delta=rushDifference(rushBaseline,run);
             const signed=(x:number)=>x>0?'+'+x:x<0?'−'+Math.abs(x):'0';
-            write('[data-rush-comparison-title]','Compared with first run');
-            write('[data-rush-delta]',`${signed(delta.arrivals)} arrived · ${signed(Math.round(delta.railPoints))} pp rail share · ${delta.avoidedCarTrips ? Math.abs(delta.avoidedCarTrips)+' '+(delta.avoidedCarTrips>0?'fewer':'more')+' car trips':'no change in car trips'}`);
+            const baseline=rushBaseline.plan;
+            const planName=baseline?` · ${baseline.fleet} ${baseline.fleet===1?'train':'trains'}, ${baseline.interval?`${baseline.interval/60} min slots`:'automatic departures'}`:'';
+            write('[data-rush-comparison-title]','Compared with first run'+planName);
+            const measured=rushComparison(rushBaseline,run);
+            const explainer={
+                unknown:'Earlier setup details are unavailable. These are overall differences, not the effect of one change.',
+                network:'The network or another route’s settings changed. These are overall differences.',
+                mixed:'More than one setup value changed. These are overall differences.',
+                fleet:'Only the fleet changed; departure slots stayed the same.',
+                slots:'Only the departure slots changed; the fleet and network stayed the same.',
+                repeat:'Same setup and same cohort.'
+            }[measured.kind];
+            write('[data-rush-experiment]',explainer);
+            read('[data-rush-experiment]').hidden=false;
+            if(measured.first&&measured.current){
+                const describe=(o:RushOperations)=>{
+                    const slots=o.served===null?'No slot tally':o.served+'/'+o.scheduled+' slots';
+                    const net=o.netCents===null?'net unavailable':formatLedger(o.netCents/100,true)+' net';
+                    return slots+' · '+net;
+                };
+                write('[data-rush-prior-ops]',describe(measured.first));
+                write('[data-rush-current-ops]',describe(measured.current));
+                read('[data-rush-two-plans]').hidden=false;
+            }
+            write('[data-rush-delta]',`${signed(delta.arrivals)} arrived · ${signed(delta.railPoints)} pp rail share · ${delta.avoidedCarTrips ? Math.abs(delta.avoidedCarTrips)+' '+(delta.avoidedCarTrips>0?'fewer':'more')+' car trips':'no change in car trips'}`);
         }
     }else if(rushState.done){
         write('[data-rush-comparison-title]','First run recorded');
-        write('[data-rush-delta]','Retry the same 500 trips to compare your next plan.');
+        write('[data-rush-delta]','Change one thing next time. The same 500 trips make the difference easier to see.');
     }
     const plus=read('[data-rush-add]') as HTMLButtonElement;
-    plus.disabled=!line||rushState.done||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
+    plus.disabled=!line||rushStarted||fleetSize(line.properties.fleet)>=MAX_FLEET||simulationProgress.budget<TRAIN_PURCHASE;
     const button=read('[data-rush-run]') as HTMLButtonElement;
     button.disabled=!lines.features.length;
-    button.textContent=rushState.done?'Retry this network':isPlaying?'Pause rush hour':'Run rush hour';
+    button.textContent=rushState.done?'Set up another run':isPlaying?'Pause rush hour':rushStarted?'Resume rush hour':'Run rush hour';
     if(playBtn)playBtn.disabled=rushState.done;
     rushCard.dataset.outcome=rushState.done?(rushState.passed?'pass':'fail'):'active';
 }
 function prepareRush(replay=false){
-    rushState=emptyRush();rushCompared=false;
-    const budget=replay?simulationProgress.budget:RUSH_BUDGET;
-    simulationProgress={simTime:RUSH_START,budget};
+    rushState=emptyRush();rushCompared=false; rushStarted=false; rushPlan=undefined; rushOperations=undefined;
+    const disclosure=rushCard?.querySelector<HTMLDetailsElement>('[data-rush-operations]');if(disclosure)disclosure.open=false;
+    if(!replay)rushCapitalBudget=RUSH_BUDGET;
+    simulationProgress=rushOpeningProgress(rushCapitalBudget);
     updateProgressDisplay();
     simulationWorker.postMessage({type:'SET_RUSH',payload:{enabled:true}});
     simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
@@ -1834,18 +1903,31 @@ function renderRushEntry(){
     try{rushBaseline=finishedRun(JSON.parse(localStorage.getItem(RUSH_BASELINE_KEY)??'null'));}catch{}
     rushCard=document.createElement('section');
     rushCard.className='rush-card';
+    rushCard.setAttribute('aria-labelledby','rush-heading');
     rushCard.innerHTML=`<div class="rush-heading"><div class="mission-kicker">MISSION 01 · 07:00–07:35</div>
-    <h3 data-rush-title>Beat the morning rush</h3><div class="rush-route">Thon Buri <span>→</span> Sathon</div></div>
+    <h3 id="rush-heading" data-rush-title tabindex="-1">Beat the morning rush</h3><div class="rush-route">Thon Buri <span>→</span> Sathon</div></div>
     <div class="rush-brief"><p data-rush-hint></p></div>
+    <details class="rush-rules"><summary>What can I change?</summary>
+      <p>Buy a train for $18M to give the line another vehicle. Departure slots are requests, not a promise: a train has to be at the terminal. Try changing just one setting per run.</p>
+      <p>This is a fixed, fictional 500-trip morning. Choices are released until 07:25; trains run until 07:35. A retry keeps your tracks and purchased trains, but removes the last run’s fares and costs.</p>
+    </details>
     <div class="rush-setup">
       <div class="rush-setup-item"><small>Fleet · $18M per extra train</small><button type="button" data-rush-add aria-label="Buy one train for $18M"><span data-rush-fleet></span><span aria-hidden="true">＋</span></button></div>
       <label class="rush-setup-item"><small>Terminal departures</small><select data-rush-interval aria-label="Rush hour departure interval">${INTERVAL_OPTIONS.map(n=>`<option value="${n}">${n?`Every ${n/60} min`:'Automatic'}</option>`).join('')}</select></label>
     </div>
-    <div class="rush-metrics"><div><small>Arrivals</small><strong data-rush-arrivals></strong></div>
-    <div><small>Rail share</small><strong data-rush-share></strong></div><div><small>Budget left</small><strong data-rush-budget></strong></div></div>
+    <div class="rush-metrics">
+      <div data-rush-goal="arrivals"><small>Arrived by rail</small><strong data-rush-arrivals></strong><span data-rush-check></span></div>
+      <div data-rush-goal="railShare"><small>Chose rail</small><strong data-rush-share></strong><span data-rush-check></span></div>
+      <div data-rush-goal="budget"><small>Cash left</small><strong data-rush-budget></strong><span data-rush-check></span></div>
+    </div>
     <button type="button" class="rush-primary" data-rush-run>Run rush hour</button>
-    <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p></div>
-    <p data-rush-trips></p><div class="rush-links"><a href="?city=bangkok&map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
+    <div class="rush-outcome" data-rush-comparison hidden><strong data-rush-comparison-title></strong><p data-rush-delta></p><p data-rush-experiment hidden></p><dl class="rush-two-plans" data-rush-two-plans hidden>
+        <div><dt>First run</dt><dd data-rush-prior-ops></dd></div><div><dt>This run</dt><dd data-rush-current-ops></dd></div>
+      </dl></div>
+    <div class="rush-rundown"><small data-rush-intake></small><p data-rush-trips></p></div>
+    <div class="rush-debrief" data-rush-debrief hidden><strong>Your next move</strong><p data-rush-next></p></div>
+    <details class="rush-rules" data-rush-operations hidden><summary>Departures and operating costs</summary><p data-rush-slots></p><p data-rush-cashdetail></p></details>
+    <div class="rush-links"><a href="?city=bangkok&map=simple">Sandbox</a><button type="button" data-rush-reset>Reset challenge</button></div>`;
     constructionPanel.appendChild(rushCard);
     rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=()=>{
         const line=lines.features.find(l=>l.id===1);
@@ -1856,7 +1938,7 @@ function renderRushEntry(){
         if(line)changeInterval(line,Number((e.target as HTMLSelectElement).value));
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!.onclick=()=>{
-        if(rushState.done){prepareRush(true);return;}
+        if(rushState.done){prepareRush(true);rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();return;}
         setPlaying(!isPlaying);
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-reset]')!.onclick=()=>{
@@ -1890,6 +1972,7 @@ function removeExpress(line:Feature<LineString>){
     updateSimulationNetwork();setSelectedLine(line.properties.sharedWith);
 }
 function changeInterval(line:Feature<LineString>,value:number){
+    if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
     if(departureInterval(line.properties.interval)!==interval)estimateFare=emptyFareComparison();
     line.properties.interval=interval;
@@ -3197,7 +3280,12 @@ function initSimulationWorker() {
             }
             if(RUSH_MODE&&payload.rush){
                 rushState=payload.rush;
-                if(rushState.done&&isPlaying){recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');}
+                if(rushState.done&&isPlaying){
+                    if(rushPlan)rushOperations=rushObservedOperations(rushPlan.interval,payload.services?.['1']?.missed,payload.fareReceipts,payload.operatingSpend);
+                    recordRushResult(rushState);setPlaying(false);setLeftPanelMode('construction');
+                    // Announce the end at a stable heading rather than announcing every incoming tick.
+                    rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();
+                }
                 renderRush();
             }
             if (newGrant || (Math.floor(simTime / 60) !== savedMinute && Date.now() - lastProgressSave >= 1000)) {
@@ -3362,6 +3450,7 @@ async function main() {
         if (draft) {
             lastSavedTimestamp = draft.savedAt;
             simulationProgress = draft.progress;
+            if(RUSH_MODE)rushCapitalBudget=draft.progress.budget;
             savedMinute = Math.floor(simulationProgress.simTime / 60);
             updateProgressDisplay();
             simulationWorker.postMessage({ type: 'RESTORE_PROGRESS', payload: simulationProgress });
