@@ -10,26 +10,35 @@ const finder=source('station-finder.ts').replace(/export (?=(?:type|function) )/
 const from=consoleApp.indexOf(" const city=document.createElement('button');"),end=consoleApp.indexOf(' const dock=',from);
 assert.ok(from>=0&&end>from);
 const canOpen=app.match(/canOpen:(\(\)=>[^,]+),\s*cancel:/)?.[1];assert.ok(canOpen);
-const compiled=ts.transpile(finder+'\n'+consoleApp.slice(from,end)+`\nglobalThis.cityDialog=dialog;createStationFinder({host,stations:()=>[],canOpen:${canOpen},select:pick});`,{target:ts.ScriptTarget.ES2022});
+const appAst=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+const resetBindings=['addProgressReset','openRushReset'].map(name=>
+    appAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(appAst)).join('\n');
+const compiled=ts.transpile(finder+'\n'+resetBindings+'\n'+consoleApp.slice(from,end)+`\nglobalThis.cityDialog=dialog;createStationFinder({host,stations:()=>[],canOpen:${canOpen},select:pick});`,{target:ts.ScriptTarget.ES2022});
 
-function fixture({styleModalOpen=false}={}){
+function fixture({styleModalOpen=false,rushMode=false}={}){
     let active;const keys=[],modals=[],menu=[],store=[];
     class Element{
         constructor(tag){this.tag=tag;this.children=[];this.nodes=new Map;this.dataset={};this.attrs={};}
         setAttribute(k,v){this.attrs[k]=v;}removeAttribute(k){delete this.attrs[k];}
         append(n){this.children.push(n);}insertBefore(n){this.append(n);}replaceChildren(){this.children=[];}
         focus(){active=this;}scrollIntoView(){}
+        after(node){this.next=node;}
+        remove(){const i=modals.indexOf(this);if(i>=0)modals.splice(i,1);}
         querySelector(q){if(!this.nodes.has(q))this.nodes.set(q,new Element(q));return this.nodes.get(q);}
         showModal(){this.open=true;this.previous=active;this.querySelector('button').focus();}
         close(){this.open=false;active=this.previous;this.onclose?.();}
     }
     const body=new Element('body');body.append=n=>modals.push(n);
-    const doc={body,createElement:tag=>new Element(tag),addEventListener:(event,fn)=>keys.push([event,fn]),
+    const doc={body,get activeElement(){return active;},getElementById:id=>modals.find(d=>d.id===id)??null,createElement:tag=>new Element(tag),addEventListener:(event,fn)=>keys.push([event,fn]),
         querySelector(selector){
             if(selector==='dialog.ac-city-dialog[open]')return modals.find(d=>d.open&&d.className==='ac-city-dialog')??null;
+            if(selector==='dialog.sandbox-save-dialog[open]')return modals.find(d=>d.open&&d.className==='sandbox-save-dialog')??null;
             return styleModalOpen?{}:null;
         }};
-    const ctx={document:doc,title:{append:n=>menu.push(n)},navigator:{platform:'Fixture'},host:new Element('header'),icon:()=>'',
+    const ctx={document:doc,URL,location:{href:'http://127.0.0.1/?map=simple'},RUSH_MODE:rushMode,
+        DRAFT_KEY:rushMode?'fixture-rush':'fixture-ordinary',RUSH_DRAFT_KEY:'fixture-rush',suppressSave:false,rushResetErased:false,
+        rushBaselineObserved:null,draftWriteGuard:undefined,RUSH_BUDGET:72e6,formatCurrency:()=>'$72.0M',draftStatus:new Element('status'),
+        title:{append:n=>menu.push(n)},navigator:{platform:'Fixture'},host:new Element('header'),icon:()=>'',
         ACTIVE_CITY:'new-york',CITY:{name:'New York'},mode:'none',map:{getSource:()=>true},
         localStorage:{getItem:k=>{store.push(k);return null;},setItem:()=>assert.fail('no save or preference writes')},
         pick:()=>assert.fail('Ctrl+K cannot select a station without additional input')};
@@ -42,7 +51,12 @@ function fixture({styleModalOpen=false}={}){
         for(const [,cb] of keys)cb(e);
         return e;
     };
-    return {city,finder,openCity,press,opener:menu[0],store,get active(){return active;}};
+    function openReset(){
+        if(rushMode)ctx.openRushReset();
+        else{ctx.addProgressReset();ctx.draftStatus.next.children[0].onclick();}
+        return modals.find(d=>d.open&&d.className==='sandbox-save-dialog');
+    }
+    return {city,finder,openCity,openReset,press,opener:menu[0],store,get active(){return active;}};
 }
 
 for(const flags of [{},{ctrlKey:false,metaKey:true}])test('Finder shortcut does not stack over the already open native City dialog',()=>{
@@ -60,4 +74,22 @@ test('ordinary Finder keyboard permission is unchanged and continues to respect 
     const normal=fixture();assert.equal(normal.press({shiftKey:true}).defaultPrevented,false);assert.equal(Boolean(normal.finder.open),false);
     assert.equal(normal.press().defaultPrevented,true);assert.equal(normal.finder.open,true);
     const modal=fixture({styleModalOpen:true});assert.equal(modal.press().defaultPrevented,false);assert.equal(Boolean(modal.finder.open),false);
+});
+
+
+test('both existing Reset confirmations retain Cancel focus on Ctrl/Cmd+K without intercepting the shortcut',()=>{
+    for(const rushMode of [false,true]){
+        for(const flags of [{},{ctrlKey:false,metaKey:true}]){
+            const f=fixture({rushMode}),reset=f.openReset();
+            assert.ok(reset?.open);
+            const cancel=reset.querySelector('[data-reset-cancel]');
+            assert.equal(f.active,cancel);
+            assert.equal(f.press(flags).defaultPrevented,false);
+            assert.equal(f.active,cancel);assert.equal(Boolean(f.finder.open),false);assert.equal(reset.open,true);
+            cancel.onclick();assert.equal(reset.open,false);
+            assert.equal(f.press(flags).defaultPrevented,true);
+            assert.equal(f.finder.open,true);assert.equal(f.active,f.finder.querySelector('input'));
+            assert.deepEqual(f.store,[]);
+        }
+    }
 });

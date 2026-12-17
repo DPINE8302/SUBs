@@ -49,7 +49,7 @@ async function watchedTrips(city,layout){
 }
 
 const app=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['setupMapLayers','initializeLayers','restoreRendererContext','serviceStopPattern','publishServiceRidership','updateDataSource','updateRidershipVisibility'];
+const names=['setupMapLayers','initializeLayers','restoreRendererContext','serviceStopIndex','serviceStopPattern','publishServiceRidership','updateDataSource','updateRidershipVisibility'];
 const code=new vm.Script(ts.transpile(names.map(name=>{
     const fn=app.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(fn,name);
     return fn.getText(app);

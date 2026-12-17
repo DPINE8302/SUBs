@@ -9,7 +9,7 @@ import {normalizeLayout} from '../scenario-storage.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {departureInterval,estimatedHeadway,MAX_FLEET,INTERVAL_OPTIONS,fleetSize,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
-import {activeStationService} from '../station-service-context.ts';
+import {activeStationService,stationServiceContext} from '../station-service-context.ts';
 import {CityCamera,fitGroundBox} from '../city-camera.ts';
 import {schematicScaleForZoom} from '../map-handoff.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8'), consoleSrc=readFileSync(new URL('../atlas-console.ts',import.meta.url),'utf8'), css=readFileSync(new URL('../index.css',import.meta.url),'utf8');
@@ -24,11 +24,11 @@ const mapMethods=['fitBounds','paddedFitRect','fitScaleLimit','syncCamera','setS
 const mapProgram=ts.transpile("globalThis.MapModel=class {"+mapMethods+"}",{target:ts.ScriptTarget.ES2022});
 const program=ts.transpile([
  fn(layerSrc,'visibleLayerControl'),
- ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopPattern','publishServiceRidership','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
+ ...['showPanel','selectStationForInspection','clearStationService','stationServiceStop','focusStationServiceReturn','renderStationDetails','setLeftPanelMode','setSelectedLine','serviceStopIndex','serviceStopPattern','publishServiceRidership','renderRouteDetailsPanel','turfDistance'].map(name=>fn(app,name)),
  fn(consoleSrc,'attachLineWorkspaces'),
  'globalThis.open=renderRouteDetailsPanel;globalThis.go=setLeftPanelMode;globalThis.selectRoute=setSelectedLine;globalThis.close=()=>showPanel(false);',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId}={}){
+function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hiddenHeading=false,startsFocused=true,stopsOn=true,quickJump=null,inspectId,initialStation}={}){
  const noop=()=>{}, document={activeElement:null}, frames=[], calls=[], state=[], focus=[];
  class Node{
   constructor(tag='div',panel=null){this.tag=tag;this.ownerDocument=document;this.panel=panel;this.children=[];this.nodes=new Map();this.dataset={};this.style={setProperty:noop};this.attrs={};this.className='';this.markup='';this.presentClass=new Set();this.classList={toggle:(n,on)=>on?this.presentClass.add(n):this.presentClass.delete(n)};}
@@ -55,7 +55,13 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
    if(!this.nodes.has(selector))this.nodes.set(selector,new Node(selector,this));
    return this.nodes.get(selector);
   }
-  querySelectorAll(sel){return sel==='button[data-fleet]'?[this.querySelector('button[data-fleet="-1"]'),this.querySelector('button[data-fleet="1"]')]:[];}
+  querySelectorAll(sel){
+   if(this===station&&sel==='[data-station-service]')
+    return [...this.markup.matchAll(/data-station-service="(\d+)"/g)].map(([,id])=>{
+     const node=this.querySelector(sel+id);node.dataset.stationService=id;return node;
+    });
+   return sel==='button[data-fleet]'?[this.querySelector('button[data-fleet="-1"]'),this.querySelector('button[data-fleet="1"]')]:[];
+  }
   getBoundingClientRect(){
    const top=({'.fleet-card':400,'.schedule-picker':532,'select[aria-label="Departure interval"]':536,
       '.line-account':820,'[data-queues]':1150})[this.tag]??0;
@@ -91,7 +97,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   calls.push({before,to:[...map.center],scale:map.scale,sw:bounds.sw,ne:bounds.ne});return out;
  };
  const watch=[], toggles=[];
- const ctx={document,indexTrackStops,activeStationService,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
+ const ctx={document,indexTrackStops,activeStationService,stationServiceContext,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
    routePanelSignature:'',stationSignature:'',renderedServiceId:null,simulationRevision:1,mapQueueSignature:'',fleetChangeMessage:'',
    map,nycConnectedChoices:false,mapRidership:false,stationsToggle:{checked:stopsOn},handleLayerToggle:()=>toggles.push('changed'), leftPanelMode:'route-details',panelOpen:true,mode:'none', uiContainer:root,
    routeDetailsPanel:service, stationDetailsPanel:station, journeyPlannerPanel:journey, constructionPanel:build,demandDetailsPanel:demand,leftPanelContainer:left,
@@ -108,6 +114,11 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
    maplibregl:{LngLatBounds:class {constructor(sw,ne){this.sw=sw;this.ne=ne;}getWest(){return this.sw[0];}getEast(){return this.ne[0];}getSouth(){return this.sw[1];}getNorth(){return this.ne[1];}}}
  };
  vm.runInNewContext(program,ctx);ctx.open();
+ if(initialStation!==undefined){
+  ctx.selectStationForInspection(initialStation);
+  ctx.go('station-details');
+  return {ctx,station,service,document,watch,frames,calls,focus,chips:()=>station.querySelectorAll('[data-station-service]')};
+ }
  function descendants(n){return [n,...n.children.flatMap(descendants)];}
  function inspect(target){
   const chip=descendants(service).find(n=>n.attrs['aria-label']==='Inspect '+target.properties.name);
@@ -171,6 +182,42 @@ test('the owned stop chip opens and fits the actual calling platform regardless 
   f.frames.shift()();
   assert.equal(f.calls.length,1);
   assert.ok(Math.abs(f.calls[0].sw[0]-(anchor.geometry.coordinates[0]-.01))<1e-9);
+ }
+});
+
+test('Station Details lists only the calling Local and Express platform and Back returns to its real chip',()=>{
+ const stock=blueCorridorLayout(),line=stock.lines[0];
+ const express={...line,id:2,properties:{...line.properties,id:2,sharedWith:1,color:'#C44E25',fleet:2}};
+ const dup=(source,id)=>({...structuredClone(source),id,properties:{...source.properties,id,name:'Noncalling platform '+id}});
+ const [inner,end]=[dup(stock.stations.find(s=>s.id===2),97),dup(stock.stations.find(s=>s.id===6),98)];
+ for(const stations of [[inner,end,...stock.stations],[...stock.stations,inner,end]]){
+  const safeLayout=normalizeLayout(JSON.parse(JSON.stringify({...stock,stations,lines:[line,express]})));
+  for(const [id,routes] of [[2,['1']],[6,['1','2']],[97,[]],[98,[]]]){
+   const f=setup(safeLayout,'BKK',390,{initialStation:id});
+   assert.deepEqual(f.chips().map(chip=>chip.dataset.stationService),routes);
+   assert.deepEqual(f.watch.at(-1),[id,null]);
+   if(!routes.length){
+    assert.match(f.station.markup,/No service yet/);
+    assert.equal(f.ctx.stationService,null);
+    assert.ok(f.station.querySelector('.sf-plan').onclick,'the station is still inspectable/plannable');
+    continue;
+   }
+   const picked=f.chips().at(-1),route=Number(routes.at(-1));
+   f.document.activeElement=picked;picked.onclick();
+   assert.equal(f.ctx.leftPanelMode,'route-details');
+   assert.equal(f.ctx.stationService.stationId,id);
+   assert.equal(f.ctx.selectedLineId,route);
+   assert.deepEqual(f.watch.at(-1),[id,route]);
+   const back=f.service.querySelector('[data-station-return]');
+   assert.equal(f.document.activeElement,back);
+   assert.ok(f.service.markup.includes('Back to '+safeLayout.stations.find(s=>s.id===id).properties.name));
+   back.onclick();
+   assert.equal(f.ctx.leftPanelMode,'station-details');
+   assert.equal(f.ctx.selectedStationId,id);
+   assert.equal(f.document.activeElement,f.chips().at(-1));
+   assert.deepEqual(f.watch.at(-1),[id,null]);
+   assert.equal(f.calls.length,0);
+  }
  }
 });
 

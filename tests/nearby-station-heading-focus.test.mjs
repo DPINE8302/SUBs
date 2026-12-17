@@ -23,6 +23,7 @@ const code=ts.transpile([
     slice(app,'let inspectorTelemetry:', 'function draftOptionsOpen('),
     slice(app,'function selectStationForInspection(','function stationServiceStop('),
     slice(app,'function renderStationDetails(){','function ownsCompactRemoveFocus'),
+    slice(app,'function serviceStopIndex(){','function publishServiceRidership('),
     layers.slice(layers.indexOf('function visibleLayerControl')),
     'function observe(payload){',
     slice(app,'            if(payload.revision!==simulationRevision)return;\n            // A watch for the previous tab', "        } else if(type==='NYC_EXTENDED_UNAVAILABLE')"),
