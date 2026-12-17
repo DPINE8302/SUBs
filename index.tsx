@@ -3238,7 +3238,18 @@ function renderJourneyPlannerPanel() {
     if(recheck)recheck.onclick=()=>resumeTripView();
     document.getElementById('set-origin-btn').onclick=()=>setMode('set-origin');
     document.getElementById('set-dest-btn').onclick=()=>setMode('set-destination');
-    document.getElementById('clear-journey-btn').onclick=clearJourney;
+    const clear=container.querySelector<HTMLButtonElement>('#clear-journey-btn')!;
+    clear.onclick=event=>{
+        const owned=event.isTrusted&&event.detail===0&&event.currentTarget===clear&&panelOpen&&
+            leftPanelMode==='journey-planner'&&document.activeElement===clear;
+        clearJourney();
+        if(!owned||clear.isConnected||!panelOpen||leftPanelMode!=='journey-planner')return;
+        const active=document.activeElement;
+        if(active&&active!==document.body&&active.isConnected)return;
+        const replacement=container.querySelector<HTMLButtonElement>('#clear-journey-btn');
+        if(replacement&&visibleLayerControl(replacement)&&getComputedStyle(replacement).visibility==='visible')
+            replacement.focus({preventScroll:true});
+    };
     const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');
     if(compare)compare.onclick=requestDrive;
     const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');
