@@ -39,7 +39,7 @@ const app=ts.transpile([
    'globalThis.p={seekAlignment,placedQuote,dismissInspector,setMode,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function fixture(){
- const noop=()=>{},items=new Map(),writes=[],reads=[],balance=5e9,listeners=new Map();let discarded=0;
+ const noop=()=>{},items=new Map(),writes=[],reads=[],hoverStates=new Map(),balance=5e9,listeners=new Map();let discarded=0;
  const baseline=blueCorridorLayout(),layers=new Map(),sources=new Map([['lines',{type:'FeatureCollection',features:baseline.lines}],['stations',{type:'FeatureCollection',features:baseline.stations}]]);
  let focus=null;
  class Option{constructor(text,value){this.text=text;this.value=value;}}
@@ -82,7 +82,7 @@ function fixture(){
  const ctx={...style,...elev,prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,SNAP_THRESHOLD:15,Option,Event,
      NYC_MODE:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,bkkWater:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
      constructionSurvey:{get:()=> 'unavailable',set:noop},simulationProgress:{budget:balance},lines:sources.get('lines'),stations:sources.get('stations'),
-     map:{setFeatureState:noop,project:q=>camera.project(q),getCanvas:()=>canvas,getSource(id){return {setData(data){sources.set(id,data);writes.push(id);}};},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,k,v){layers.set(id,{id,layout:{[k]:v}});},queryRenderedFeatures(point,opts){reads.push(opts);return [baseline.lines[0]];}},
+     map:{setFeatureState(t,state){if(t.source==='stations'&&'hover' in state)hoverStates.set(t.id,state.hover);},project:q=>camera.project(q),getCanvas:()=>canvas,getSource(id){return {setData(data){sources.set(id,data);writes.push(id);}};},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,k,v){layers.set(id,{id,layout:{[k]:v}});},queryRenderedFeatures(point,opts){reads.push(opts);return [baseline.lines[0]];}},
      document,constructionPanel,constructionOptions,leftPanelContainer:constructionPanel,uiContainer,rightPanel,trackLegend:new Node('legend'),
      stationService:null,routeDetailsPanel:null,constructionBtn:null,mapActions:null,modeHint:new Node('hint'),finishLineBtn:new Node('finish'),undoPointBtn:new Node('undo'),finder:null,blueCorridorCard:null,
      Element:Node,manualSaveKey:()=>false,buildTrackBtn:new Node('track'),buildStationBtn:new Node('stop'),deleteBtn:new Node('delete'),
@@ -90,7 +90,7 @@ function fixture(){
      renderBlueprintMemory:noop,stationPlacementHint:()=>'',formatCurrency:n=>'$'+n,watchInspector:noop,closeMapLayers:noop,showPanel:noop,
      handleFinishLineClick(){throw Error('QA must not build');},matchMedia:()=>({matches:false})};
  vm.runInNewContext(app,ctx);const p=ctx.p;
- return {p,ctx,items,sources,layers,writes,reads,document,balance,constructionOptions,
+ return {p,ctx,items,sources,layers,writes,reads,hoverStates,document,balance,constructionOptions,
      method(id){const radio=items.get('method-'+id);radio.checked=true;radio.onchange();},
      escape(target){const event={key:'Escape',target,preventDefault(){this.defaultPrevented=true;}};listeners.get('keydown')(event);return event.defaultPrevented;},
      get discarded(){return discarded;},canvas,
@@ -167,6 +167,56 @@ test('parked draft markers are hidden in other workspaces and restored only on e
     p.setMode('draw-track','resume');verify(bend);
     assert.equal(JSON.stringify(p.draft()),actual);assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
     f.choose(2);verify(end);
+    assert.equal(f.ctx.simulationProgress.budget,f.balance);
+    assert.equal(f.sources.get('lines').features.length,1);
+});
+
+test('arming Move clears the stale append guide immediately; Add point restores it on the next map motion',()=>{
+    const f=fixture(),p=f.p;for(const pt of [first,bend,end])p.click(pt);
+    p.controls().mapActions.querySelector('[data-map-options]').onclick();f.method('tbm');
+    const untouched=JSON.stringify(p.draft()),quote=p.controls().costDisplay.dataset.quoteTotal;
+    const guide=()=>JSON.parse(JSON.stringify(f.sources.get('drawing-guide')));
+    const far=[100.4969,13.7471];
+    p.hover(far);const append=guide();
+    assert.deepEqual(append.geometry.coordinates,[end,far]);
+    f.choose(0);
+    assert.deepEqual(guide().features,[]);
+    const writes=f.writes.filter(k=>k==='drawing-guide').length;
+    p.hover(far);
+    assert.equal(f.writes.filter(k=>k==='drawing-guide').length,writes);
+    assert.deepEqual(guide().features,[]);
+    f.choose(-1);
+    assert.equal(f.writes.filter(k=>k==='drawing-guide').length,writes);
+    assert.deepEqual(guide().features,[]);
+    p.hover(far);
+    assert.deepEqual(guide(),append);
+    assert.equal(JSON.stringify(p.draft()),untouched);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    assert.equal(f.ctx.simulationProgress.budget,f.balance);
+});
+
+test('with Move active the append guide stays absent while real station hover, snapping, and the one-shot move still work',()=>{
+    const f=fixture(),p=f.p;for(const pt of [first,bend,end])p.click(pt);
+    p.controls().mapActions.querySelector('[data-map-options]').onclick();f.method('tbm');
+    const samYot=f.sources.get('stations').features.find(s=>s.properties.name.includes('Sam Yot'));
+    assert.ok(samYot);
+    const target=samYot.geometry.coordinates,near=[target[0]+.0001,target[1]+.00005];
+    const quote=p.controls().costDisplay.dataset.quoteTotal;
+    f.choose(1);
+    p.hover(near);
+    assert.equal(f.sources.get('drawing-guide').features?.length,0);
+    assert.equal(f.hoverStates.get(samYot.id),true);
+    assert.equal(f.canvas.style.cursor,'pointer');
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    p.click(near);
+    assert.deepEqual(JSON.parse(JSON.stringify(p.draft().drawingLinePoints)),[first,target,end]);
+    assert.equal(p.draft().moveDraftHandle,-1);
+    assert.equal(f.sources.get('drawing-guide').features?.length,0);
+    p.hover(near);
+    assert.deepEqual(JSON.parse(JSON.stringify(f.sources.get('drawing-guide').geometry.coordinates)),[end,target]);
+    p.undo();
+    assert.deepEqual(JSON.parse(JSON.stringify(p.draft().drawingLinePoints)),[first,bend,end]);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
     assert.equal(f.ctx.simulationProgress.budget,f.balance);
     assert.equal(f.sources.get('lines').features.length,1);
 });
