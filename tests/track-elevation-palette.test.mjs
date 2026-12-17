@@ -52,14 +52,22 @@ test('existing legend swatches and exact thresholds match the actual Simple ribb
     for(const [grade,band] of [[-40,0],[-16.01,0],[-16,1],[-8.01,1],[-8,2],[-4,2],[-.01,2],[0,3],[.99,3],[1,4],[12,4],[40,4]])both(synthetic(grade),expected[band]);
     for(const elevation of [undefined,null,'-18',Infinity,-Infinity,NaN])both(synthetic(elevation),UNKNOWN_TRACK_ELEVATION_COLOR);
 
-    const trackLegend={};
+    const trackLegend={attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];}};
     const context={...packageColors,trackLegend,speedToggle:{checked:false},depthToggle:{checked:true},tracksToggle:{checked:true}};
     vm.runInNewContext(segment(app,'function renderTrackLegend(){','function handleLayerToggle()')+';renderTrackLegend();',context);
     assert.equal(trackLegend.hidden,false);
     assert.deepEqual([...trackLegend.innerHTML.matchAll(/--ai-category:(#[0-9a-f]{6})/g)].map(m=>m[1]),expected);
     assert.match(trackLegend.innerHTML,/Below −16 m.*−16 to −9 m.*−8 to −1 m.*At ground.*Above ground/);
-    assert.match(trackLegend.innerHTML,/defaults, not measurements/);
+    assert.match(trackLegend.innerHTML,/<small>Modeled heights\. Zero may be a default\.<\/small>/);
+    assert.equal(trackLegend.attributes['aria-describedby'],'track-elevation-description');
+    assert.match(trackLegend.innerHTML,/<span id="track-elevation-description" hidden>[^<]+defaults, not measurements\.<\/span>/);
+    assert.doesNotMatch(trackLegend.innerHTML,/tabindex/);
+    context.speedToggle.checked=true;context.depthToggle.checked=false;context.renderTrackLegend();
+    assert.match(trackLegend.innerHTML,/Modeled track limits/);
+    assert.equal(trackLegend.attributes['aria-describedby'],undefined);
+    context.speedToggle.checked=false;context.depthToggle.checked=true;context.renderTrackLegend();
     context.tracksToggle.checked=false;context.renderTrackLegend();assert.equal(trackLegend.hidden,true);
+    assert.equal(trackLegend.attributes['aria-describedby'],undefined);
 });
 
 test('bundled Blue horizontal alignment retains its normalized default, without treating it as a surveyed height',()=>{

@@ -56,7 +56,7 @@ for(const city of ['bangkok','new-york'])test(`${city}: exact selected route fit
   document:{createElement:()=>({getBoundingClientRect:()=>({left:104,top:0,right:219,bottom:20,width:115,height:20})})},localAtlas:async()=>atlas,
   routeDetailsPanel:{querySelector:k=>!k.includes('data-fit-tracks-hidden')||'fitTracksHidden' in status.dataset?status:null},leftPanelContainer:{getBoundingClientRect:()=>inspector},
   tracksToggle:toggle(true),depthToggle:toggle(false),speedToggle:toggle(false),stationsToggle:toggle(true),trainsToggle:toggle(true),demandToggle:toggle(false),buildingsToggle:toggle(true),
-  cohortOverlayActive:false,trackLegend:{},performance:{now:()=>now},updateDataSource:noop,
+  cohortOverlayActive:false,trackLegend:{removeAttribute:noop,setAttribute:noop},performance:{now:()=>now},updateDataSource:noop,
   sources:new Map([['lines',{data:{features:layout.lines}}],['stations',{data:{features:layout.stations}}]]),
   window:{setTimeout(fn){callbacks.set(++n,fn);return n;},clearTimeout(i){callbacks.delete(i);}}};
  vm.runInNewContext(code,ctx);const {map,fitServiceOnMap,handleLayerToggle,id}=ctx.probe;

@@ -1,0 +1,7 @@
+# Service: count trains present, not departures
+
+The worker's active fleet is the number of train objects on the selected route. It includes staged and withdrawing trains. Before Run, the actual worker held eight timed trains dwelling at the terminals at zero speed, with zero onboard and zero recorded departures. The existing Service display said “8 dispatched · paused.” Before receiving a matching observation, it could also print “0 dispatched” or reuse the old count for a same-ID layout replacement.
+
+The Service fleet line now says “8 trains present · paused” on that confirmed snapshot, and “8 trains present · 1 withdrawing · paused” after assigning seven. A truly unobserved selected route shows a dash. The first matching SERVICE_STATE packet (before a simulation tick) is sufficient. Timetable edits use a separate acknowledgement; while an exact schedule is pending, previously confirmed *current-layout* presence can still be displayed. A stale layout revision or a current packet without a count cannot certify presence. Singular “1 train present” and paused state are preserved accurately.
+
+This changes no worker message, fleet target/limits, purchase/departure eligibility, timetable, rate, or accounting. Sandbox's actual crew rate still requires the existing verified TICK, separately from the presence line. Tests run the live worker and production Service renderer in Node, including a same-ID replacement during a pending timetable and the earlier express withdrawal economics. No managed browser, user data, hosting or remote writes.

@@ -1635,3 +1635,41 @@ test('manual NYC mixed Journey only shows a boarding clock backed by a usable tr
     assert.equal(mixed.route.legs[0].scheduledBoarding,undefined,'the displayed 22:12:04 marker never had an L train');
     assert.equal(mixed.route.legs[0].forecastBoarding,undefined,'a nominal leg does not become a finite forecast');
 });
+
+test('a Bangkok walk can catch a real train that was beyond the last built platform at a timed handoff',async()=>{
+    const real=blueCorridorLayout(),stops=real.stations.slice(0,2),origin=[100.5089045,13.7442014],destination=stops[0].geometry.coordinates;
+    const walked=gunzipSync(readFileSync(new URL('../assets/bangkok-walk.json.gz',import.meta.url)));
+    for(const clip of [false,true]){
+        const response=Promise.withResolvers(),w=harness(627,undefined,async()=>new Response(walked),{message:m=>{
+            if(m.type==='JOURNEY_PLAN_RESULT')response.resolve(structuredClone(m.payload));
+        }});
+        const line=structuredClone(real.lines[0]);line.properties.interval=0;
+        if(clip){
+            const end=line.geometry.coordinates.findIndex(p=>p.every((x,i)=>x===stops[1].geometry.coordinates[i]));
+            line.geometry.coordinates=line.geometry.coordinates.slice(0,end+1);
+        }
+        w.send('RESTORE_PROGRESS',{simTime:25204,budget:5e9});w.send('UPDATE_NETWORK',{lines:[line],stations:stops,revision:701});
+        w.send('START');w.tick();w.send('PAUSE');
+        const before=w.inspectLines(),lastStop=before.lines[1].stationDistances.at(-1).distance;
+        const tail=before.trains.filter(t=>t.distanceAlongLine>lastStop&&t.direction===1).map(t=>t.id);
+        assert.equal(tail.length,clip?0:3);
+        const expectedTrain=before.trains[clip?1:3].id;
+        w.send('SET_INTERVAL',{id:1,interval:180,request:1,revision:701});
+        w.send('PLAN_JOURNEY',{origin,destination,request:96,dispatchRevision:2});
+        const p=await response.promise;
+        assert.equal(p.timingSource,'finite-timetable');assert.equal(p.plannedAt,25216);assert.equal(p.dispatchRevision,2);
+        assert.equal(p.walkAccess[0].state,'routed');assert.ok(Math.abs(p.walkToStationTime-232.55502324731714)<1e-7);
+        const leg=p.route.legs[0];assert.deepEqual([leg.fromStationId,leg.toStationId,leg.forecastBoarding,leg.rideTime],[2,1,25564,60]);
+        const witness={id:9101,originStationId:2,destinationStationId:1,route:p.route,currentLegIndex:0,
+            spawnTime:p.plannedAt,readyAt:p.plannedAt+p.walkToStationTime+(p.route.homeWait??0),quotedFareCents:120};
+        w.exchange.add(witness);before.queues[2].push(witness);
+        w.send('START');for(let i=0;i<29;i++)w.tick();
+        assert.equal(w.last('TICK').simTime,leg.forecastBoarding);
+        const boarded=w.inspectLines().trains.find(t=>t.passengers.includes(witness));
+        assert.ok(boarded);assert.equal(boarded.id,expectedTrain);
+        if(!clip)assert.ok(tail.includes(boarded.id));
+        for(let i=0;i<5;i++)w.tick();
+        assert.equal(w.last('TICK').simTime,leg.forecastBoarding+leg.rideTime);assert.equal(w.last('TICK').totalRidership,1);
+        assert.equal(w.last('TICK').fareReceipts,1.2);
+    }
+});
