@@ -59,7 +59,8 @@ function tab(localStorage,{arl=true,rush=false,career=false}={}){
         drawingLinePoints:[],blueprintMemory:{},hoveredStationId:null,selectedStationId:null,leftPanelMode:'construction',
         manualSaveMessage,updateProgressDisplay:noop,updateDataSource:noop,clearStationService:()=>false,
         setLeftPanelMode:noop,renderArl:noop,addProgressReset:noop,offerEditionMigration:noop,
-        window:{addEventListener:noop},initMap:noop,showBanner:text=>banners.push(text),
+        window:{addEventListener:noop},URLSearchParams,location:{search:'?challenge=arl2018&map=simple'},
+        initMap:noop,startSchematic:noop,showBanner:text=>banners.push(text),
         setPlaying(playing){context.isPlaying=playing;send(playing?'START':'PAUSE');},
         updateSimulationNetwork(persist){
             send('UPDATE_NETWORK',{lines:context.lines.features,stations:context.stations.features,revision:1,persist});
