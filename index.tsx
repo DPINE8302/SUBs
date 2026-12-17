@@ -657,10 +657,15 @@ function practicePinsAreDecorative(){
     return mode==='set-origin'||mode==='set-destination'||mode==='delete';
 }
 
-function togglePracticeSites() {
+function togglePracticeSites(event?:MouseEvent) {
     if (practiceMarkers.length) { removePracticeSites(); return; }
-    const owner=map;
-    if (!owner?.getSource('stations')) return;
+    const owner=map,stationSource=owner?.getSource('stations');
+    if (!stationSource) return;
+    const source=practiceButton;
+    const canvas=event?.isTrusted&&event.detail===0&&event.currentTarget===source&&document.activeElement===source&&
+        !NYC_MODE&&!RUSH_MODE&&!ARL_MODE&&owner instanceof SchematicMap&&uiContainer.dataset.mapReady==='true'&&
+        panelOpen&&leftPanelMode==='construction'&&mode==='none'&&stations.features.length<2&&!blueprintMemory.summary&&
+        visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible'&&canTransferCanvasFocus()?owner.getCanvas():null;
     practiceMarkers = PRACTICE_SITES.map(site => {
         const pin = document.createElement('button');
         pin.type = 'button';
@@ -684,6 +689,7 @@ function togglePracticeSites() {
             new maplibregl.Marker({element:pin}).setLngLat(site.center).addTo(owner);
         return {button:pin,remove:()=>marker.remove()};
     });
+    const opened=practiceMarkers;
     practiceButton.textContent = 'Hide practice stops';
     practiceButton.setAttribute('aria-pressed','true');
     const bounds = new maplibregl.LngLatBounds(PRACTICE_SITES[0].center,PRACTICE_SITES[1].center);
@@ -693,6 +699,14 @@ function togglePracticeSites() {
         maxZoom: 14.3, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450
     });
     if (stations.features.length < 2 && mode === 'none') setMode('place-station');
+    // Return keyboard access to the map without focusing a practice pin that can spend money.
+    if(!canvas||map!==owner||owner.getCanvas()!==canvas||owner.getSource('stations')!==stationSource||
+        uiContainer.dataset.mapReady!=='true'||practiceMarkers!==opened||opened.some(({button})=>!button.isConnected||button.inert)||
+        panelOpen||leftPanelMode!=='construction'||mode!=='place-station'||source!==practiceButton||
+        !leftPanelContainer.hidden||!leftPanelContainer.inert||visibleLayerControl(source))return;
+    const active=document.activeElement;
+    if((active===source||active===document.body||active===null)&&canTransferCanvasFocus()&&
+        canvas.tabIndex>=0&&visibleLayerControl(canvas)&&getComputedStyle(canvas).visibility==='visible')canvas.focus({preventScroll:true});
 }
 const BANGKOK_STARTER_SAVE_CONFLICT='This Bangkok save changed in another tab. Nothing was built or charged. Reload to open it.';
 function bangkokDemoBuildCost(){
@@ -1177,7 +1191,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
     refreshTrackSpeeds();
     refreshSix();
     inspectorWatch='';watchInspector();
-    if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
+    if (selectedLineId !== null && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
     const lostStationService=Boolean(stationService&&!stationServiceStop());
     if(lostStationService)clearStationService();
     if(leftPanelMode==='route-details'&&(panelOpen||lostStationService))renderRouteDetailsPanel();
@@ -1584,9 +1598,9 @@ function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
     // Inspection is not a discard action. Park unbuilt track and its edit history.
     setMode('none','workspace');
     
-    // Reset selections when changing panel mode
+    // Leaving Service releases its selection even while the replacement style loads.
     if (newMode !== 'route-details') {
-       setSelectedLine(null);
+       setSelectedLine(null,false,'workspace');
     }
     if (newMode === 'route-details') renderRouteDetailsPanel();
     if(newMode==='station-details')renderStationDetails();
@@ -1936,16 +1950,21 @@ function handleHudPlaybackKey(event:KeyboardEvent){
 
 // --- ANALYTICS & JOURNEY PLANNER ---
 
-function setSelectedLine(lineId: number | string | null, fromStation=false) {
-    if (!map?.getLayer('lines-main')) return;
+function setSelectedLine(lineId: number | string | null, fromStation=false, whileLoading?:'workspace'|'chooser') {
+    const canPaint=!!map?.getLayer('lines-main')&&!!map.getSource('lines');
+    if(!canPaint){
+        const leaving=whileLoading==='workspace'&&lineId===null;
+        const choosing=whileLoading==='chooser'&&(lineId===null||lines.features.some(line=>line.id===lineId));
+        if(!leaving&&!choosing)return;
+    }
     if(!fromStation)clearStationService();
-    if (selectedLineId) {
+    if (canPaint&&selectedLineId !== null) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
     if (selectedLineId !== lineId) { fleetChangeMessage = ''; mapQueueSignature = ''; pendingFittedService=null; }
     selectedLineId = lineId;watchInspector();
-    if (selectedLineId) {
-        map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
+    if (selectedLineId !== null) {
+        if(canPaint)map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: true });
         renderRouteDetailsPanel();
         updateRidershipVisibility();
     } else {
@@ -3595,8 +3614,12 @@ function renderRouteDetailsPanel() {
         };
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
         if (picker) picker.onchange = () => {
+            if(!panelOpen||leftPanelMode!=='route-details'||container!==routeDetailsPanel||!picker.isConnected||
+                container.querySelector('select[aria-label="Choose a line"]')!==picker)return;
+            const id=picker.value?Number(picker.value):null;
+            if(id!==null&&!lines.features.some(line=>line.id===id))return;
             const restore=document.activeElement===picker;
-            setSelectedLine(picker.value ? Number(picker.value) : null);
+            setSelectedLine(id,false,'chooser');
             if(restore)container.querySelector<HTMLSelectElement>('.route-chooser select')?.focus({preventScroll:true});
         };
         const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');
@@ -4423,8 +4446,27 @@ function renderUI() {
     blueprintCard.innerHTML='<p></p><div class="blueprint-choice"><button type="button" data-blueprint-resume>Resume track</button><button type="button" data-blueprint-discard>Discard draft</button></div>';
     constructionTools.after(blueprintCard);
     if(!RUSH_MODE&&!ARL_MODE)constructionTools.after(modeHint);
-    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]')!.onclick=()=>{
+    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]')!.onclick=event=>{
+        const keyboard=event?.isTrusted&&event.detail===0&&!RUSH_MODE&&!ARL_MODE&&!matchMedia('(min-width:901px)').matches;
+        const source=blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]');
+        const owner=keyboard&&source&&event.currentTarget===source&&document.activeElement===source&&
+            panelOpen&&leftPanelMode==='construction'&&blueprintMemory.summary&&
+            uiContainer.dataset.mapReady==='true'&&visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible'&&
+            canTransferCanvasFocus()?map:null;
+        const rail=owner?.getSource('lines'),options=rail&&mapActions?.querySelector<HTMLButtonElement>('[data-map-options]');
         setMode('draw-track','resume');
+        if(keyboard){
+            // A repeated activation must not land on Track (which clears the newly resumed work).
+            const active=document.activeElement;
+            if(options&&source?.isConnected&&blueprintCard.querySelector('[data-blueprint-resume]')===source&&
+                map===owner&&owner.getSource('lines')===rail&&uiContainer.dataset.mapReady==='true'&&
+                mode==='draw-track'&&!blueprintMemory.summary&&!panelOpen&&leftPanelMode==='construction'&&
+                uiContainer.dataset.panel==='map'&&leftPanelContainer.hidden&&leftPanelContainer.inert&&
+                (active===source||active===document.body||active===null)&&
+                mapActions?.querySelector('[data-map-options]')===options&&canTransferCanvasFocus()&&
+                visibleLayerControl(options)&&getComputedStyle(options).visibility==='visible')options.focus({preventScroll:true});
+            return;
+        }
         if(panelOpen)constructionOptions.querySelector<HTMLElement>('button:not(:disabled)')?.focus({preventScroll:true});
         else uiContainer.querySelector<HTMLElement>('button[data-dock-tool="draw-track"]')?.focus({preventScroll:true});
     };

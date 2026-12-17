@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
+import {visibleLayerControl} from '../layers-focus.ts';
 const source=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const {BlueprintMemory}=await import('../blueprint-memory.ts');
 const {editTrackDraft}=await import('../track-blueprint.ts');
@@ -20,6 +21,11 @@ const dock=part('    const useTool=(target:Mode)=>{','    const stopBtn=document
 const dockButtons=part('    const stopBtn=document.createElement', '    const serviceBtn=document.createElement');
 const resume=part("    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-resume]')!.onclick=", "    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-discard]')!.onclick=");
 const discard=part("    blueprintCard.querySelector<HTMLButtonElement>('[data-blueprint-discard]')!.onclick=",'    drawingControls = document.createElement');
+const optionsClick=part("    mapActions.querySelector<HTMLButtonElement>('[data-map-options]')!.onclick=", '    const done=mapActions.querySelector');
+const guideCss=readFileSync(new URL('../index.css',import.meta.url),'utf8');
+assert.match(guideCss,/#ui-container\[data-panel="open"\] \.map-actions \{ display:none \}/);
+assert.match(guideCss,/#ui-container\[data-tool="draw-track"\] \[data-track-tools\]/);
+assert.match(guideCss,/\.map-actions button \{[^}]*min-height:44px/);
 const picker=part('    handlePicker.onchange=','    handleControls.querySelector<HTMLButtonElement>');
 const shortcutAt=source.indexOf("    document.addEventListener('keydown', event => {",source.indexOf('    renderJourneyPlannerPanel(); // Initial render'));
 const shortcuts=source.slice(shortcutAt,source.indexOf('\n}\n\nfunction setupMapLayers',shortcutAt));
@@ -29,12 +35,19 @@ assert.ok(cityStart>=0&&cityEnd>cityStart);
 const citySetup=citySource.slice(cityStart,cityEnd);
 const start=[100.5018,13.7445], authored=[[100.5019,13.7446],[100.5044,13.7454],[100.5065,13.746]];
 const unsafeClick=[100.5096,13.7468];
-function app(width,{historical=false,city='bangkok'}={}){
-    const writes=[],commands=[],mapSources=[],focusLog=[];let active=null,hit=null;
+function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}={}){
+    const writes=[],commands=[],mapSources=[],focusLog=[];let active=null,hit=null,onResume=false,modalOn=!!resumeCase.modal;
     class Elem{
-        constructor(name){this.name=name;this.attrs={};this.dataset={};this.style={};this.hidden=false;this.children=new Map();this.classList={toggle(){},contains(){return false;}};this.textContent='';}
+        constructor(name){this.name=name;this.attrs={};this.dataset={};this.style={};this.hidden=false;this.isConnected=true;this.scrollTop=0;this.children=new Map();this.classList={toggle(){},contains(){return false;}};this.textContent='';}
         focus(){active=this;focusLog.push(this.name);}
-        closest(){return null;}
+        getClientRects(){return this.visible()?[this.getBoundingClientRect()]:[];}
+        getBoundingClientRect(){return {top:240,left:10,width:44,height:44};}
+        visible(){return this.isConnected&&!this.hidden&&!this.inert&&(this.visibleInLayout?.()??true);}
+        closest(selector){
+            if(selector==='[hidden],[inert]'&&!this.visible())return this;
+            if(selector==='button,a'&&this.tag==='button')return this;
+            return null;
+        }
         contains(e){return e===this||[...this.children.values()].some(x=>x.contains(e));}
         querySelector(s){return this.children.get(s)??null;}
         querySelectorAll(){return [];}
@@ -44,13 +57,30 @@ function app(width,{historical=false,city='bangkok'}={}){
     }
     const surface=new Elem('Canvas'),options=new Elem('Track options'),option=new Elem('Elevation option'),
         inspector=new Elem('Inspector'),optionsTrigger=new Elem('Options'),blueprintCard=new Elem('Paused track'),pauseResume=new Elem('Resume track'),
-        discardBtn=new Elem('Discard draft'), rootUI=new Elem('Game'),dockStop=new Elem('Stop'),dockTrack=new Elem('Track'),
+        discardBtn=new Elem('Discard draft'), rootUI=new Elem('Game'),
         modeHint=new Elem('Mode hint'),mapHint=new Elem('Map hint'),mapActions=new Elem('Map actions');
-    rootUI.children.set('button[data-dock-tool="draw-track"]',dockTrack);
-    rootUI.querySelectorAll=q=>q==='[data-dock-tool]'?[dockStop,dockTrack]:[];
-    dockStop.dataset.dockTool='place-station';dockTrack.dataset.dockTool='draw-track';
     options.children.set('button:not(:disabled)',option);
     mapActions.children.set('[data-map-options]',optionsTrigger);
+    optionsTrigger.tag=pauseResume.tag='button';
+    optionsTrigger.visibleInLayout=()=>ctx.mode==='draw-track'&&!ctx.panelOpen&&!resumeCase.hiddenOptions;
+    pauseResume.visibleInLayout=()=>!blueprintCard.hidden&&ctx.panelOpen&&!inspector.inert;
+    const external=new Elem('Layers');
+    Object.defineProperty(inspector,'hidden',{
+        get(){return this.nowHidden??false;},
+        set(yes){
+            this.nowHidden=yes;
+            if(yes&&active===pauseResume)active=body;
+            if(!yes||!onResume)return;
+            if(resumeCase.outsideAfter)external.focus();
+            if(resumeCase.replaceMap)ctx.map={...ctx.map};
+            if(resumeCase.replaceOptions)mapActions.children.set('[data-map-options]',new Elem('Replacement Options'));
+            if(resumeCase.unreadyAfter)rootUI.dataset.mapReady='false';
+            if(resumeCase.detachOptions)optionsTrigger.isConnected=false;
+            if(resumeCase.detachOpener)pauseResume.isConnected=false;
+            if(resumeCase.lateModal)modalOn=true;
+            if(resumeCase.newSource)layerSource={};
+        }
+    });
     blueprintCard.children.set('p',new Elem('Paused draft state'));
     blueprintCard.children.set('[data-blueprint-resume]',pauseResume);
     blueprintCard.children.set('[data-blueprint-discard]',discardBtn);
@@ -72,12 +102,13 @@ function app(width,{historical=false,city='bangkok'}={}){
         }
         return node;
     };
-    const document={body,createElement,get activeElement(){return active;},querySelector:s=>
-        s==='[data-draft-handle]'?handlePicker:s.includes('dialog[open]')?dialogs.find(n=>n.open)??null:null,
+    const document={body,createElement,hasFocus:()=>true,visibilityState:'visible',get activeElement(){return active;},querySelector:s=>
+        s==='[data-draft-handle]'?handlePicker:s.includes('dialog[open]')?dialogs.find(n=>n.open)??(modalOn?external:null):null,
         getElementById:s=>s==='construction-options'?options:null,addEventListener(k,callback){if(k==='keydown')document.keys=callback;}};
-    const noop=()=>{};
-    const ctx={practiceMarkers:[],Element:Elem,document,title,icon:()=>'',CITY:{name:city==='bangkok'?'Bangkok':'New York'},ACTIVE_CITY:city,handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
-        map:{getLayer:()=>true,getSource:()=>true,getCanvas:()=>surface,
+    const noop=()=>{};let layerSource={};
+    rootUI.dataset.mapReady=resumeCase.unready?'false':'true';
+    const ctx={practiceMarkers:[],Element:Elem,HTMLButtonElement:Elem,document,title,icon:()=>'',CITY:{name:city==='bangkok'?'Bangkok':'New York'},ACTIVE_CITY:city,handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
+        map:{getLayer:()=>true,getSource:()=>layerSource,getCanvas:()=>surface,
             setFeatureState:(key,value)=>mapSources.push([String(key.id),value.selected]),
             project:coords=>({x:coords[0]*1e5,y:coords[1]*1e5}),queryRenderedFeatures:(_point,{layers})=>
                 hit&&layers.includes('stations-points')?[{source:'stations',properties:{id:hit}}]:[]},
@@ -88,11 +119,11 @@ function app(width,{historical=false,city='bangkok'}={}){
         constructionBtn:new Elem('Build'),plannerBtn:new Elem('Journey'),analyticsBtn:new Elem('Network'),
         buildTrackBtn:new Elem('Build tracks'),buildStationBtn:new Elem('Place station'),deleteBtn:new Elem('Remove'),
         matchMedia:query=>({matches:query.includes('min-width:901px')?width>=901:query.includes('min-width:1100px')?width>=1100:width<=700}),
-        requestAnimationFrame:noop,blueprintMemory:new BlueprintMemory(),blueprintCard,
+        requestAnimationFrame:noop,getComputedStyle:node=>({visibility:node.style.visibility??'visible'}),blueprintMemory:new BlueprintMemory(),blueprintCard,
         dockItem:(button,label,_icon,click)=>{button.name=label;button.onclick=click;},
         setPlaying:value=>{ctx.isPlaying=value;commands.push({type:value?'START':'PAUSE'});},
         STARTER_LOCAL_TRAINS:2,STATION_BUILD_COST:25_000_000,SNAP_THRESHOLD:14,stationsToggle:{checked:false},tracksToggle:{checked:true},demandToggle:{checked:false},
-        RUSH_MODE:false,rushStarted:false,ARL_MODE:historical,CAREER_MODE:false,NYC_MODE:city==='new-york',finder:null,suppressSave:false,ordinaryResetComplete:false,manualSaveKey:()=>false,
+        RUSH_MODE:!!resumeCase.rush,rushStarted:false,ARL_MODE:historical,CAREER_MODE:career,NYC_MODE:city==='new-york',finder:null,suppressSave:false,ordinaryResetComplete:false,manualSaveKey:()=>false,
         blueCorridorCard:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,modeHint,mapHint,
         editTrackDraft,normalizeProgress,updateCostDisplay:noop,startNycConstructionSurvey:noop,updateProgressDisplay:noop,refreshTrackSpeeds:noop,refreshSix:noop,
         storeLayout:()=>writes.push({lines:ctx.lines.features.length,stations:ctx.stations.features.length}),
@@ -103,22 +134,38 @@ function app(width,{historical=false,city='bangkok'}={}){
         nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,buildMethod:'tbm',elevation:-21,trackCount:'single',
         simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,pendingFareReset:undefined,costDisplay:null};
     const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','formatCurrency','updateDrawingUIState','draftOptionsOpen',
-        'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
+        'updateDraftOptionsToggle','canTransferCanvasFocus','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork','cityHasUnfinishedTrack',
         ...(historical?['setSelectedLine']:[])].map(get);
-    const code=ts.transpile([part('const HIDDEN_STOP_LAYER_HINT=','function stationPlacementHint('),...fn,dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,'const c={hasUnfinishedTrack:cityHasUnfinishedTrack};',citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
+    const code=ts.transpile([part('const HIDDEN_STOP_LAYER_HINT=','function stationPlacementHint('),...fn,visibleLayerControl.toString(),dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,optionsClick,'const c={hasUnfinishedTrack:cityHasUnfinishedTrack};',citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
         'globalThis.actions={useTool,onMapClick,dismissInspector,setLeftPanelMode,undo:handleUndoPointClick,clear:handleCancelDrawClick,show:showPanel,enterRemove:()=>setMode(mode==="delete"?"none":"delete")};'].join('\n'),
         {target:ts.ScriptTarget.ES2022});
     vm.runInNewContext(code,ctx);
-    const api=ctx.actions;
-    return {ctx,api,commands,writes,mapSources,focusLog,stop:dockStop,track:dockTrack,editDock:ctx.editDock,
+    const api=ctx.actions,[mountedStop,mountedTrack]=ctx.editDock;
+    rootUI.children.set('button[data-dock-tool="draw-track"]',mountedTrack);
+    rootUI.querySelectorAll=q=>q==='[data-dock-tool]'?[mountedStop,mountedTrack]:[];
+    mountedTrack.tag='button';
+    return {ctx,api,commands,writes,mapSources,focusLog,stop:mountedStop,track:mountedTrack,editDock:ctx.editDock,
+        repeatCurrent(key){
+            const target=active,event={key,repeat:true,isTrusted:true,target,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+            document.keys(event);
+            // Model an already-delivered follow-on click only; browser repeat generation is not asserted.
+            if(!event.defaultPrevented&&target?.tag==='button'&&[optionsTrigger,mountedTrack].includes(target)&&target.visible())
+                target.onclick?.({isTrusted:true,detail:0,currentTarget:target});
+        },
         press(key){
             surface.focus();
             const event={key,isTrusted:true,target:surface,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
             document.keys(event);return event.defaultPrevented;
         },
         click(coords,hitId){hit=hitId??null;api.onMapClick({point:ctx.map.project(coords),lngLat:{lng:coords[0],lat:coords[1]}});hit=null;},
-        resume:()=>pauseResume.onclick(), discard:()=>discardBtn.onclick(),arm:index=>{handlePicker.value=String(index);handlePicker.onchange();},
+        resume(input){
+            if(input)(resumeCase.outsideBefore?external:pauseResume).focus();
+            if(resumeCase.missingOptions)mapActions.children.delete('[data-map-options]');
+            onResume=true;
+            pauseResume.onclick(input?{...input,currentTarget:resumeCase.wrongTarget?external:pauseResume}:undefined);
+            onResume=false;
+        }, discard:()=>discardBtn.onclick(),arm:index=>{handlePicker.value=String(index);handlePicker.onchange();},
         draft(){return JSON.parse(JSON.stringify({points:ctx.drawingLinePoints,undo:ctx.draftUndo,redo:ctx.draftRedo,move:ctx.moveDraftHandle,
             buildMethod:ctx.buildMethod,elevation:ctx.elevation,trackCount:ctx.trackCount}));},
         openCity(){ctx.cityWitness.city.onclick();return ctx.cityWitness.dialog;},
@@ -307,3 +354,64 @@ for(const [city,pack] of [['bangkok',blueCorridorLayout()],['new-york',nycCorrid
         }
     });
 }
+
+function authoredTown(width,city,career=false,resumeCase={}){
+    const f=app(width,{city,career,resumeCase}),pack=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    f.ctx.lines.features=pack.lines;f.ctx.stations.features=pack.stations;
+    f.api.useTool('draw-track');
+    for(const station of pack.stations.slice(0,3))f.click(station.geometry.coordinates,station.id);
+    f.api.undo();f.arm(1);
+    const before=f.draft();
+    assert.equal(before.points.length,2);assert.equal(before.redo.length,1);assert.equal(before.move,1);
+    f.api.setLeftPanelMode('route-details');
+    f.api.useTool('draw-track');
+    assert.equal(f.focus(),'Resume track');
+    return {f,before};
+}
+
+for(const city of ['bangkok','new-york'])for(const width of [390,768,900,901,1120])for(const career of [false,true]){
+    test(`keyboard Resume uses the safe existing action: ${city}, ${width}px, ${career?'Career':'Sandbox'}`,()=>{
+        const {f,before}=authoredTown(width,city,career),budget=f.budget();
+        f.resume({isTrusted:true,detail:0});
+        assert.equal(f.focus(),width<901?'Options':'Elevation option');
+        assert.deepEqual(f.draft(),before);
+        if(width<901){
+            assert.equal(f.ctx.panelOpen,false);
+            f.repeatCurrent(career?' ':'Enter');
+            assert.equal(f.focus(),'Track options');
+            assert.equal(f.ctx.panelOpen,true);
+            f.repeatCurrent('Enter');
+            f.repeatCurrent(' ');
+        }
+        assert.equal(f.ctx.mode,'draw-track');
+        assert.deepEqual(f.draft(),before);
+        assert.equal(f.budget(),budget);
+        assert.deepEqual([f.commands,f.writes],[[],[]]);
+    });
+}
+
+test('compact Resume retains pointer/protected behavior and skips the handoff when ownership is lost',()=>{
+    const keyboard={isTrusted:true,detail:0};
+    for(const flag of ['outsideBefore','outsideAfter','wrongTarget','unready','unreadyAfter','replaceMap','replaceOptions',
+        'detachOptions','detachOpener','missingOptions','newSource','hiddenOptions','modal','lateModal']){
+        const {f,before}=authoredTown(390,'bangkok',false,{[flag]:true});
+        f.resume(keyboard);
+        assert.notEqual(f.focus(),'Track',flag);
+        assert.notEqual(f.focus(),'Options',flag);
+        if(flag.startsWith('outside'))assert.equal(f.focus(),'Layers',flag);
+        assert.deepEqual(f.draft(),before);
+        assert.deepEqual([f.commands,f.writes],[[],[]],flag);
+    }
+    const pointer=authoredTown(390,'bangkok');
+    pointer.f.resume({isTrusted:true,detail:1});
+    assert.equal(pointer.f.focus(),'Track');
+    assert.deepEqual(pointer.f.draft(),pointer.before);
+    const rush=authoredTown(390,'bangkok',false,{rush:true});
+    rush.f.resume(keyboard);
+    assert.equal(rush.f.focus(),'Track');
+    assert.deepEqual(rush.f.draft(),rush.before);
+    const arl=app(390,{historical:true});
+    arl.resume(keyboard);
+    assert.equal(arl.ctx.mode,'none');
+    assert.equal(arl.focus(),'Track','retains the unmounted ARL binding behavior for direct invocation');
+});

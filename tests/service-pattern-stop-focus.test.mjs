@@ -100,7 +100,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
  vm.runInNewContext(mapProgram,mapCtx);
  const map=new mapCtx.MapModel();
  Object.assign(map,{camera,center:[...base],pitch:0,bearing:0,scale:25000,scaleMin:1700,scaleMax:370000,canvas:{clientWidth:size[0],clientHeight:size[1]},
- getLayer:()=>true,getSource:id=>id==='stations',setFeatureState:(t,s)=>state.push([t,s]),draw:noop});
+ getLayer:()=>true,getSource:id=>id==='stations'||id==='lines',setFeatureState:(t,s)=>state.push([t,s]),draw:noop});
  map.canvas.addEventListener=(k,f)=>keys.set(k,f);
  vm.runInNewContext(keyboard,mapCtx);mapCtx.installKeys.call(map);
  const resize=map.resize.bind(map);map.resize=()=>{resizeCalls.push(1);return resize();};
