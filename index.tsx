@@ -31,6 +31,7 @@ import {rushFrequencyMessage,rushFrequencyRecovery} from './rush-recovery';
 import maplibregl from 'maplibre-gl';
 import { SchematicMap } from './schematic-map';
 import {captureMapView,type MapView} from './map-handoff';
+import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
@@ -128,6 +129,7 @@ type ServiceStats={active:number;retiring:number;headway?:number|null;platformWa
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
 let routePanelSignature = '';
+let renderedServiceId:number|string|null=null;
 let mapQueueSignature = '';
 let fleetChangeMessage = '';
 
@@ -200,6 +202,7 @@ let mapPrice:HTMLElement;
 let quickFinish:HTMLButtonElement;
 let quickUndo:HTMLButtonElement;
 let selectedStationId:number|string|null=null;
+let stationService:StationServiceContext<Feature<Point>>|null=null;
 let panelOpen=false;
 let stationSignature='';
 let finder:ReturnType<typeof createStationFinder>;
@@ -783,6 +786,10 @@ function updateSimulationNetwork(persist = true, additive = false) {
     refreshSix();
     inspectorWatch='';watchInspector();
     if (selectedLineId && !lines.features.some(line => line.id === selectedLineId)) setSelectedLine(null);
+    if(stationService&&!stationServiceStop()){
+        clearStationService();
+        if(leftPanelMode==='route-details')renderRouteDetailsPanel();
+    }
     renderFirstService();
 }
 
@@ -893,6 +900,43 @@ function showPanel(open:boolean){
     }
 }
 
+function selectStationForInspection(id:Feature<Point>['id']|null){
+    if(map?.getSource('stations')){
+        if(selectedStationId!==null&&selectedStationId!==id)map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
+        if(id!==null&&id!==undefined)map.setFeatureState({source:'stations',id},{selected:true});
+    }
+    selectedStationId=id??null;
+}
+
+function stationServiceStop(){
+    return activeStationService(stationService,stations.features,selectedStationId,selectedLineId);
+}
+
+function clearStationService(keepStation=false){
+    if(!stationService)return false;
+    if(!keepStation&&selectedStationId===stationService.stationId)selectStationForInspection(null);
+    stationService=null;
+    delete uiContainer.dataset.stationDrilldown;
+    return true;
+}
+
+function focusStationServiceReturn(){
+    const back=routeDetailsPanel.querySelector<HTMLButtonElement>('[data-station-return]');
+    if(!back)return;
+    // The panel was hidden during the generic scroll reset; reveal the focus target now.
+    routeDetailsPanel.scrollTop=0;
+    back.focus({preventScroll:true});
+}
+
+function dismissInspector(){
+    const restore=stationService&&leftPanelContainer.contains(document.activeElement);
+    showPanel(false);
+    if(restore){
+        const dock=uiContainer.querySelector<HTMLButtonElement>('#service-dock');
+        (dock&&visibleLayerControl(dock)?dock:map?.getCanvas())?.focus({preventScroll:true});
+    }
+}
+
 function renderStationDetails(){
     if(!stationDetailsPanel)return;
     const station=stations.features.find(f=>f.id===selectedStationId);
@@ -931,8 +975,7 @@ function renderStationDetails(){
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=()=>{
             const near=nearby[Number(btn.dataset.nearbyStation)]?.x;
             if(near?.id===undefined||!map?.getSource('stations'))return;
-            map.setFeatureState({source:'stations',id:station.id},{selected:false});
-            selectedStationId=near.id;map.setFeatureState({source:'stations',id:near.id},{selected:true});
+            selectStationForInspection(near.id);
             watchInspector();renderStationDetails();stationDetailsPanel.scrollTop=0;
         });
         stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
@@ -941,7 +984,15 @@ function renderStationDetails(){
             setLeftPanelMode('journey-planner');renderJourneyPlannerPanel();finder.open('destination');
         };
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach(button=>button.onclick=()=>{
-            setLeftPanelMode('route-details');setSelectedLine(Number(button.dataset.stationService));
+            if(selectedStationId!==station.id||!stations.features.includes(station))return;
+            const serviceId=Number(button.dataset.stationService);
+            if(!lines.features.some(line=>line.id===serviceId))return;
+            stationService=stationServiceContext(station,serviceId);
+            if(!stationService)return;
+            uiContainer.dataset.stationDrilldown='true';
+            setLeftPanelMode('route-details',true);
+            setSelectedLine(serviceId,true);
+            focusStationServiceReturn();
         });
     }
     watchInspector();renderLiveInspector();
@@ -976,14 +1027,15 @@ function renderMapActions(){
     uiContainer.appendChild(mapActions);
 }
 
-function setLeftPanelMode(newMode: LeftPanelMode) {
+function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
+    const cleared=!fromStation&&clearStationService(newMode==='station-details');
     if(leftPanelMode===newMode&&(newMode!=='construction'||mode==='draw-track')){
-        showPanel(true);if(newMode==='journey-planner')resumeTripView();return;
+        showPanel(true);
+        if(cleared&&newMode==='route-details')renderRouteDetailsPanel();
+        if(newMode==='journey-planner')resumeTripView();
+        return;
     }
-    if(newMode!=='station-details'&&selectedStationId!==null){
-        if(map?.getSource('stations'))map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
-        selectedStationId=null;
-    }
+    if(newMode!=='station-details'&&!fromStation)selectStationForInspection(null);
     const changedWorkspace=leftPanelMode!==newMode;
     if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
     if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner'){tripRefreshFocus=false;hideTripMap();}
@@ -1261,8 +1313,9 @@ function setPlaying(play: boolean) {
 
 // --- ANALYTICS & JOURNEY PLANNER ---
 
-function setSelectedLine(lineId: number | string | null) {
+function setSelectedLine(lineId: number | string | null, fromStation=false) {
     if (!map?.getLayer('lines-main')) return;
+    if(!fromStation)clearStationService();
     if (selectedLineId) {
         map.setFeatureState({ source: 'lines', id: selectedLineId }, { selected: false });
     }
@@ -1476,9 +1529,7 @@ function onMapClick(e: any) {
     if(mode==='none'){
         const stop=stationsToggle?.checked?nearestBuildStation(e.point):undefined;
         if(stop?.id!==undefined){
-            if(selectedStationId!==null&&selectedStationId!==stop.id)map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
-            selectedStationId=stop.id;
-            map.setFeatureState({source:'stations',id:stop.id},{selected:true});
+            selectStationForInspection(stop.id);
             setLeftPanelMode('station-details');renderStationDetails();return;
         }
         const lineFeatures = map.queryRenderedFeatures(e.point, { layers: ['lines-main','lines-depth','lines-speed'].filter(id=>map.getLayer(id)) });
@@ -1762,6 +1813,8 @@ function handleImportScenario() {
 }
 
 function loadScenario(scenario: Layout, restoring = false) {
+    // Stop ids can be reused by a replacement layout.
+    const hadStationService=clearStationService();
     // Clear existing network
     lines.features = [];
     stations.features = [];
@@ -1781,6 +1834,7 @@ function loadScenario(scenario: Layout, restoring = false) {
     updateDataSource('stations', stations);
     updateSimulationNetwork(!restoring);
 
+    if(hadStationService&&leftPanelMode==='route-details')renderRouteDetailsPanel();
     if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
 }
 
@@ -1858,11 +1912,11 @@ function renderRush(){
             write('[data-rush-study-slots]',trial.served+'/'+trial.scheduled+' slots ran');
             write('[data-rush-study-arrived]',trial.arrived+'/'+RUSH_RIDERS+' on time');
             write('[data-rush-study-share]',(100*trial.rail/RUSH_COHORT).toFixed(1)+'% rail');
-            write('[data-rush-study-cash]',formatLedger(study.closingCents/100)+' estimated closing cash');
+            write('[data-rush-study-cash]',!study.coversCosts&&study.closingCents>=0?'The tested balance would finish below $0.':formatLedger(study.closingCents/100)+' estimated closing cash');
             write('[data-rush-study-target]',study.clearsTargets?'Test met all goals':'Test missed a goal');
             const extra=alternative.arrived-trial.arrived,net=alternative.netCents-trial.netCents;
             const example=study.capital>0?
-                `A second train at the same interval served ${extra} more on time. ${study.alternativeClosingCents>=0?'It costs $18M to add.':'Your opening cash would not cover both the purchase and the tested run.'}`:
+                `A second train at the same interval served ${extra} more on time. ${study.alternativeCoversCosts?'It costs $18M to add.':'Your opening cash would not cover both the purchase and the tested run.'}`:
                 trial.arrived===alternative.arrived?
                     'Three- and six-minute slots both delivered 147 riders with one train. Requesting more slots did not move more people on time.':
                     `With the same fleet, ${alternative.interval/60}-minute slots served ${Math.abs(extra)} ${extra>0?'more':'fewer'} on time, with ${formatLedger(Math.abs(net)/100)} ${net>0?'less':'more'} operating loss.`;
@@ -2228,12 +2282,32 @@ function renderFareComparison(container:HTMLElement){
 function renderRouteDetailsPanel() {
     const container = routeDetailsPanel;
     const line = lines.features.find(f => f.id === selectedLineId);
-    const lineSignature = JSON.stringify([selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length])]);
+    const returnStop=stationServiceStop();
+    // Imports can replace every feature without changing IDs or vertex counts.
+    const lineSignature = JSON.stringify([simulationRevision, selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length]),returnStop?.id,returnStop?.properties.name]);
+    let restoreSelector:string|undefined;
+    const restoreServiceFocus=()=>{
+        if(!restoreSelector||!panelOpen||leftPanelMode!=='route-details')return;
+        const target=container.querySelector<HTMLElement>(restoreSelector);
+        const fallback=container.querySelector<HTMLElement>('select[aria-label="Choose a line"]')??
+            container.querySelector<HTMLElement>('.operations-heading h3');
+        (target&&!target.matches(':disabled,[hidden]')?target:fallback)?.focus({preventScroll:true});
+    };
     if (lineSignature !== routePanelSignature) {
         routePanelSignature = lineSignature;
+        const focused=container.ownerDocument.activeElement;
+        if(focused&&container.contains(focused))restoreSelector=[
+            'select[aria-label="Choose a line"]','select[aria-label="Departure interval"]',
+            'button[data-fleet="-1"]','button[data-fleet="1"]','button[data-express-action]',
+            'button[data-station-return]','button[data-fit-city]','[data-map-ridership]','[data-fare-policy]',
+            '.departure-log > summary','.fare-comparison > summary',
+        ].find(selector=>focused.matches(selector))??'select[aria-label="Choose a line"]';
+        const historyWasOpen=renderedServiceId===selectedLineId&&container.querySelector<HTMLDetailsElement>('.departure-log')?.open;
+        renderedServiceId=selectedLineId;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
-            <div class="operations-heading"><small>DISPATCH DESK</small><h3>Service control</h3></div>
+            <div class="operations-heading"><small>DISPATCH DESK</small><h3 tabindex="-1">Service control</h3></div>
+            ${returnStop?`<button type="button" class="sf-plan" data-station-return>Back to ${escapeHtml(returnStop.properties.name)}</button>`:''}
             ${options ? `<label class="fleet-picker route-chooser">Route <select aria-label="Choose a line"><option value="">All routes</option>${options}</select></label>
             <button type="button" class="sf-plan sf-fit" data-compact-fit="true" data-fit-city>${line?`Fit ${escapeHtml(serviceName(line))} on map`:'Fit built network on map'}</button><p class="mode-hint" data-fit-service-status role="status"></p>` :
               '<p class="mode-hint">Build a line linking two stations to start a service.</p>'}
@@ -2297,6 +2371,25 @@ function renderRouteDetailsPanel() {
             <div class="list-item total"><span>Arrivals using this line today</span><strong data-line-riders></strong></div>
             <h4>Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
         `;
+        const back=container.querySelector<HTMLButtonElement>('[data-station-return]');
+        if(back)back.onclick=()=>{
+            if(!stationServiceStop()){
+                clearStationService();renderRouteDetailsPanel();
+                container.querySelector<HTMLSelectElement>('.route-chooser select')?.focus({preventScroll:true});
+                return;
+            }
+            const serviceId=selectedLineId;
+            setLeftPanelMode('station-details');
+            const chip=[...stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]')]
+                .find(button=>button.dataset.stationService===String(serviceId));
+            (chip??stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan'))?.focus({preventScroll:true});
+        };
+        const history=container.querySelector<HTMLDetailsElement>('.departure-log');
+        if(history&&historyWasOpen)history.open=true;
+        // Guard even the short window before the worker acknowledges a replacement.
+        const displayedId=line?.id,displayedExpress=Boolean(line?.properties.sharedWith);
+        const currentService=()=>
+            displayedId!==undefined&&displayedId===selectedLineId?lines.features.find(f=>f.id===displayedId):undefined;
         const fleetCard=container.querySelector('.fleet-card');
         if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
         if(line){
@@ -2306,7 +2399,7 @@ function renderRouteDetailsPanel() {
             attachLineWorkspaces(container,calls.map(station=>({label:String(station.properties.name),use:()=>{
                 if(station.id===undefined||!map)return;
                 if(!stationsToggle.checked){stationsToggle.checked=true;handleLayerToggle();}
-                selectedStationId=station.id;map.setFeatureState({source:'stations',id:station.id},{selected:true});
+                selectStationForInspection(station.id);
                 setLeftPanelMode('station-details');renderStationDetails();
                 const [lng,lat]=station.geometry.coordinates;const phone=matchMedia('(max-width:700px)').matches;
                 requestAnimationFrame(()=>{map.resize?.();map.fitBounds(new maplibregl.LngLatBounds([lng-.01,lat-.007],[lng+.01,lat+.007]),{padding:phone?{top:60,bottom:255,left:32,right:30}:{top:90,bottom:105,left:385,right:48},duration:0,retainPadding:false,maxZoom:15});});
@@ -2325,15 +2418,24 @@ function renderRouteDetailsPanel() {
             invalidateTrip();
         };
         const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Choose a line"]');
-        if (picker) picker.onchange = () => setSelectedLine(picker.value ? Number(picker.value) : null);
+        if (picker) picker.onchange = () => {
+            const restore=document.activeElement===picker;
+            setSelectedLine(picker.value ? Number(picker.value) : null);
+            if(restore)container.querySelector<HTMLSelectElement>('.route-chooser select')?.focus({preventScroll:true});
+        };
         const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');
-        if(line&&expressAction)expressAction.onclick=()=>line.properties.sharedWith?removeExpress(line):createExpress(line);
+        if(line&&expressAction)expressAction.onclick=()=>{
+            const current=currentService();
+            if(!current||expressAction.disabled||Boolean(current.properties.sharedWith)!==displayedExpress)return;
+            if(displayedExpress)removeExpress(current);else createExpress(current);
+        };
         const intervalPicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
         if(intervalPicker&&line)intervalPicker.onchange=()=>{
-            changeInterval(line,Number(intervalPicker.value));
+            const current=currentService();
+            if(current&&!intervalPicker.disabled)changeInterval(current,Number(intervalPicker.value));
         };
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
-            btn.onclick=()=>{if(line&&!btn.disabled)changeFleet(line,Number(btn.dataset.fleet));};
+            btn.onclick=()=>{const current=currentService();if(current&&!btn.disabled)changeFleet(current,Number(btn.dataset.fleet));};
         }
     }
     renderLiveInspector();
@@ -2373,7 +2475,7 @@ function renderRouteDetailsPanel() {
     const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');
     if(fit)fit.onclick=()=>requestAnimationFrame(fitServiceOnMap);
     updateFundingDisplay();
-    if (!line) return;
+    if (!line) {restoreServiceFocus();return;}
     const stationsByCoordinate=new Map(stations.features.map(s=>[s.geometry.coordinates.join(','),s]));
     const localStops=[...new Set(line.geometry.coordinates.map(c=>stationsByCoordinate.get(c.join(','))).filter(Boolean))];
     const stationsOnLine=line.properties.sharedWith&&localStops.length>=3?[localStops[0],localStops[localStops.length-1]]:localStops;
@@ -2442,6 +2544,7 @@ function renderRouteDetailsPanel() {
         queues.innerHTML = rows;
         queues.setAttribute('data-rendered', rows);
     }
+    restoreServiceFocus();
 }
 
 let cohortMapRequest=0,cohortOverlayActive=false;
@@ -2703,15 +2806,16 @@ function renderUI() {
             if(!stop||!map?.getSource('stations')||mode!=='none')return;
             if(purpose==='inspect'){
                 if(!stationsToggle.checked){stationsToggle.checked=true;handleLayerToggle();}
-                if(selectedStationId!==null&&selectedStationId!==id)map.setFeatureState({source:'stations',id:selectedStationId},{selected:false});
-                selectedStationId=id;map.setFeatureState({source:'stations',id},{selected:true});
+                const alreadySelected=selectedStationId===id;
+                selectStationForInspection(id);
                 setLeftPanelMode('station-details');renderStationDetails();
                 const [lng,lat]=stop.geometry.coordinates;
                 requestAnimationFrame(()=>{
+                    if(selectedStationId!==id||!panelOpen||leftPanelMode!=='station-details'||!stations.features.includes(stop))return;
                     map.resize?.();
                     const compact=matchMedia('(max-width:1099px)').matches;
                     const padding=compact?{top:62,bottom:Math.min(230,Math.round(innerHeight*.31)),left:24,right:54}:{top:90,bottom:95,left:345,right:45};
-                    map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
+                    if(!alreadySelected)map.fitBounds(new maplibregl.LngLatBounds([lng-.008,lat-.005],[lng+.008,lat+.005]),{
                         padding,duration:0,retainPadding:false,maxZoom:15});
                     stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')?.focus({preventScroll:true});
                 });
@@ -2740,7 +2844,7 @@ function renderUI() {
     closePanel.onpointerdown=()=>{closePressed=true;};
     closePanel.onpointercancel=()=>{closePressed=false;};
     closePanel.onclick=event=>{
-        if(event.detail===0||closePressed)showPanel(false);
+        if(event.detail===0||closePressed)dismissInspector();
         closePressed=false;
     };
     leftPanelContainer.appendChild(closePanel);
@@ -3096,7 +3200,12 @@ function renderUI() {
     const trackBtn=document.createElement('button');trackBtn.dataset.dockTool='draw-track';
     dockItem(trackBtn,'Track','<path d="M7 3 5 21M17 3l2 18M5 6h14M5 12h14M4 18h16"/>',()=>useTool('draw-track'));
     const serviceBtn=document.createElement('button');serviceBtn.id='service-dock';
-    dockItem(serviceBtn,'Service','<path d="M4 8h16m-5-4 5 4-5 4M20 16H4m5-4-5 4 5 4"/>',()=>leftPanelMode==='route-details'?showPanel(!panelOpen):setLeftPanelMode('route-details'));
+    dockItem(serviceBtn,'Service','<path d="M4 8h16m-5-4 5 4-5 4M20 16H4m5-4-5 4 5 4"/>');
+    serviceBtn.onclick=event=>{
+        if(leftPanelMode!=='route-details'){setLeftPanelMode('route-details');return;}
+        const open=!panelOpen;showPanel(open);
+        if(open&&event.detail===0)focusStationServiceReturn();
+    };
     dockItem(layersTrigger,'Layers','<path d="m12 4 8 5-8 5-8-5 8-5Zm8 9-8 5-8-5m16 4-8 5-8-5"/>');
     uiContainer.appendChild(dock);
 
@@ -3160,7 +3269,7 @@ function renderUI() {
             target?.closest('input,select,textarea,[contenteditable]') ||
             document.querySelector('.modal-backdrop[style*="flex"]')) return;
         if (event.key === 'Escape' && mode !== 'none') { setMode('none'); return; }
-        if(event.key==='Escape'&&panelOpen){showPanel(false);return;}
+        if(event.key==='Escape'&&panelOpen){dismissInspector();return;}
         if (target?.closest('button,a')) return;
         if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2) {
             event.preventDefault(); handleFinishLineClick(); return;

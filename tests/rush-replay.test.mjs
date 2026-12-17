@@ -157,7 +157,7 @@ test('best closing cash comes from the full default sweep, never from imported g
     assert.equal(adviseRush(price.score,price.saved.plan,price.operations).priceShortCents,100);
     const reserve=capture(1,300,TRAIN_PURCHASE+60);
     const advice=adviseRush(reserve.score,reserve.saved.plan,reserve.operations);
-    assert.equal(advice.priceShortCents,0);assert.equal(advice.deficitCents,225);
+    assert.equal(advice.priceShortCents,0);assert.equal(advice.deficitCents,226);
 });
 
 test('coverage trace explains the measured edit, but no other setup or aggregate gets attributed',async()=>{

@@ -1,5 +1,7 @@
 // This is a small calibration table, not a prediction engine. Every row is
 // reproduced by the shipped worker test on the unedited three-stop corridor.
+// minOpeningCents is the first whole-cent opening balance whose actual
+// close is nonnegative. The rounded fare/cost ledger cannot tell us that.
 import {normalizeLayout} from './scenario-storage.ts';
 import {CORRIDOR,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,TRAIN_PURCHASE,rushNetworkKey,type RushOperations,type RushPlan,type RushScore} from './rush-hour.ts';
 
@@ -12,12 +14,12 @@ export function rushStarterLayout(){
 }
 const starterKey=rushNetworkKey(rushStarterLayout());
 export const RUSH_TRIALS=Object.freeze([
-    {fleet:1,interval:360,arrived:147,rail:148,served:5,scheduled:10,netCents:-18145},
-    {fleet:1,interval:180,arrived:147,rail:148,served:6,scheduled:22,netCents:-19385},
-    {fleet:1,interval:300,arrived:145,rail:148,served:4,scheduled:14,netCents:-13035},
-    {fleet:2,interval:360,arrived:440,rail:440,served:10,scheduled:10,netCents:-17077},
-    {fleet:2,interval:180,arrived:450,rail:450,served:12,scheduled:22,netCents:-19085},
-    {fleet:2,interval:300,arrived:448,rail:448,served:8,scheduled:14,netCents:-6225},
+    {fleet:1,interval:360,arrived:147,rail:148,served:5,scheduled:10,netCents:-18145,minOpeningCents:18146},
+    {fleet:1,interval:180,arrived:147,rail:148,served:6,scheduled:22,netCents:-19385,minOpeningCents:19386},
+    {fleet:1,interval:300,arrived:145,rail:148,served:4,scheduled:14,netCents:-13035,minOpeningCents:13036},
+    {fleet:2,interval:360,arrived:440,rail:440,served:10,scheduled:10,netCents:-17077,minOpeningCents:17077},
+    {fleet:2,interval:180,arrived:450,rail:450,served:12,scheduled:22,netCents:-19085,minOpeningCents:19085},
+    {fleet:2,interval:300,arrived:448,rail:448,served:8,scheduled:14,netCents:-6225,minOpeningCents:6226},
 ] as const);
 type Trial=(typeof RUSH_TRIALS)[number];
 const trialAt=(fleet:number,interval:number)=>RUSH_TRIALS.find(t=>t.fleet===fleet&&t.interval===interval);
@@ -42,16 +44,20 @@ export function adviseRush(score:RushScore,plan:RushPlan|undefined,observed:Rush
         return {kind:'unverified',reason:'unmatched'};
     const openingCents=openingCentsFor(plan.opening);
     if(!Number.isSafeInteger(openingCents))return {kind:'unverified',reason:'unmeasured'};
-    if(from===BEST_STARTER_RUSH_TRIAL&&score.passed&&openingCents+from.netCents>=0)
+    // The current worker result wins over the conservative estimate, even
+    // if a legacy save supplied a fractional-cent opening balance.
+    if(from===BEST_STARTER_RUSH_TRIAL&&score.passed)
         return {kind:'efficient',from};
     // An initial fleet lesson changes fleet only. The savings lesson keeps the
     // already-purchased two trains and changes only the requested slot interval.
     const trial=from.fleet===1?trialAt(2,from.interval)!:BEST_STARTER_RUSH_TRIAL;
     const capital=(trial.fleet-from.fleet)*TRAIN_PURCHASE;
     const nextOpeningCents=openingCents-capital*100,closingCents=nextOpeningCents+trial.netCents;
-    if(nextOpeningCents<0||closingCents<0)return {kind:'reserve',trial,capital,
-        deficitCents:Math.abs(Math.min(nextOpeningCents,closingCents)),priceShortCents:Math.max(0,-nextOpeningCents)};
-    if(trial.arrived<RUSH_RIDERS||trial.rail/RUSH_COHORT<RUSH_SHARE)return {kind:'unverified',reason:'unmatched'};
+    if(nextOpeningCents<trial.minOpeningCents)return {kind:'reserve',trial,capital,
+        deficitCents:trial.minOpeningCents-nextOpeningCents,priceShortCents:Math.max(0,-nextOpeningCents)};
+    // If the exact benchmark still failed despite enough reserve, don't ask
+    // the player to repeat the identical setup or claim it met every goal.
+    if(trial===from||trial.arrived<RUSH_RIDERS||trial.rail/RUSH_COHORT<RUSH_SHARE)return {kind:'unverified',reason:'unmatched'};
     return {kind:from.fleet===1?'fleet':'economy',from,recommended:{trial,capital,nextOpeningCents,closingCents}};
 }
 
@@ -65,14 +71,16 @@ export function previewRushSetup(plan:RushPlan){
     const closingCents=openingCents+trial.netCents;
     // A selected plan is already paid for. Only the alternative could buy a train.
     const capital=(alternative.fleet-trial.fleet)*TRAIN_PURCHASE;
-    const alternativeClosingCents=openingCents-capital*100+alternative.netCents;
-    return {trial,closingCents,
-        clearsTargets:trial.arrived>=RUSH_RIDERS&&trial.rail/RUSH_COHORT>=RUSH_SHARE&&closingCents>=0,
-        alternative,capital,alternativeClosingCents};
+    const alternativeOpeningCents=openingCents-capital*100;
+    const alternativeClosingCents=alternativeOpeningCents+alternative.netCents;
+    const coversCosts=openingCents>=trial.minOpeningCents;
+    return {trial,closingCents,coversCosts,
+        clearsTargets:trial.arrived>=RUSH_RIDERS&&trial.rail/RUSH_COHORT>=RUSH_SHARE&&coversCosts,
+        alternative,capital,alternativeClosingCents,alternativeCoversCosts:alternativeOpeningCents>=alternative.minOpeningCents};
 }
 
 export function rushStudyMatched(preview:NonNullable<ReturnType<typeof previewRushSetup>>,score:RushScore,ops:RushOperations|undefined,closing:number){
-    return score.done&&score.arrived===preview.trial.arrived&&score.rail===preview.trial.rail&&
+    return score.done&&score.passed===preview.clearsTargets&&score.arrived===preview.trial.arrived&&score.rail===preview.trial.rail&&
         score.rail+score.car+score.walk===RUSH_COHORT&&ops?.served===preview.trial.served&&
         ops?.scheduled===preview.trial.scheduled&&ops?.netCents===preview.trial.netCents&&
         Math.abs(Math.round(closing*100)-preview.closingCents)<=1;

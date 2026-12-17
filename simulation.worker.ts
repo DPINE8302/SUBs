@@ -133,6 +133,7 @@ function applyNycDataset(){
     const active=nycExpansionWanted&&nycExtended?nycExtended:nycBase;
     if(!active||active.demand===nycDemand)return;
     nycDemand=active.demand;nycGround=active.ground;nycDemandState='ready';
+    nycAccessCache.clear();
     DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
         type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
     }))};
@@ -508,6 +509,7 @@ self.onmessage = (e) => {
 // --- NETWORK & INITIALIZATION ---
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false) {
     clearJourneyCache();
+    nycAccessCache.clear();
     const oldLines=additive?{...simLines}:null;
     const oldQueues=additive?{...stationQueues}:null;
     // Topology is rebuilt first; runtime state is kept only if every existing
@@ -1054,12 +1056,28 @@ function spawnRush(){
         stationQueues[origin.id].push(passenger);
     }
 }
+// The packaged commute sample repeatedly uses the same tract centres. Their
+// exact nearest served stops and directional walk bounds depend on the network
+// and ground pack, not on fleet, departure interval, fare or simulation clock.
+type NycTractAccess={x:number;y:number;nearby:AccessStop[];directions:[AccessStop[]?,AccessStop[]?]};
+const nycAccessCache=new Map<number,NycTractAccess>();
+let cachedNycGround:typeof nycGround;
 function nycStationAccess(coords:number[],tract:number,egress:boolean){
     const ground=nycGround;
-    return ground?nearbyServedStops(coords).flatMap(stop=>{
+    if(cachedNycGround!==ground){nycAccessCache.clear();cachedNycGround=ground;}
+    if(!ground)return undefined;
+    let cached=nycAccessCache.get(tract);
+    if(!cached||cached.x!==coords[0]||cached.y!==coords[1]){
+        // The verified ground pack has at most 500 tracts. A defensive cap
+        // also prevents unexpected coordinates/indices from growing storage.
+        if(!cached&&nycAccessCache.size>=500)nycAccessCache.clear();
+        cached={x:coords[0],y:coords[1],nearby:nearbyServedStops(coords),directions:[]};
+        nycAccessCache.set(tract,cached);
+    }
+    return cached.directions[egress?1:0]??=cached.nearby.flatMap(stop=>{
         const meters=ground.access(tract,simStations[stop.id].coords,egress)??stop.meters;
         return Number.isFinite(meters)&&meters<=MAX_ACCESS_METERS?[{id:stop.id,meters}]:[];
-    }):undefined;
+    });
 }
 function queryNycCohort(q:{coords?:number[];homeId?:string;workId?:string;reverse?:boolean;request?:number}){
     if(!nycEnabled||!nycDemand){self.postMessage({type:'NYC_COHORT_RESULT',payload:{request:q.request,cohort:null}});return;}
