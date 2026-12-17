@@ -1412,3 +1412,86 @@ for(const city of ['bangkok','new-york'])test(city+' targeted Refresh restore de
     assert.equal(retry.reports.at(-1).options.preventScroll,true);
     assert.equal(retry.posts.length,2);
 });
+
+for(const city of ['bangkok','new-york'])test(city+' explicit keyboard Recheck hands only its own focus to the current rail check',{timeout:18000},async()=>{
+    const network=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    const origin=network.stations[1].geometry.coordinates,destination=network.stations.at(-2).geometry.coordinates;
+    const shape={origin,destination,dispatchRevision:1};
+    const progress=simTime=>({simTime,budget:5e9,fareCents:60});
+    const ask=engine(city,network);
+    ask.send('RESTORE_PROGRESS',progress(25200));
+    const first=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{...shape,request:21});
+    assert.ok(first.route?.legs.length);
+    async function actualStale(request,clock){
+        let release,loading;
+        const gate=new Promise(resolve=>{release=resolve;});
+        const requested=new Promise(resolve=>{loading=resolve;});
+        const cold=engine(city,network,async(url,packaged)=>{
+            assert.match(url.pathname,/walk/);loading();await gate;return packaged();
+        });
+        cold.send('RESTORE_PROGRESS',progress(clock-60));
+        const pending=cold('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{...shape,request});
+        await requested;
+        cold.send('RESTORE_PROGRESS',progress(clock));
+        release();
+        const reply=await pending;
+        assert.equal(reply.stale,true);assert.equal(reply.request,request);
+        return reply;
+    }
+    const initialStale=await actualStale(22,25260),retryStale=await actualStale(23,25320);
+    const recheckStale=await actualStale(24,25380);
+    ask.send('RESTORE_PROGRESS',progress(25380));
+    const next=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{...shape,request:24});
+    assert.equal(next.plannedAt,25380);
+    assert.equal(next.route.legs[0].fromStationId,2);assert.equal(next.route.legs.at(-1).toStationId,5);
+
+    const activate='[data-trip-replan]';
+    for(const state of ['owned','untrusted','pointer','different current target','hidden','closed','foreign already focused',
+                        'outside during pending paint','outside during final paint','HUD later','endpoint later','stale once','hidden spinner']){
+        const f=mountRefresh(city,network,first,{origin,destination});
+        f.start();f.receive(initialStale);f.receive(retryStale);
+        const button=f.btn(activate);
+        assert.ok(button,state);assert.equal(f.active,button,state);
+        if(state==='hidden')button.hidden=true;
+        if(state==='closed')f.f.panelOpen=false;
+        if(state==='foreign already focused')f.run.focus();
+        if(state==='outside during pending paint')f.duringRender(f.run);
+        if(state==='hidden spinner')f.hide('[data-trip-checking]');
+        const samePins=f.layers.get('journey-points');
+        button.onclick({
+            isTrusted:state!=='untrusted',detail:state==='pointer'?1:0,
+            currentTarget:state==='different current target'?f.run:button,
+        });
+        const takesOwnFocus=['owned','outside during final paint','HUD later','endpoint later','stale once'].includes(state);
+        const spinner=f.spinner();
+        assert.ok(spinner,state);
+        assert.deepEqual(f.posts.map(({type,payload})=>[type,payload.request]),[['PLAN_JOURNEY',22],['PLAN_JOURNEY',23],['PLAN_JOURNEY',24]],state);
+        assert.deepEqual(f.posts[2].payload,{...shape,request:24},state);
+        assert.deepEqual(f.layers.get('journey-points'),samePins,state);
+        assert.equal(f.active,takesOwnFocus?spinner:
+            state==='foreign already focused'||state==='outside during pending paint'?f.run:f.f.document.body,state);
+        f.receive(retryStale);
+        assert.equal(f.spinner(),spinner,'older real packet never repaints the current check');
+        if(state==='outside during final paint')f.duringRender(f.run);
+        if(state==='HUD later')f.run.focus();
+        if(state==='endpoint later')f.btn('#set-dest-btn').focus();
+        if(state==='stale once'){
+            f.receive(recheckStale);
+            assert.equal(f.active,f.spinner());assert.notEqual(f.active,spinner);
+            assert.deepEqual(f.posts[3].payload,{...shape,request:25});
+            const afterRetry=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.posts[3].payload);
+            f.receive(afterRetry);
+            assert.equal(f.active,f.refresh());assert.equal(f.posts.length,4);
+        }else{
+            f.receive(next);
+            const target=state==='owned'?f.refresh():
+                state==='endpoint later'?f.btn('#set-dest-btn'):
+                ['foreign already focused','outside during pending paint','outside during final paint','HUD later'].includes(state)?
+                    f.run:f.f.document.body;
+            assert.equal(f.active,target,state);
+            assert.equal(f.posts.length,3);
+        }
+        if(state==='owned'||state==='stale once')assert.equal(f.reports.at(-1).options.preventScroll,true);
+        assert.equal(f.layers.get('journey-route').features.length,1);
+    }
+});

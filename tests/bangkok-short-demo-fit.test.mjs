@@ -45,7 +45,9 @@ const program=new vm.Script(ts.transpile([
     part(app,'function loadScenario(', '// --- UI RENDERING'),
     part(app,'function showPanel(', 'function selectStationForInspection('),
     part(app,'function setPlaying(', 'function setPlayingFromHud('),
-    'globalThis.playDemo=startDemo;',
+    read('layers-focus.ts').slice(read('layers-focus.ts').indexOf('export function visibleLayerControl(')).replace('export function','function'),
+    'function bindControls(){'+part(app,'    const runDemoFromBuild=', '    const demoActions=')+'}',
+    'globalThis.playDemo=startDemo;globalThis.bindControls=bindControls;',
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 
 const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
@@ -55,8 +57,16 @@ const startProgress={simTime:25200,budget:5e9};
 const DEBIT=100_296_720.30799754;
 const selectorDock='.transit-dock',selectorCamera='[aria-label="Map camera"]';
 function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experience='sandbox',obstructed=false,
-        onStart,ready=true,budget=5e9,skipMeasured=false}){
-    const playBtn={style:{}},pauseBtn={style:{}},focus={id:'outside-focus'},messages=[],writes=[],fits=[],banners=[];
+        onStart,ready=true,budget=5e9,skipMeasured=false,worker:backend,hidePause=false}){
+    const focus={id:'outside-focus'},messages=[],writes=[],fits=[],banners=[],focusChanges=[];
+    class Button{
+        constructor(id,parent=null){this.id=id;this.parent=parent;this.style={};this.isConnected=true;this.disabled=false;this.hidden=false;}
+        getClientRects(){return this.hidden||this.style.display==='none'||this.closest('[hidden],[inert]')?[]:[{}];}
+        closest(){return this.hidden||this.parent?.hidden||this.parent?.inert?this.parent??this:null;}
+        focus(options){document.activeElement=this;focusChanges.push({id:this.id,options});}
+    }
+    const playBtn=new Button('Run'),pauseBtn=new Button('Pause');
+    pauseBtn.style.display='none';pauseBtn.hidden=hidePause;
     const phone=width<=700,short=width>=540&&phone&&height<=500;
     const values=new Map([[DRAFT_KEY,JSON.stringify({version:2,savedAt:1000,layout:{lines:[],stations:[]},progress:{...startProgress,budget}})],
         ['other-save','unchanged']]);
@@ -72,10 +82,15 @@ function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experienc
     const nodes=new Map([[selectorDock,dock],[selectorCamera,camera],['.subway-masthead',masthead],['.ap-utilities',utilities]]);
     const uiContainer={dataset:{panel:'open',inspector:'construction',mapReady:String(ready)},querySelector:selector=>
         nodes.has(selector)?{getBoundingClientRect:()=>nodes.get(selector)}:null};
-    const document={activeElement:focus,getElementById:id=>id==='ui-container'?uiContainer:null,
+    const body={id:'BODY'};
+    const leftPanelContainer={hidden:false,parked:false,get inert(){return this.parked;},
+        set inert(value){this.parked=value;if(value&&document.activeElement?.parent===this)document.activeElement=body;}};
+    const document={activeElement:focus,body,getElementById:id=>id==='ui-container'?uiContainer:null,
+        createElement:tag=>{assert.equal(tag,'button');return new Button('Build demo',leftPanelContainer);},
         defaultView:{matchMedia,getComputedStyle:()=>({visibility:'visible'})}};
     const ctx={CityCamera,fitGroundBox,fitGroundPoints,schematicScaleForZoom,corridorMetrics,speedPath,trackPath,
         CITY:CITY_PROFILES.bangkok,STARTER_LOCAL_TRAINS,maplibregl:maplibre,document,uiContainer,matchMedia,
+        HTMLButtonElement:Button,getComputedStyle:document.defaultView.getComputedStyle,demoButton:null,expressDemoButton:null,
         NYC_MODE:false,CAREER_MODE:experience==='career',RUSH_MODE:experience==='rush',ARL_MODE:experience==='arl',
         rushState:{done:false},arlState:{done:false},rushStarted:experience==='rush',rushCapitalBudget:5e9,
         rushCapitalAfterBuild:(money,cost)=>money-cost,rushOpeningProgress:money=>({...startProgress,budget:money}),prepareRush:noop,
@@ -84,13 +99,13 @@ function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experienc
         selectedLineId:null,selectedStationId:null,hoveredStationId:null,stationService:null,stationQueueObservation:null,
         catchmentDemand:{source:'ready'},simulationProgress:{...startProgress,budget},draftWriteGuard:guard,
         lastSavedTimestamp:1000,suppressSave:false,draftStatus:{textContent:''},normalizeLayout,normalizeProgress,
-        connectedTrackCount,playBtn,pauseBtn,constructionBtn:null,leftPanelContainer:{hidden:false,inert:false},
+        connectedTrackCount,playBtn,pauseBtn,constructionBtn:null,leftPanelContainer,
         showErrorBanner:text=>banners.push(text),manualSaveMessage:()=>'',updateProgressDisplay:noop,
         invalidateTrip:noop,emptyFareComparison:noop,removePracticeSites:noop,renderFirstService:noop,renderRush:noop,
         renderArl:noop,renderRouteDetailsPanel:noop,clearStationService:()=>false,refreshTrackSpeeds:noop,refreshSix:noop,
         updateRidershipVisibility:noop,updateDraftOptionsToggle:noop,watchInspector:noop,requestAnimationFrame:noop,
         updateDataSource:(id,data)=>{if(scene.sources.has(id))scene.sources.get(id).data=data;},
-        simulationWorker:{postMessage(message){messages.push(plain(message));if(message.type==='START')onStart?.(ctx,scene,nodes);}},
+        simulationWorker:{postMessage(message){messages.push(plain(message));backend?.send(message.type,plain(message).payload);if(message.type==='START')onStart?.(ctx,scene,nodes);}},
         setMode:mode=>{ctx.mode=mode;},
     };
     program.runInNewContext(ctx);
@@ -130,7 +145,14 @@ function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experienc
         assert.deepEqual(writes,[DRAFT_KEY]);assert.equal(values.get('other-save'),'unchanged');
         return JSON.parse(values.get(DRAFT_KEY));
     }
-    return {fits,before,ctx,run,invoice,messages,writes,banners};
+    function activate(express,{trusted=true,detail=0,external=false}={}){
+        ctx.bindControls();
+        const button=express?ctx.expressDemoButton:ctx.demoButton;button.disabled=false;
+        document.activeElement=external?focus:button;
+        button.onclick({isTrusted:trusted,detail,currentTarget:button});
+        return {button,active:document.activeElement,focusChanges,body,focus,pauseBtn};
+    }
+    return {fits,before,ctx,run,activate,invoice,messages,writes,banners,document,focus};
 }
 
 test('only an impossible old Simple fit reveals all three Demo/Express stops after real compact Run',t=>{
@@ -174,4 +196,57 @@ test('closing cannot recenter a replacement renderer/layout or workspace, nor fi
         assert.deepEqual(result.pose,f.before,String(options.onStart??JSON.stringify(options)));
         assert.ok(!f.fits.some(([kind,,,worked])=>kind==='shape'&&worked));f.invoice();
     }
+});
+
+
+const workerPath=new URL('../simulation.worker.ts',import.meta.url),workerText=readFileSync(workerPath,'utf8'),workerImports=new Map();
+for(const {fileName:name} of ts.preProcessFile(workerText).importedFiles){
+    const url=new URL(name.endsWith('.json')?name:name+'.ts',workerPath);
+    workerImports.set(name,await import(url.href,url.pathname.endsWith('.json')?{with:{type:'json'}}:undefined));
+}
+const demoEngine=new vm.Script(ts.transpile(workerText.replaceAll('import.meta.url',JSON.stringify(workerPath.href)),
+    {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
+function realWorker(){
+    let timer,tick;
+    const self={setInterval(cb){timer=cb;return 1;},clearInterval(){timer=undefined;},
+        postMessage(m){if(m.type==='TICK')tick=structuredClone(m.payload);}};
+    demoEngine.runInNewContext({self,URL,exports:{},require:name=>workerImports.get(name)});
+    const send=(type,payload)=>self.onmessage({data:{type,payload:structuredClone(payload)}});
+    send('SET_CITY',{city:'bangkok'});
+    send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+    return {send,tick(){timer();return tick;}};
+}
+
+test('native-keyboard-shaped activation of either owned compact Demo ends on live HUD Pause, with the actual Worker running',()=>{
+    for(const [width,height] of [[390,520],[667,390]])for(const express of [false,true]){
+        const worker=realWorker(),f=fixture({width,height,worker}),r=f.activate(express);
+        assert.strictEqual(r.active,r.pauseBtn);
+        assert.equal(r.button.getClientRects().length,0);
+        assert.deepEqual(JSON.parse(JSON.stringify(r.focusChanges)),[{id:'Pause',options:{preventScroll:true}}]);
+        f.invoice();
+        const current=worker.tick();
+        assert.equal(current.revision,2);
+        assert.equal(current.simTime,25212);
+        assert.equal(current.trains.features.length,express?8:4);
+    }
+});
+
+test('failed, hidden Pause, external, stale renderer/layout, pointer and desktop activations get no new focus handoff',()=>{
+    const run=(options={},events={})=>{const f=fixture({width:390,height:520,...options});return {f,...f.activate(false,events)};};
+    const low=run({budget:DEBIT-.01});
+    assert.strictEqual(low.active,low.button);
+    assert.equal(low.button.getClientRects().length,1);
+    assert.deepEqual(low.f.messages,[]);assert.deepEqual(low.f.writes,[]);
+    const ext=run({},{external:true});
+    assert.strictEqual(ext.active,ext.focus);ext.f.invoice();
+    for(const r of [run({},{detail:1}),run({},{trusted:false}),run({width:1280,height:740}),run({hidePause:true}),
+        run({onStart:c=>{c.simulationRevision++;}}),run({onStart:(c,scene)=>{c.map={getSource:id=>scene.getSource(id)};}})]){
+        assert.strictEqual(r.active,r.body);
+        assert.deepEqual(r.focusChanges,[]);
+        r.f.invoice();
+    }
+    const outsideAfter={id:'Layer controls'};
+    const moved=run({onStart:c=>{c.document.activeElement=outsideAfter;}});
+    assert.strictEqual(moved.active,outsideAfter);
+    assert.deepEqual(moved.focusChanges,[]);moved.f.invoice();
 });

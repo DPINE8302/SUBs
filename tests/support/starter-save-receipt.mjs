@@ -21,6 +21,12 @@ const get=n=>{const fn=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.na
 const decl=n=>tree.statements.find(x=>ts.isVariableStatement(x)&&x.declarationList.declarations.some(d=>d.name.getText(tree)===n))?.getText(tree);
 const storageListener=source.match(/window\.addEventListener\('storage', event => \{[\s\S]*?\n    \}\);/)?.[0];
 assert.ok(storageListener,'actual shared-save listener');
+const demoBinding=name=>{
+    const binding=source.match(new RegExp('^    '+name+'\\.onclick\\s*=.*;','m'))?.[0];
+    assert.ok(binding,name+' actual activation');
+    return binding;
+};
+const demoOwner=source.match(/^    const runDemoFromBuild=[\s\S]*?^    \};/m)?.[0];
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const raw=ts.transpile([
     ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT','demoCoordinates','STATION_BUILD_COST'].map(decl),
@@ -28,8 +34,7 @@ const raw=ts.transpile([
         'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
         'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
     intro,storageListener,
-    source.match(/    demoButton\.onclick = \(\)=>startDemo\(\);/)[0],
-    source.match(/    expressDemoButton\.onclick=\(\)=>startDemo\(true\);/)[0],
+    demoOwner,demoBinding('demoButton'),demoBinding('expressDemoButton'),
     'globalThis.openBuild=()=>showPanel(true);',
     'globalThis.startup=main();globalThis.state=()=>({progress:simulationProgress,built:lines.features.length,stops:stations.features.length,playing:isPlaying,panelOpen,revision:simulationRevision,note:draftStatus.textContent,guard:draftWriteGuard?.revisionStatus()});',
 ].filter(Boolean).join('\n').replaceAll('import.meta.url',JSON.stringify(pathToFileURL(root+'/index.tsx').href)),{target:ts.ScriptTarget.ES2022});
@@ -155,7 +160,7 @@ async function run(mode){
             oldDismiss.focus();quota=true;
         }else button.focus();
         const before=ctx.state(),postedAt=worker[0].posts.length,wroteAt=writes.length;
-        button.onclick();
+        button.onclick({detail:1,isTrusted:true,currentTarget:button});
         const after=ctx.state();
         const posts=worker[0].posts.slice(postedAt).filter(m=>['PAUSE','BUILD_INFRASTRUCTURE','UPDATE_NETWORK','START'].includes(m.type));
         const demoCost=100_296_720.30799754;
