@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {arlCorridorLayout} from '../arl-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {visibleLayerControl} from '../layers-focus.ts';
 import {manualSaveKey} from '../save-shortcut.ts';
@@ -24,6 +25,9 @@ assert.match(css,/\[data-tool="set-origin"\] \[data-exit-tools\]/);
 assert.match(css,/\[data-tool="set-destination"\] \[data-exit-tools\]/);
 assert.match(css,/\.map-action-row\s*\{\s*display:none/);
 assert.match(css,/\.map-actions button\s*\{[^}]*min-height:44px/);
+assert.match(css,/#ui-container\[data-experience="arl"\]:not\(\[data-tool="set-origin"\],\[data-tool="set-destination"\]\) \.map-actions,/);
+assert.match(css,/#ui-container\[data-experience="arl"\] \[data-map-tool\],/);
+assert.match(css,/#ui-container\[data-panel="open"\] \.map-actions \{ display:none \}/);
 assert.match(compactCss,/\.transit-dock :is\(button,#layers-trigger\)\{min-height:46px/);
 const keyBegin=app.indexOf("    document.addEventListener('keydown', event => {",app.indexOf("renderJourneyPlannerPanel(); // Initial render"));
 const keyEnd=app.indexOf('\n    });',keyBegin);
@@ -43,6 +47,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         get inert(){return !!this._inert;} set inert(value){this._inert=value;if(value&&this.contains(doc.activeElement))doc.activeElement=doc.body;}
         get visible(){
             if(this.name==='Done'&&(missingDone||ui.dataset.tool!=='delete'&&ui.dataset.tool!=='set-origin'&&ui.dataset.tool!=='set-destination'||ui.dataset.panel==='open'))return false;
+            if(this.name==='map actions'&&protectedArl&&ui.dataset.tool!=='set-origin'&&ui.dataset.tool!=='set-destination')return false;
             if(this.name==='Build'&&missingBuild&&phase==='exit')return false;
             if(missingEndpoint&&this.name==='Pick Destination')return false;
             return !this.hidden&&!this.inert&&(!this.parent||this.parent.visible);
@@ -81,7 +86,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     doc.querySelector=key=>modal&&key==='dialog[open],.modal-backdrop[style*="flex"]'?panel:null;
     doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
-    const layout=nyc?nycCorridorLayout():blueCorridorLayout();
+    const layout=protectedArl?arlCorridorLayout():nyc?nycCorridorLayout():blueCorridorLayout();
     const ctx={document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
         NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
@@ -107,14 +112,14 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         vm.runInNewContext(code,ctx);
         const build=ui.querySelector('#ac-build'),done=ui.querySelector('[data-map-cancel]');
         const activate=(node,settings={})=>node.onclick({currentTarget:node,detail:settings.detail??detail,isTrusted:settings.trusted??trusted});
-        const seen=()=>({mode:ctx.mode,sheetHidden:panel.hidden,sheetInert:panel.inert,doneVisible:done.visible,
+        const seen=()=>({mode:ctx.mode,sheetHidden:panel.hidden,sheetInert:panel.inert,doneVisible:done.visible,mapActionsVisible:ctx.mapActions.visible,
             focus:doc.activeElement?.visible?doc.activeElement.name:null,directFocusCalls:focusCalls.slice(),hint:ctx.mapHint?.textContent});
         if(journey||escapeTarget){
             const source=journey==='destination'?'set-destination':journey?'set-origin':'delete';
             ctx.journeyOrigin=layout.stations[0].geometry;ctx.journeyDestination=layout.stations.at(-1).geometry;
             const pins=JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination]),layoutBefore=JSON.stringify([ctx.lines,ctx.stations]);
             ctx.setLeftPanelMode(journey?'journey-planner':'construction');ctx.setMode(source);
-            let prevented=false;
+            const armed=seen();let prevented=false;
             const messages=worker.length;
             phase='exit';
             if(escapeTarget){
@@ -127,7 +132,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
                 keyEvents.get('keydown')({target,key:'Escape',isTrusted:trusted,defaultPrevented:alreadyHandled,
                     preventDefault(){prevented=true;}});
             }else{(preFocusOutside?external:done).focus();focusCalls.length=0;activate(done);}
-            return {journey:seen(),prevented,unchanged:JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination])===pins&&
+            return {armed,journey:seen(),prevented,unchanged:JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination])===pins&&
                 JSON.stringify([ctx.lines,ctx.stations])===layoutBefore&&ctx.simulationProgress.budget===5e9,worker:worker.slice(messages)};
         }
         build.focus();activate(build);
@@ -245,12 +250,12 @@ test('Journey cancel does not reopen through unrelated, hidden, synthetic, modal
 });
 
 
-test('NYC Sandbox Remove warns before a hit clears active service just like Bangkok Sandbox',()=>{
+test('NYC Sandbox warns of a possible service reset without weakening Bangkok’s existing warning',()=>{
     for(const width of [320,768]){
         const newYork=exercise({nyc:true,width}),bangkok=exercise({width});
         assert.equal(newYork.entered.mode,'delete');
-        assert.match(newYork.entered.hint,/remaining trains restart.*waiting and onboard riders are cleared/);
-        assert.equal(newYork.entered.hint,bangkok.entered.hint);
+        assert.match(newYork.entered.hint,/can restart trains and clear waiting and onboard riders/);
+        assert.match(bangkok.entered.hint,/Any remaining trains restart.*waiting and onboard riders are cleared/);
         assert.notEqual(newYork.exited.hint,newYork.entered.hint);
         assert.deepEqual([newYork.lineCount,newYork.stationCount,newYork.budget],[1,6,5e9]);
     }
@@ -258,4 +263,29 @@ test('NYC Sandbox Remove warns before a hit clears active service just like Bang
         assert.equal(exercise(extra).entered.hint,'Tap an existing track or station to remove it.');
     }
     assert.equal(exercise({protectedArl:true}).entered.mode,'none');
+});
+
+
+test('historical ARL shows the existing map pick hint and Done only during a Journey pin pick',()=>{
+    for(const width of [320,390,1120]){
+        const ordinaryArl=exercise({width,protectedArl:true});
+        assert.equal(ordinaryArl.entered.mode,'none','attempted edit remains blocked');
+        assert.equal(ordinaryArl.entered.mapActionsVisible,false,'none/blocked build still hides historical map tools');
+        for(const journey of ['origin','destination']){
+            for(const detail of [0,1]){
+                const f=exercise({width,journey,protectedArl:true,detail});
+                assert.equal(f.armed.mode,'set-'+journey);
+                assert.match(f.armed.hint,/Tap the map/);
+                assert.equal(f.armed.sheetHidden,true);assert.equal(f.armed.mapActionsVisible,true);assert.equal(f.armed.doneVisible,true);
+                assert.equal(f.journey.mode,'none');assert.equal(f.journey.sheetHidden,false);
+                assert.equal(f.journey.doneVisible,false);assert.equal(f.journey.mapActionsVisible,false);
+                assert.equal(f.unchanged,true);assert.deepEqual(f.worker,[]);
+                if(detail===0)assert.equal(f.journey.focus,journey==='origin'?'Pick Origin':'Pick Destination');
+                else assert.deepEqual(f.journey.directFocusCalls,[],'pointer cancel retains its existing focus semantics');
+            }
+            const escape=exercise({width,journey,protectedArl:true,escapeTarget:'canvas'});
+            assert.equal(escape.journey.sheetHidden,true);assert.equal(escape.journey.mode,'none');
+            assert.equal(escape.journey.mapActionsVisible,false);assert.equal(escape.unchanged,true);assert.deepEqual(escape.worker,[]);
+        }
+    }
 });

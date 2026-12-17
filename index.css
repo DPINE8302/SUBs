@@ -856,7 +856,8 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .arl-grid div{display:grid;gap:3px;padding:6px 7px;background:#faf6e9;border:1px solid #c7cebe;border-radius:7px}
 .arl-grid strong{font-variant-numeric:tabular-nums}
 .arl-links{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#006250}
-#ui-container[data-experience="arl"] [data-map-tool],#ui-container[data-experience="arl"] .map-actions,
+#ui-container[data-experience="arl"] [data-map-tool],
+#ui-container[data-experience="arl"]:not([data-tool="set-origin"],[data-tool="set-destination"]) .map-actions,
 #ui-container[data-experience="arl"] #construction-panel>.tool-grid,
 #ui-container[data-experience="arl"] #construction-panel>.blue-corridor-card,
 #ui-container[data-experience="arl"] #construction-panel>.demo-button,

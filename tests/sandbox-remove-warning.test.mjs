@@ -11,7 +11,8 @@ assert.match(source,/<div class="map-hint" data-map-hint role="status"/);
 assert.match(source,/modeHint.setAttribute\('role','status'\)/);
 const draw=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022});
 const old='Tap an existing track or station to remove it.';
-const notice='Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.';
+const bangkokNotice='Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.';
+const nycNotice='Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.';
 function startMode(flags={}){
     const written=[];
     const note=name=>{
@@ -34,7 +35,7 @@ function startMode(flags={}){
 }
 test('both Sandbox cities warn on both existing surfaces before a Remove hit',()=>{
     for(const NYC_MODE of [false,true]){
-        const a=startMode({NYC_MODE});
+        const a=startMode({NYC_MODE}),notice=NYC_MODE?nycNotice:bangkokNotice;
         assert.equal(a.modeHint.textContent,notice);assert.equal(a.mapHint.textContent,notice);
         assert.deepEqual(a.written,[['inspector',notice],['map',notice]]);
         a.refresh();assert.equal(a.written.length,2,'unchanged status is not re-announced');

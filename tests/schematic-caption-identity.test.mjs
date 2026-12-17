@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {CityCamera} from '../city-camera.ts';
+import {CITY_PROFILES} from '../city-profile.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
+import {normalizeLayout} from '../scenario-storage.ts';
+import {mapLabels,fittedTerminalBottom,stationLabelTarget} from '../schematic-label-layout.ts';
+import {editTrackDraft} from '../track-blueprint.ts';
+
+const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
+const app=read('index.tsx'),renderer=read('schematic-map.ts');
+const part=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
+const code=ts.transpile([
+    part(renderer,'const MAP_LABEL_TOP=', 'type Feature'),
+    part(renderer,'const NYC_LABELS:','const RIVER:'),
+    part(renderer,'const LABELS:', 'const routeTints'),
+    'class SchematicMap {',
+    part(renderer,'    private consoleObstacles(', '    private paddedFitRect('),
+    part(renderer,'    private paintLabels(', '    remove(){'),
+    part(renderer,'    private emit(event:', '    private resetView('),
+    '}',
+    part(app,'function watchInspector(){','function renderLiveInspector('),
+    part(app,'function selectStationForInspection(','function stationServiceStop('),
+    part(app,'function nearestBuildStation(','function onMapMouseMove('),
+    part(app,'function onMapClick(e: any)','// --- INITIALIZATION ---'),
+    'const make=()=>new SchematicMap();globalThis.p={make,onMapClick,watchInspector};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+const rect=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
+const node=()=>({style:{values:new Map(),getPropertyValue(k){return this.values.get(k);},setProperty(k,v){this.values.set(k,v);}},
+    dataset:{},append(){},remove(){},toggleAttribute(){}});
+const noop=()=>{};
+function fixture(reverse=false){
+    const stock=nycCorridorLayout(),six=nycSixLayout(7,2),active=stock.stations.find(s=>s.id===3);
+    const alias=structuredClone(active);alias.id=103;alias.properties.id=103;alias.properties.name='Dormant Union Sq alias';
+    const same=reverse?[alias,active]:[active,alias];
+    const layout=normalizeLayout({stations:[...stock.stations.filter(s=>s.id!==3),...six.stations,...same],lines:[...stock.lines,...six.lines]});
+    const w=390,h=740,city=CITY_PROFILES['new-york'],cam=new CityCamera(),frame=rect(0,0,w,h),credit=rect(7,57,74.8,73.4);
+    const ui={dataset:{tool:'none',panel:'map',inspector:'construction'},querySelector:k=>k.includes('camera')?{getBoundingClientRect:()=>rect(339,57,383,245)}:null};
+    const context={map:null,ACTIVE_CITY:'new-york',mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
+        planJourney(){calls.push('plan');},renderJourneyPlannerPanel:noop,showPanel:o=>{context.panelOpen=o;},
+        setMode:m=>{context.mode=m;ui.dataset.tool=m;},
+        stations:{features:layout.stations},lines:{features:layout.lines},selectedLineId:null,selectedStationId:null,pendingDemandTap:null,
+        inspectorTelemetry:null,inspectorWatch:'',renderLiveInspector:noop,
+        tracksToggle:{checked:false},stationsToggle:{checked:true},demandToggle:{checked:false},leftPanelMode:'construction',panelOpen:false,
+        simulationWorker:{postMessage:m=>watch.push(JSON.parse(JSON.stringify(m)))},setLeftPanelMode:m=>{
+            calls.push(m);context.leftPanelMode=m;context.panelOpen=true;context.p.watchInspector();
+        },
+        renderStationDetails:noop,editTrackDraft,turfDistance:(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*111320,
+        drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
+        refreshDraftEditor:noop,updateDataSource:()=>calls.push('source'),updateSimulationNetwork:()=>calls.push('network'),
+        fittedTerminalBottom,document:{createElement:node},mapLabels,stationLabelTarget};
+    const calls=[],watch=[],events=[],featureStates=[];
+    vm.runInNewContext(code,context);
+    const map=context.p.make(),s=layout.stations.find(f=>f.id===3),layer={id:'stations-points',source:'stations',layout:{visibility:'visible'}};
+    cam.update(s.geometry.coordinates,370000,city.longitudeScale,0,0,w,h);
+    Object.assign(map,{canvas:{getBoundingClientRect:()=>frame},host:{ownerDocument:{getElementById:()=>ui,defaultView:{innerWidth:w}}},
+        getLayer:id=>id==='stations-points'?layer:id==='lines-main'?{id,layout:{visibility:'none'}}:undefined,
+        getSource:id=>id==='stations'?{data:context.stations}:undefined,
+        features:()=>context.stations.features,project:p=>cam.project(p),unproject:p=>cam.inverse(p),
+        state:()=>({}),setFeatureState:(f,v)=>featureStates.push([f.id,v.selected]),queryRenderedFeatures:()=>[],
+        zoom:{getBoundingClientRect:()=>rect(0,0,0,0)},credit:{hidden:false,getBoundingClientRect:()=>credit},
+        routeFitTerminals:null,labels:new Map(),labelWidths:new Map(),labelOffsets:new Map(),markers:new Map(),labelLayer:node(),
+        listeners:new Map([['click',[e=>{events.push(e);context.p.onMapClick(e);}]]])});
+    context.map=map;
+    const paint=()=>map.paintLabels({measureText:text=>({width:text.length*6.2})},w,h,false,[]);
+    const location=id=>{
+        const label=map.labels.get('station:'+id);assert.ok(label);
+        return {x:parseInt(label.style.getPropertyValue('left')),y:parseInt(label.style.getPropertyValue('top'))};
+    };
+    paint();
+    return {map,context,cam,layer,layout,paint,location,calls,watch,featureStates,events,active:s,
+        alias:layout.stations.find(f=>f.id===103),click(p){map.emit('click',p);},mode:m=>context.setMode(m)};
+}
+
+test('two real co-located station names each inspect their own exact station in either feature order; the raw icon still uses the existing tie',()=>{
+    for(const reverse of [false,true]){
+        const f=fixture(reverse),anchor=f.cam.project(f.active.geometry.coordinates);
+        assert.notDeepEqual(f.location(3),f.location(103));
+        for(const [id,name] of [[3,'14 St-Union Sq'],[103,'Dormant Union Sq alias']]){
+            assert.equal(f.map.labels.get('station:'+id).textContent,name);
+            f.click(f.location(id));
+            assert.equal(f.context.selectedStationId,id);
+            assert.equal(f.watch.at(-1).payload.stationId,id);
+            assert.equal(f.featureStates.at(-1)[0],id);
+        }
+        f.click(anchor);
+        assert.equal(f.context.selectedStationId,reverse?3:103);
+        const watchCount=f.watch.length;
+        f.click({x:20,y:160});assert.equal(f.watch.length,watchCount,'an unrelated map body click does not acquire caption identity');
+    }
+});
+
+test('a stale caption cannot turn into another platform or route action before a fresh paint',()=>{
+    for(const scenario of ['rename','in-place move','same-id clone','removed','stations toggle','layout hidden','retired owner']){
+        const f=fixture(),point=f.location(103);
+        if(scenario==='rename')f.alias.properties.name='New local name';
+        if(scenario==='in-place move')f.alias.geometry.coordinates[0]+=.00018;
+        if(scenario==='same-id clone')f.context.stations.features=f.context.stations.features.map(s=>s.id===103?structuredClone(s):s);
+        if(scenario==='removed')f.context.stations.features=f.context.stations.features.filter(s=>s.id!==103);
+        if(scenario==='stations toggle')f.context.stationsToggle.checked=false;
+        if(scenario==='layout hidden')f.layer.layout.visibility='none';
+        if(scenario==='retired owner')f.context.map=Object.create(f.map);
+        f.click(point);
+        assert.equal(f.context.selectedStationId,null,scenario);
+        assert.deepEqual(f.watch,[],scenario);assert.deepEqual(f.calls,[],scenario);assert.deepEqual(f.featureStates,[],scenario);
+        if(['rename','in-place move','same-id clone'].includes(scenario)){
+            f.paint();f.click(f.location(103));assert.equal(f.context.selectedStationId,103);
+        }
+    }
+});
+
+test('the named caption still sets the identical physical Journey point and no edit or deletion gains identity from it',()=>{
+    const journey=fixture();
+    journey.mode('set-origin');journey.click(journey.location(103));
+    assert.deepEqual(Array.from(journey.context.journeyOrigin.coordinates),journey.active.geometry.coordinates);
+    journey.mode('set-destination');journey.click(journey.location(3));
+    assert.deepEqual(Array.from(journey.context.journeyDestination.coordinates),journey.active.geometry.coordinates);
+    assert.deepEqual(journey.calls,['plan','plan']);assert.deepEqual(journey.watch,[]);
+    assert.ok(journey.events.every(event=>!event.stationCaption));
+    const work=fixture(),point=work.location(103);point.x+=39;
+    work.mode('draw-track');work.click(point);
+    const expected=work.cam.inverse(point);
+    assert.deepEqual(Array.from(work.context.drawingLinePoints[0]),expected);
+    assert.equal(work.context.selectedStationId,null);assert.equal(work.events[0].stationCaption,undefined);
+    const remove=fixture(),count=remove.context.stations.features.length,caption=remove.location(103);
+    remove.mode('delete');remove.click(caption);
+    assert.equal(remove.context.stations.features.length,count);
+    assert.deepEqual(remove.calls,[]);assert.deepEqual(remove.watch,[]);assert.equal(remove.events[0].stationCaption,undefined);
+});

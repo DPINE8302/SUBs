@@ -130,3 +130,14 @@ test('an indeterminate projection or a superseded inspect request never recenter
         assert.deepEqual(captureMapView(f.map),oldView,scenario);
     }
 });
+
+test('Finder still selects a co-located station by its actual directory name and id',()=>{
+    const layout=nycCorridorLayout(),active=layout.stations.find(s=>s.id===3),alias=structuredClone(active);
+    alias.id=103;alias.properties.id=103;alias.properties.name='Dormant Union Sq alias';
+    layout.stations.push(alias);
+    const f=fixture('new-york',layout,{left:0,top:0,width:390,height:740});
+    for(const stop of [active,alias]){
+        f.find(stop.properties.name);
+        assert.equal(f.active(),stop.id);assert.equal(f.heading.textContent,stop.properties.name);
+    }
+});
