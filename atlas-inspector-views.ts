@@ -88,7 +88,7 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
         if(restoreFocus)details?.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
     }
 }
-export function serviceLive(el:HTMLElement,info:InspectorTelemetry['line'],labels:Labels,showArlCapacity=false){
+export function serviceLive(el:HTMLElement,info:InspectorTelemetry['line'],labels:Labels,showArlCapacity=false,paused=false){
     const entries=Object.entries(info?.byStation??{}).sort((a,b)=>b[1].boarded+b[1].alighted-a[1].boarded-a[1].alighted);
     let blocked:{id:string;count:number}|undefined;
     if(showArlCapacity)for(const [id,{denied}] of entries){
@@ -99,8 +99,9 @@ export function serviceLive(el:HTMLElement,info:InspectorTelemetry['line'],label
         <p class="mode-hint">A rider can count more than once.</p>`:'';
     const max=Math.max(1,...entries.map(([,c])=>c.boarded+c.alighted));
     const rows=entries.map(([id,c])=>`<div class="ai-bar" style="--ai-share:${Math.round(100*(c.boarded+c.alighted)/max)}%"><span>${esc(labels.station(id))}</span><strong>${n(c.boarded+c.alighted)}</strong></div>`).join('');
+    const trainTitle=paused&&info?.trains.length?'Trains · paused snapshot':'Active trains';
     const html=`<section aria-label="Station totals"><h4>Boardings and alightings</h4>${rows||'<p class="mode-hint">Run the line to see station totals here.</p>'}${capacity}</section>
-      <section aria-label="Active trains"><h4>Active trains</h4>${info?.trains.length?info.trains.map(t=>`<div class="ai-departures ai-vehicle"><div><strong>Train ${n(t.id)}</strong><small>Toward ${esc(labels.station(t.toward))} · ${t.state==='moving'?n(t.speedKmh)+' km/h':'At platform'}</small></div><strong>${n(t.load)} / ${n(t.capacity)}</strong></div>`).join(''):info?'<p class="mode-hint">No trains present.</p>':'<p class="mode-hint">Waiting for train data.</p>'}</section>`;
+      <section aria-label="${trainTitle}"><h4>${trainTitle}</h4>${info?.trains.length?info.trains.map(t=>`<div class="ai-departures ai-vehicle"><div><strong>Train ${n(t.id)}</strong><small>Toward ${esc(labels.station(t.toward))} · ${t.state==='moving'?n(t.speedKmh)+' km/h':'At platform'}</small></div><strong>${n(t.load)} / ${n(t.capacity)}</strong></div>`).join(''):info?'<p class="mode-hint">No trains present.</p>':'<p class="mode-hint">Waiting for train data.</p>'}</section>`;
     if(el.dataset.telemetrySnapshot!==html){el.innerHTML=html;el.dataset.telemetrySnapshot=html;}
 }
 

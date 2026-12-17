@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {connectedTrackCount} from '../first-service.ts';
+import {serviceLive} from '../atlas-inspector-views.ts';
+const noop=()=>{};
+const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps=new Map();
+for(const {fileName:name} of ts.preProcessFile(raw).importedFiles){
+    if(!name.startsWith('.'))continue;
+    const url=new URL(name.endsWith('.json')?name:name+'.ts',workerUrl);
+    deps.set(name,await import(url.href,url.pathname.endsWith('.json')?{with:{type:'json'}}:undefined));
+}
+const compile=code=>new vm.Script(ts.transpile(code,{target:ts.ScriptTarget.ES2022}));
+const workerCode=new vm.Script(ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
+const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+const extract=name=>{const f=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name);assert.ok(f,name);return f.getText(ast);};
+const body=app.slice(app.indexOf("} else if(type==='INSPECTOR_TELEMETRY'){"),app.indexOf("} else if(type==='NYC_EXTENDED_UNAVAILABLE'){"));
+function fixture(city,layout,width){
+    let seed=627,timer,lastTick,ready;
+    const inspects=[],events=[],checkpoints=[];
+    const math=Object.create(Math);math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+    const loaded=new Promise(resolve=>ready=resolve);
+    const self={setInterval(fn){timer=fn;return 1;},clearInterval(){timer=undefined;},postMessage({type,payload}){
+        if(type==='INSPECTOR_TELEMETRY')inspects.push(structuredClone(payload));
+        if(type==='TICK')lastTick=structuredClone(payload);
+        if(type==='CHECKPOINT')checkpoints.push(structuredClone(payload));
+        if(type==='PLACEMAP_DATA'||type==='NYC_DATA_STATE'&&payload.state==='ready')ready();
+    },async fetch(url){return new Response(gunzipSync(readFileSync(url)));}};
+    workerCode.runInNewContext({self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:name=>deps.get(name)});
+    const send=(type,payload)=>self.onmessage({data:{type,payload}});
+    const button={id:'Departures'};
+    let writes=0,lastHtml='';
+    const target={dataset:{},set innerHTML(v){writes++;lastHtml=v;},get innerHTML(){return lastHtml;}, ownerDocument:{activeElement:button}};
+    const ctx={RUSH_MODE:false,ARL_MODE:false,connectedTrackCount,lines:{features:layout.lines},stations:{features:layout.stations},
+        leftPanelMode:'route-details',panelOpen:true,selectedLineId:layout.lines[0].id,selectedStationId:null,simulationRevision:1,
+        inspectorWatch:'',inspectorTelemetry:null,simulationProgress:{simTime:25200},isPlaying:false,
+        routeDetailsPanel:{querySelector:s=>s==='[data-observed-route]'?target:null},stationDetailsPanel:null,
+        leftPanelContainer:{querySelector:()=>null},constructionBtn:null,uiContainer:null,
+        playBtn:{style:{}},pauseBtn:{style:{}},
+        watchInspector:null,send,atlasLabels:{station:id=>layout.stations.find(s=>s.id===id)?.properties.name??String(id)},
+        updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,closeMapLayers:noop,
+        requestAnimationFrame(fn){fn();},map:null,
+        matchMedia:s=>({matches:s==='(min-width:1100px)'?width>=1100:width<=700}),
+        renderFirstService:noop,renderRush:noop,renderArl:noop,
+        serviceLive,
+        simulationWorker:{postMessage({type,payload}){events.push(type);send(type,payload);}},
+        renderRouteDetailsPanel(){ctx.renderLiveInspector();}
+    };
+    vm.createContext(ctx);
+    compile(['watchInspector','showPanel','setPlaying'].map(extract).join('\n')+'\n'+extract('renderLiveInspector')+
+       '\nfunction receive(type,payload){if(false){'+body+'}}\n').runInContext(ctx);
+    const deliver=packet=>{ctx.receive('INSPECTOR_TELEMETRY',packet);};
+    function flush(){for(const packet of inspects.splice(0))deliver(packet);}
+    function render(){
+        const html=target.innerHTML.match(/<section aria-label="(?:Active trains|Trains · paused snapshot)">[\s\S]+?<\/section>/)?.[0];
+        assert.ok(html,target.innerHTML);assert.equal(target.ownerDocument.activeElement,button);
+        assert.doesNotMatch(html,/aria-live|role="status"|tabindex|<button|<input|<select/);
+        const title=html.match(/<section aria-label="([^"]+)"><h4>([^<]+)<\/h4>/); assert.equal(title[1],title[2]);
+        return html;
+    }
+    async function start(){
+        send('SET_CITY',{city});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+        send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');
+        await loaded;ctx.watchInspector();flush();ctx.setPlaying(true);
+        if(!ctx.panelOpen){ctx.showPanel(true);ctx.renderRouteDetailsPanel();flush();}
+    }
+    return {ctx,render,events,checkpoints,flush,deliver,start,get active(){return !!timer;},get lastTick(){return lastTick;},
+        get writes(){return writes;},step(n){for(let i=0;i<n;i++)timer();ctx.simulationProgress.simTime=lastTick.simTime;flush();}};
+}
+
+const pausedTitle='Trains · paused snapshot';
+const withoutStatus=html=>html.replaceAll(pausedTitle,'Active trains');
+for(const [city,layout,width] of [['bangkok',blueCorridorLayout(),320],['new-york',nycCorridorLayout(),390],['new-york',nycCorridorLayout(),1120]]){
+    test(city+' watched Service uses last reported train values through Pause and Resume at '+width,{timeout:14000},async()=>{
+        const f=fixture(city,layout,width),{ctx}=f;
+        await f.start();f.step(110);
+        assert.equal(f.lastTick.simTime,26520);
+        const playing=f.render(),observation=structuredClone(ctx.inspectorTelemetry);
+        assert.match(playing,/69 km\/h/);assert.match(playing,/aria-label="Active trains"/);
+        const before=f.events.length;
+        ctx.setPlaying(false);
+        assert.equal(f.active,false);
+        assert.equal(f.checkpoints.at(-1).reason,'pause');
+        assert.equal(f.checkpoints.at(-1).progress.simTime,26520);
+        assert.deepEqual(f.events.slice(before),['PAUSE']);
+        assert.deepEqual(ctx.inspectorTelemetry,observation);
+        const paused=f.render();
+        assert.ok(paused.includes(pausedTitle));
+        assert.equal(withoutStatus(paused),playing,'same destination, speed, loads, and row order');
+        const writes=f.writes;
+        ctx.renderRouteDetailsPanel();
+        assert.equal(f.writes,writes,'an unchanged observation is not re-rendered');
+        ctx.setPlaying(true);
+        assert.ok(f.active);
+        if(width<1100){
+            assert.equal(ctx.panelOpen,false);
+            ctx.showPanel(true);ctx.renderRouteDetailsPanel();f.flush();
+        }else assert.equal(ctx.panelOpen,true);
+        assert.equal(f.render(),playing,'resume removes the status before the next Worker tick');
+        f.step(1);
+        assert.equal(f.lastTick.simTime,26532);
+        assert.match(f.render(),/aria-label="Active trains"/);
+        assert.notEqual(f.render(),playing);
+        ctx.setPlaying(false);
+        const current=structuredClone(ctx.inspectorTelemetry);
+        assert.equal(current.at,26532);
+        ctx.simulationRevision++;
+        ctx.inspectorTelemetry=null;
+        ctx.renderRouteDetailsPanel();
+        const waiting=f.render();
+        assert.match(waiting,/Waiting for train data\./);
+        f.deliver(observation);
+        assert.equal(ctx.inspectorTelemetry,null,'retired revision is rejected by the app');
+        assert.equal(f.render(),waiting);
+        f.deliver({...current,revision:2,line:{...current.line,id:1000}});
+        assert.equal(f.render(),waiting,'other route is not a selected observation');
+        f.deliver({...current,revision:2,line:{...current.line,trains:[]}});
+        assert.match(f.render(),/No trains present\./);
+        assert.ok(!f.render().includes(pausedTitle));
+    });
+}
+
+test('protected modes and a closed Service never infer a paused state from cached train rows',async()=>{
+    const layout=blueCorridorLayout(),f=fixture('bangkok',layout,320),{ctx}=f;
+    await f.start();f.step(110);ctx.setPlaying(false);
+    const observed=structuredClone(ctx.inspectorTelemetry),paused=f.render();
+    assert.ok(paused.includes(pausedTitle));
+    const unchanged=withoutStatus(paused);
+    const sent=f.events.length;
+    let writes=f.writes;
+    ctx.RUSH_MODE=true;ctx.renderRouteDetailsPanel();
+    assert.equal(f.render(),unchanged);assert.equal(f.writes,++writes);
+    ctx.RUSH_MODE=false;ctx.ARL_MODE=true;ctx.renderRouteDetailsPanel();
+    assert.equal(f.render(),unchanged);assert.equal(f.writes,writes);
+    ctx.ARL_MODE=false;ctx.panelOpen=false;ctx.renderRouteDetailsPanel();
+    assert.equal(f.render(),unchanged);assert.equal(f.writes,writes);
+    ctx.panelOpen=true;ctx.simulationRevision=2;ctx.inspectorTelemetry=observed;ctx.renderRouteDetailsPanel();
+    assert.equal(f.render(),unchanged,'even a directly retained old cache may not acquire the new status');
+    assert.equal(f.writes,writes);
+    assert.equal(f.events.length,sent);
+});

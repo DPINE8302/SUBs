@@ -1122,8 +1122,10 @@ function renderLiveInspector(){
         if(target)stationLive(target,current,at,atlasLabels);
     }else if(leftPanelMode==='route-details'){
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
+        const currentObservation=inspectorTelemetry?.revision===simulationRevision;
         if(target)serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels,
-            ARL_MODE&&inspectorTelemetry?.revision===simulationRevision);
+            ARL_MODE&&currentObservation,
+            panelOpen&&currentObservation&&!ARL_MODE&&!RUSH_MODE&&!isPlaying);
     }
 }
 function draftOptionsOpen(){
@@ -4611,9 +4613,9 @@ async function switchMapRenderer(){
         prefetchingStreet=false;syncRendererButton();
     }
 }
-function rememberRendererView(){
+function rememberRendererView(keepCapturedJourney=false){
     if(uiContainer.dataset.mapReady!=='true')return;
-    rememberDrawnJourneyMap();
+    if(!keepCapturedJourney)rememberDrawnJourneyMap();
     if(leftPanelMode==='demand-details'&&panelOpen)rememberDrawnCohortMap();
     const view=captureMapView(map);
     if(view)pendingMapView=view;
@@ -4651,11 +4653,12 @@ function restoreRendererContext(){
         tilt.textContent=enabled?'2D':'3D';tilt.setAttribute('aria-pressed',String(enabled));
     }
 }
-function initializeLayers() {
+function initializeLayers(keepCapturedJourney=false) {
     if (!map || map.getSource('lines')) return;
     const scene=map;
     // Source replacement during a style reload must not recenter the current viewport either.
-    rememberRendererView();
+    // A validated retry already captured its Journey from the old sources.
+    rememberRendererView(keepCapturedJourney);
     setupMapLayers();
     const readyRidershipSource=scene.getSource('station-ridership-labels');
     mapQueueSignature=''; // A new source has not seen the last Service observation.
@@ -4860,10 +4863,15 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
     updateApiBanner();
     const current=()=>map===instance&&generation===mapGeneration;
     let fitCheckReady=false;
+    let styleRetryJourney:{drawn:NonNullable<typeof pendingJourneyMap>;station:typeof selectedStationId;line:typeof selectedLineId}|null=null;
     const ready=()=>{
         if(!current())return;
+        const retry=styleRetryJourney;styleRetryJourney=null;
+        const restoreRetry=!!retry&&pendingJourneyMap===retry.drawn&&!panelOpen&&selectedStationId===retry.station&&selectedLineId===retry.line&&
+            !instance.getSource('journey-points')&&!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
+        if(retry&&!restoreRetry&&pendingJourneyMap===retry.drawn)pendingJourneyMap=null;
         fitCheckReady=false;
-        initializeLayers();
+        initializeLayers(restoreRetry);
         fitCheckReady=true;
     };
     instance.on('style.load',ready);instance.on('load',ready);
@@ -4885,6 +4893,12 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
             const {glyphs,sprite,...base}=mapStyle;
             mapStyle={...base,layers:base.layers.filter((l:any)=>l.type!=='symbol')};
             stopNycBuildingViewport();
+            if(uiContainer.dataset.mapReady==='true'&&!panelOpen&&instance.getSource('journey-points')&&
+                !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')){
+                // A native style retry empties these sources before the renderer reports ready again.
+                rememberDrawnJourneyMap();
+                if(pendingJourneyMap)styleRetryJourney={drawn:pendingJourneyMap,station:selectedStationId,line:selectedLineId};
+            }
             if(leftPanelMode==='demand-details'&&panelOpen)rememberDrawnCohortMap();
             instance.setStyle(mapStyle,{diff:false});return;
         }

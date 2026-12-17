@@ -183,7 +183,7 @@ const rendererLifecycle=ts.transpile([
     app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
-    'globalThis.p={switchMapRenderer,hideTripMap,resumeTripView,mapJourneyPoints,toggleLayer,setTracks(shown){tracksToggle.checked=shown;handleLayerToggle();},get panelOpen(){return panelOpen;},get panelMode(){return leftPanelMode;},get current(){return map;},get camera(){return captureMapView(map);},leave(){hideTripMap();leftPanelMode="construction";},reenter(){leftPanelMode="journey-planner";resumeTripView();},close(){panelOpen=false;}};',
+    'globalThis.p={switchMapRenderer,hideTripMap,resumeTripView,mapJourneyPoints,toggleLayer,setTracks(shown){tracksToggle.checked=shown;handleLayerToggle();},get panelOpen(){return panelOpen;},get panelMode(){return leftPanelMode;},get current(){return map;},get camera(){return captureMapView(map);},leave(){hideTripMap();leftPanelMode="construction";},reenter(){leftPanelMode="journey-planner";resumeTripView();},selectStation(id){selectedStationId=id;},selectLine(id){selectedLineId=id;},close(){panelOpen=false;}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const paths=['journey-road','journey-full-walk','journey-route','journey-walk','journey-points'];
 const inactive=['mapped-buildings','lines-main','lines-glow','lines-depth','lines-speed','stations-points','station-selected','station-queues','trains-layer','demand-bubbles'];
@@ -200,7 +200,7 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=7
     class Renderer{
         center=[...CITY_PROFILES[city].center];zoom=11;pitch=0;bearing=0;sources=new Map();layers=new Map();handlers=new Map();features={};surface=new Node();
         constructor(host){this.host=host;host.append(this.surface);}
-        addSource(name,{data}){const source={data,setData(d){source.data=d;},serialize(){return maplibre.GeoJSONSource.prototype.serialize.call({type:'geojson',_options:{},_data:source.data});}};this.sources.set(name,source);}getSource(name){return this.sources.get(name);}
+        addSource(name,{data}){const source={data,writes:0,setData(d){source.writes++;source.data=d;},serialize(){return maplibre.GeoJSONSource.prototype.serialize.call({type:'geojson',_options:{},_data:source.data});}};this.sources.set(name,source);}getSource(name){return this.sources.get(name);}
         addLayer(l){this.layers.set(l.id,l);}getLayer(id){return this.layers.get(id);}getStyle(){return {};}
         getCanvas(){return this.surface;}getCenter(){return{lng:this.center[0],lat:this.center[1]};}getZoom(){return this.zoom;}getPitch(){return this.pitch;}getBearing(){return this.bearing;}
         jumpTo(v){this.center=[...v.center];this.zoom=v.zoom;this.pitch=v.pitch;this.bearing=v.bearing;}
@@ -210,8 +210,11 @@ function fixture(city,layout,journeyResult,drive,walk,origin,destination,width=7
         on(k,f){this.handlers.set(k,f);}fire(k,e={}){this.handlers.get(k)?.(e);}remove(){this.surface.remove();}
     }
     class SchematicMap extends Renderer{focusJourney(){throw Error('renderer readiness must not fit or move the existing plan');}}
-    class Street extends Renderer {constructor(opts){super(opts.container);native.push(this);}}
-    const document={activeElement:null,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
+    class Street extends Renderer {
+        constructor(opts){super(opts.container);native.push(this);}
+        setStyle(_style,options){assert.equal(options.diff,false);this.sources.clear();this.layers.clear();}
+    }
+    const document={activeElement:null,modal:false,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:k.startsWith('dialog[open]')&&document.modal?{}:null,getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
     const ctx={SchematicMap,maplibregl:{Map:Street},NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,ACTIVE_CITY:city,CITY:CITY_PROFILES[city],
        captureMapView,nycCorridorLayout,blueCorridorLayout,layout,uiContainer,mapModeButton,rightPanel,layersTrigger,closeLayers,leftPanelContainer,TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,
        document,
@@ -335,6 +338,57 @@ test('compact Layers can keep an accepted Bangkok road-only map at the first fal
     assertSameMapTrip(currentTripFeatures(f),reference);
     assert.deepEqual(f.p.camera,view);
     assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+});
+
+for(const city of ['bangkok','new-york'])test(city+' collapsed accepted Journey keeps its exact drawn paths during same Street glyph reload',async()=>{
+    const f=await visibleWorkerTrip(city),reference=currentTripFeatures(f),view=f.p.camera;
+    collapseJourneyFromLayers(f);await f.p.switchMapRenderer();const street=f.native.at(-1);
+    street.fire('style.load');assertSameMapTrip(currentTripFeatures(f),reference);
+    const sources=paths.map(id=>street.getSource(id)),focusOwner={};f.document.activeElement=focusOwner;
+    street.fire('error',{error:{message:'glyph load failed'}});
+    assert.ok(paths.every(id=>!street.getSource(id)),'mock represents MapLibre diff:false source rebuild');
+    street.fire('style.load');street.fire('load');
+    assert.strictEqual(f.p.current,street);assert.equal(f.p.panelOpen,false);
+    assert.ok(paths.every((id,i)=>street.getSource(id)!==sources[i]));
+    assertSameMapTrip(currentTripFeatures(f),reference);
+    assert.deepEqual(paths.map(id=>street.getSource(id).writes),reference.map(rows=>Number(rows.length>0)),'one repaint per previously drawn source');
+    assert.deepEqual(f.p.camera,view);assert.strictEqual(f.document.activeElement,focusOwner);
+    assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+    assert.deepEqual(f.fetchInputs,['https://source.invalid/']);
+});
+
+test('glyph retry before first Street readiness still honors the existing Simple handoff',async()=>{
+    const f=await visibleWorkerTrip(),reference=currentTripFeatures(f),view=f.p.camera;
+    collapseJourneyFromLayers(f);await f.p.switchMapRenderer();const street=f.native.at(-1);
+    assert.ok(paths.every(id=>!street.getSource(id)));
+    street.fire('error',{error:{message:'glyph load failed'}});street.fire('style.load');
+    assertSameMapTrip(currentTripFeatures(f),reference);
+    assert.deepEqual(f.p.camera,view);
+    assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+});
+
+test('the same-Street retry cannot restore a relinquished, stale, modal-blocked or retired Journey',async()=>{
+    for(const scenario of ['left','clear','selection','line','modal before','modal after','other pins','old request','opt-out','retired']){
+        const f=await visibleWorkerTrip(),view=f.p.camera;
+        collapseJourneyFromLayers(f);await f.p.switchMapRenderer();const street=f.native.at(-1);
+        street.fire('style.load');assert.deepEqual(countsOnMap(f),[1,1,1,0,2]);
+        if(scenario==='modal before')f.document.modal=true;
+        street.fire('error',{error:{message:'glyph load failed'}});
+        if(scenario==='left'){f.p.leave();f.p.reenter();f.p.close();}
+        if(scenario==='clear')f.p.hideTripMap();
+        if(scenario==='selection')f.p.selectStation(null);
+        if(scenario==='line')f.p.selectLine(null);
+        if(scenario==='modal before')f.document.modal=false;
+        if(scenario==='modal after')f.document.modal=true;
+        if(scenario==='other pins')f.ctx.journeyDestination.coordinates=[-73.98,40.721];
+        if(scenario==='old request')f.ctx.journeyRequest++;
+        if(scenario==='opt-out')f.ctx.driveVisible=false;
+        if(scenario==='retired')street.fire('webglcontextlost');
+        street.fire('style.load');street.fire('load');
+        assert.deepEqual(countsOnMap(f),[0,0,0,0,0],scenario);
+        assert.deepEqual(f.p.camera,view);
+        assert.ok(f.calls.every(type=>type==='GET_DEMAND_GRID'));
+    }
 });
 
 test('a collapsed Journey handoff cannot resurrect cleared, pending or superseded paths or opted-out comparisons',async()=>{
