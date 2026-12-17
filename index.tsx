@@ -34,6 +34,7 @@ import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY,
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
+import {TOGGLE_LAYERS,DISMISS_LAYERS,pickLayerFocus,visibleLayerControl} from './layers-focus';
 import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
 import type { DispatchAction, StarterResult } from './first-service';
 import {terminalSummary,departureTiming} from './dispatch-summary';
@@ -67,6 +68,7 @@ let blueCorridorCard:HTMLElement;
 let blueCorridorButton:HTMLButtonElement;
 let blueCorridorError:HTMLElement;
 let mapModeButton: HTMLButtonElement;
+let closeMapLayers:(restore?:boolean)=>void=()=>{};
 let missionMarkup: HTMLDivElement;
 let dispatchGuide:ReturnType<typeof installAtlasConsole>;
 let practiceButton: HTMLButtonElement;
@@ -869,12 +871,7 @@ function showPanel(open:boolean){
     if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
     if(leftPanelContainer){leftPanelContainer.hidden=!open;leftPanelContainer.inert=!open;}
     watchInspector();updateRidershipVisibility();
-    if(open&&matchMedia('(max-width:700px)').matches){
-        const layers=document.getElementById('network-layers');
-        if(layers?.classList.contains('open')){
-            layers.classList.remove('open');document.getElementById('layers-trigger')?.setAttribute('aria-expanded','false');
-        }
-    }
+    if(open&&matchMedia('(max-width:700px)').matches)closeMapLayers(false);
     if(uiContainer){
         uiContainer.dataset.panel=open?'open':'map';
         uiContainer.dataset.inspector=leftPanelMode;
@@ -2939,25 +2936,41 @@ function renderUI() {
     // Right Panel
     const rightPanel = document.createElement('div');
     rightPanel.className = 'panel right-panel';
-    rightPanel.id = 'network-layers';
+    rightPanel.id='network-layers';rightPanel.inert=true;rightPanel.setAttribute('role','region');
+    rightPanel.setAttribute('aria-labelledby','network-layers-title');
     const layersTrigger=document.createElement('button');
     layersTrigger.type='button';layersTrigger.id='layers-trigger';
     layersTrigger.setAttribute('aria-expanded','false');layersTrigger.setAttribute('aria-controls','network-layers');
-    layersTrigger.onclick = () => {
-        const open = rightPanel.classList.toggle('open');
-        if(open&&matchMedia('(max-width:700px)').matches)showPanel(false);
-        layersTrigger.setAttribute('aria-expanded', String(open));
+    let layerOpener:HTMLButtonElement|undefined;
+    const dismissLayer=(restore:boolean,from?:HTMLButtonElement)=>{
+        if(!rightPanel.classList.contains('open'))return;
+        rightPanel.classList.remove('open');rightPanel.inert=true;
+        layersTrigger.setAttribute('aria-expanded','false');
+        if(restore)pickLayerFocus(visibleLayerControl,from,layerOpener,layersTrigger,uiContainer.querySelector<HTMLButtonElement>('#ap-layers'))?.focus({preventScroll:true});
+        layerOpener=undefined;
     };
+    closeMapLayers=(restore=false)=>dismissLayer(restore);
+    const toggleLayer=(opener:HTMLButtonElement)=>{
+        if(rightPanel.classList.contains('open')){dismissLayer(true,opener);return;}
+        layerOpener=opener;rightPanel.classList.add('open');rightPanel.inert=false;
+        if(matchMedia('(max-width:700px)').matches)showPanel(false);
+        layersTrigger.setAttribute('aria-expanded','true');
+        const focusable=Array.from(rightPanel.querySelectorAll<HTMLElement>('button,input,select,a[href]'));
+        pickLayerFocus(visibleLayerControl,closeLayers,...focusable)?.focus({preventScroll:true});
+    };
+    layersTrigger.onclick=()=>toggleLayer(layersTrigger);
+    layersTrigger.addEventListener(TOGGLE_LAYERS,event=>{
+        if(event instanceof CustomEvent&&event.detail instanceof HTMLButtonElement)toggleLayer(event.detail);
+    });
+    layersTrigger.addEventListener(DISMISS_LAYERS,()=>dismissLayer(false));
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && rightPanel.classList.contains('open')) {
-            rightPanel.classList.remove('open');
-            layersTrigger.setAttribute('aria-expanded','false');
-            layersTrigger.focus();
-        }
+        if(event.defaultPrevented||event.key!=='Escape'||!rightPanel.classList.contains('open')||
+           document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
+        event.preventDefault();event.stopPropagation();dismissLayer(true);
     });
     const rightPanelHeader = document.createElement('div');
     rightPanelHeader.className = 'panel-header';
-    rightPanelHeader.innerHTML = `<h3>Map layers</h3>`;
+    rightPanelHeader.innerHTML = `<h3 id="network-layers-title">Map layers</h3>`;
     const headerButtons = document.createElement('div');
     headerButtons.className = 'header-buttons';
 
@@ -2981,7 +2994,7 @@ function renderUI() {
     uiContainer.appendChild(rightPanel);
     const closeLayers=document.createElement('button');
     closeLayers.type='button';closeLayers.textContent='×';closeLayers.className='ai-layer-close';
-    closeLayers.setAttribute('aria-label','Close map layers');closeLayers.onclick=()=>layersTrigger.click();
+    closeLayers.setAttribute('aria-label','Close map layers');closeLayers.onclick=()=>dismissLayer(true);
     rightPanelHeader.append(closeLayers);
     const cameraControls=document.createElement('div');cameraControls.className='ai-camera';
     cameraControls.setAttribute('aria-label','Map camera');
@@ -3103,6 +3116,7 @@ function renderUI() {
     renderJourneyPlannerPanel(); // Initial render
     renderFirstService();
     document.addEventListener('keydown', event => {
+        if(event.defaultPrevented)return;
         const target = event.target instanceof Element?event.target:null;
         if(manualSaveKey(event,!!map?.getSource('lines')&&!suppressSave,
             !!target?.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"])'),

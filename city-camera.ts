@@ -85,3 +85,10 @@ export function fitGroundPoints(cam:CityCamera,points:readonly LonLat[],rect:Gro
     }
     return result;
 }
+
+export function fitGroundBox(cam:CityCamera,box:readonly [number,number,number,number],rect:GroundRect,minScale:number,maxScale:number):GroundFit|null{
+    const [west,south,east,north]=box;
+    if(box.some(n=>!Number.isFinite(n))||west>east||south>north||
+        west< -180||east>180||south< -90||north>90)return null;
+    return fitGroundPoints(cam,[[west,south],[west,north],[east,south],[east,north]],rect,minScale,maxScale);
+}

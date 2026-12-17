@@ -1305,3 +1305,59 @@ test('Auto fleet addition leaves the original Rush and historical replay dispatc
         assert.equal(frame.services[1].recent.length,0);assert.equal(frame.stationQueues[1],1);
     }
 });
+
+test('paused shared interval edits retire obsolete reservations, and returning to the old number cannot resurrect a slot',t=>{
+    const create=()=>{
+        const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+        const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Shared '+(i+1)}}));
+        const routes=[1,2,3].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+            properties:{id,interval:120,fleet:2,...(id!==1?{sharedWith:1}:{})}}));
+        w.send('UPDATE_NETWORK',{lines:routes,stations:stops,revision:161});
+        const journey=w.journey(1,3);assert.equal(journey.legs[0].lineId,2);
+        const rider={id:2941,originStationId:1,destinationStationId:3,route:journey,currentLegIndex:0,spawnTime:0,readyAt:0};
+        w.exchange.add(rider);w.inspectLines().queues[1].push(rider);
+        w.send('WATCH_INSPECTOR',{stationId:1,lineId:2});w.send('START');
+        for(let i=0;i<11;i++)w.tick();w.send('PAUSE');
+        const held=w.last('TICK');
+        assert.equal(held.simTime,132);assert.equal(held.services[2].signalHeld,2);assert.equal(held.services[2].dispatchReliability.pending,2);
+        assert.equal(held.services[3].signalHeld,2);assert.equal(held.services[3].dispatchReliability.pending,2);
+        return w;
+    };
+    const w=create(),noOp=create(),snapshot=w.last('TICK').services[2];
+    w.send('SET_INTERVAL',{id:2,interval:240});
+    const first=w.last('SERVICE_STATE');
+    // Inspect before asserting: no simulated time change, and the other route
+    // must still have both genuine reservations for its established slots.
+    const stationAfterEdit=w.last('INSPECTOR_TELEMETRY');
+    assert.equal(stationAfterEdit.at,132);
+    assert.deepEqual(Array.from(stationAfterEdit.station.heldDepartures??[],r=>r.lineId),[3,3]);
+    assert.equal(first[3].signalHeld,2);assert.equal(first[3].dispatchReliability.pending,2);
+    w.send('SET_INTERVAL',{id:2,interval:120});
+    const restored=w.last('SERVICE_STATE'),stationAfterRestore=w.last('INSPECTOR_TELEMETRY');
+    assert.deepEqual(Array.from(stationAfterRestore.station.heldDepartures??[],r=>r.lineId),[3,3],
+        'returning the interval selector to 120 does not recreate the discarded reservation');
+    assert.equal(first[2].signalHeld,0);assert.equal(restored[2].signalHeld,0);
+    assert.equal(restored[2].signalSeconds,snapshot.signalSeconds,'retain elapsed physical delay, not a current hold');
+    assert.deepEqual({...restored[2].dispatchReliability},{onTime:0,late:0,canceled:0,pending:0,lateSeconds:0});
+    noOp.send('SET_INTERVAL',{id:2,interval:120});
+    assert.equal(noOp.last('SERVICE_STATE')[2].signalHeld,2,'an interval no-op does not change the pending slot');
+    for(const run of [w,noOp]){run.send('START');run.tick();run.tick();}
+    const fixed=w.last('TICK'),control=noOp.last('TICK');
+    assert.equal(fixed.simTime,156);assert.equal(control.simTime,156);
+    assert.equal(fixed.services[2].recent.length,0);assert.equal(fixed.stationQueues[1],1);
+    assert.equal(control.stationQueues[1],0,'a genuine, unchanged hold can still carry its waiting rider');
+    assert.equal(fixed.services[3].recent.length,2,'the unaffected earlier reservation clears, even though the shared rail is unchanged');
+    assert.ok(fixed.services[3].recent.every(d=>d.at===156&&d.scheduledAt===120&&d.scheduleDelaySeconds===36));
+    assert.equal(fixed.services[3].dispatchReliability.late,2);
+    assert.ok(control.services[2].recent.every(d=>d.at===156&&d.scheduledAt===120&&d.scheduleDelaySeconds===36));
+    assert.equal(control.services[2].dispatchReliability.late,2);
+    let state=fixed;
+    for(let i=0;i<35&&!state.services[2].recent.length;i++){w.tick();state=w.last('TICK');}
+    const newRelease=state.services[2].recent[0];assert.ok(newRelease);
+    assert.deepEqual([newRelease.scheduledAt,newRelease.at],[240,240],'wait for a real slot on the edited timetable');
+    assert.equal(state.stationQueues[1],0);assert.equal(w.last('INSPECTOR_TELEMETRY').station.waiting,0);
+    assert.equal(state.services[2].recent.find(d=>d.stationId===1).boarded,1);
+    assert.equal(state.services[2].dispatchReliability.onTime+state.services[2].dispatchReliability.late,state.services[2].recent.length);
+    t.diagnostic(JSON.stringify({oldSlot:120,noOpRelease:156,otherLineRelease:fixed.services[3].recent[0].at,
+        editedFirstDeadline:newRelease.scheduledAt,editedFirstRelease:newRelease.at,editorHistory:state.services[2].dispatchReliability}));
+});

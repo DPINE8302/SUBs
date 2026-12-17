@@ -439,6 +439,7 @@ self.onmessage = (e) => {
                 line.interval=interval;
                 fareComparison=emptyFareComparison();
                 line.service=newService();
+                terminalDispatcher.invalidateSchedule(line.id);
                 clearJourneyCache();
             }
             publishServiceState();

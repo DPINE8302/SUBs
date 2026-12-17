@@ -61,3 +61,31 @@ test('complete bundled Bangkok Blue and New York L tracks both fit typical mobil
     }
  }
 });
+
+test('fitting the real NYC 6 beside an inspector cannot clip after an asymmetric perspective translation',async()=>{
+ const {fitGroundBox}=await import('../city-camera.ts');
+ const points=(await import('../assets/cities/NYC/nyc-6-grand-central-brooklyn-bridge.json',{with:{type:'json'}})).default.track;
+ const west=Math.min(...points.map(p=>p[0])),east=Math.max(...points.map(p=>p[0]));
+ const south=Math.min(...points.map(p=>p[1])),north=Math.max(...points.map(p=>p[1]));
+ const corners=[[west,south],[west,north],[east,south],[east,north]],mid=[(west+east)/2,(south+north)/2];
+ for(const [w,h,bearing,rect,minOldClip] of [[1363,936,36,{left:310,right:1307,top:62,bottom:888},83],[320,415,-19,{left:28,right:264,top:62,bottom:295},8.4]]){
+    const c=new CityCamera(),pitch=49;
+    // Reproduce the legacy centred fit followed by a screen shift.
+    let lo=1700,hi=125000;
+    for(let i=0;i<14;i++){
+        const scale=(lo+hi)/2;c.update(mid,scale,.78,pitch,bearing,w,h);
+        const projected=corners.map(p=>c.project(p));
+        const span=k=>Math.max(...projected.map(x=>x[k]))-Math.min(...projected.map(x=>x[k]));
+        if(span('x')<=rect.right-rect.left&&span('y')<=rect.bottom-rect.top)lo=scale;else hi=scale;
+    }
+    c.update(mid,lo,.78,pitch,bearing,w,h);
+    const shift=c.inverse({x:(rect.left+rect.right)/2,y:(rect.top+rect.bottom)/2});
+    c.update([2*mid[0]-shift[0],2*mid[1]-shift[1]],lo,.78,pitch,bearing,w,h);
+    const clip=()=>Math.max(...points.map(loc=>{const p=c.project(loc);return Math.max(rect.left-p.x,p.x-rect.right,rect.top-p.y,p.y-rect.bottom,0);}));
+    assert.ok(clip()>minOldClip,clip());
+    const revised=fitGroundBox(c,[west,south,east,north],rect,1700,125000);assert.ok(revised);
+    c.update(revised.center,revised.zoomScale,.78,pitch,bearing,w,h);
+    assert.ok(clip()<.001,clip());
+    const bounded=fitGroundBox(c,[west,south,east,north],rect,1700,6500);assert.ok(bounded&&bounded.zoomScale<=6500);
+ }
+});
