@@ -3663,7 +3663,6 @@ function renderRouteDetailsPanel() {
         const element = container.querySelector(selector);
         if (element && element.textContent !== text) element.textContent = text;
     };
-    const len = line.geometry.coordinates.reduce((sum,p,i,pts) => i === 0 ? 0 : sum + turfDistance(pts[i-1],p),0);
     const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
     expressAction.hidden=ARL_MODE;
     const addUnavailable=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
@@ -3693,7 +3692,15 @@ function renderRouteDetailsPanel() {
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
     servicePicker.disabled=!activeLine||rushSetupLocked;
-    setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
+    let targetHeadway='—';
+    if(activeLine){
+        if(interval)targetHeadway=formatJourneyTime(interval);
+        else{
+            const len=line.geometry.coordinates.reduce((sum,p,i,pts)=>i===0?0:sum+turfDistance(pts[i-1],p),0);
+            targetHeadway='Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count));
+        }
+    }
+    setText('[data-headway]',targetHeadway);
     const feedback=serviceScheduleFeedback.state(simulationRevision,line.id);
     const timetableKnown=feedback==='current'&&observedService!==undefined;
     const waiting=feedback==='schedule-pending'?'Updating timetable…':'Waiting for current service data.';
@@ -4477,6 +4484,7 @@ function renderUI() {
     constructionOptions.insertAdjacentHTML('beforeend', `
         <label>Number of Tracks</label>
         <div id="track-count-control" class="segmented-control"></div>
+        <p class="mode-hint" id="track-count-note">Track count changes the construction quote and map appearance, not operating capacity.</p>
         <label for="elevation-slider">Elevation</label>
         <div class="ai-elevation"><button type="button" data-elevation-step="-1" aria-label="Lower track by one metre">−</button><span id="elevation-value">0m</span><button type="button" data-elevation-step="1" aria-label="Raise track by one metre">+</button></div>
         <input aria-label="Track elevation in metres" type="range" id="elevation-slider" min="-40" max="0" value="0">
@@ -4490,6 +4498,7 @@ function renderUI() {
     ['single', 'parallel', 'quad'].forEach(val => {
         const input = document.createElement('input');
         input.type = 'radio'; input.id = `track-${val}`; input.name = 'trackCount'; input.value = val;
+        input.setAttribute('aria-describedby','track-count-note');
         if (val === trackCount) input.checked = true;
         input.onchange = () => { trackCount = val as TrackCount; updateCostDisplay(); };
         const label = document.createElement('label');
@@ -4692,11 +4701,28 @@ function renderUI() {
         rightPanel.appendChild(container);
         return input;
     }
-    tracksToggle = createToggle('Tracks', true, handleLayerToggle);
+    const trackOverlayNote=document.createElement('small');
+    trackOverlayNote.id='layer-track-overlay-note';
+    trackOverlayNote.hidden=true;
+    trackOverlayNote.textContent='Turn Tracks on to see the selected overlay.';
+    const updateTrackOverlayNote=()=>{
+        const hidden=tracksToggle.checked||depthToggle.checked===speedToggle.checked;
+        if(trackOverlayNote.hidden!==hidden)trackOverlayNote.hidden=hidden;
+        for(const control of [depthToggle,speedToggle]){
+            const before=control.getAttribute('aria-describedby')??'';
+            const ids=before.split(/\s+/).filter(Boolean),describe=!hidden&&control.checked;
+            if(ids.includes(trackOverlayNote.id)===describe)continue;
+            const description=(describe?[...ids,trackOverlayNote.id]:ids.filter(id=>id!==trackOverlayNote.id)).join(' ');
+            if(description)control.setAttribute('aria-describedby',description);
+            else control.removeAttribute('aria-describedby');
+        }
+    };
+    tracksToggle = createToggle('Tracks', true, ()=>{updateTrackOverlayNote();handleLayerToggle();});
     stationsToggle = createToggle('Stations', true, ()=>{if(stationsToggle.checked)clearTrackAnchorCue();handleLayerToggle(false);if(mode==='place-station')refreshStopLayerHint();});
     trainsToggle = createToggle('Trains', true, ()=>handleLayerToggle(false));
-    depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;handleLayerToggle();});
-    speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;handleLayerToggle();});
+    depthToggle = createToggle('Track elevations', false, ()=>{if(depthToggle.checked)speedToggle.checked=false;updateTrackOverlayNote();handleLayerToggle();});
+    speedToggle = createToggle('Track speeds',false,()=>{if(speedToggle.checked)depthToggle.checked=false;updateTrackOverlayNote();handleLayerToggle();});
+    rightPanel.appendChild(trackOverlayNote);
     demandToggle = createToggle('Demand', false, ()=>handleLayerToggle(false));
     buildingsToggle=createToggle('Mapped buildings',NYC_MODE,()=>handleLayerToggle(false));
     attachNetworkPrint(rightPanel,()=>({city:ACTIVE_CITY,lines:lines.features,stations:stations.features,clock:simulationProgress.simTime,mode:ARL_MODE?'ARL historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox'}));
@@ -5309,7 +5335,7 @@ function showMapUnavailable() {
     const notice = document.createElement('section');
     notice.id = 'map-unavailable';
     notice.setAttribute('aria-labelledby', 'map-unavailable-title');
-    notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The map couldn’t start.</h1><p>This simulator needs WebGL. Try a recent browser with hardware acceleration enabled, then reload.</p><button type="button">Reload map</button>';
+    notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The built-in map couldn’t start.</h1><p>Reload to try again.</p><button type="button">Reload map</button>';
     notice.querySelector('button').onclick = () => location.reload();
     uiContainer.appendChild(notice);
     for (const surface of Array.from(uiContainer.children)) {
@@ -5846,7 +5872,10 @@ async function main() {
         // The opening clock alone is not work. Do not reserve a blank slot for a tab that never played or saved.
         if(pristineOpening!==undefined&&lastSavedTimestamp===0&&lastProgressSave===0&&simulationRevision===0&&
             !lines.features.length&&!stations.features.length&&JSON.stringify(normalizeProgress(simulationProgress))===pristineOpening)return;
-        if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0) storeLayout();
+        // Bangkok Sandbox can commit paid work before its first tick, even when the first save failed.
+        const workedBangkokOpening=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&draftWriteGuard&&simulationRevision>0&&
+            (lines.features.length>0||stations.features.length>0||simulationProgress.budget!==INITIAL_PROGRESS.budget);
+        if (lastSavedTimestamp > 0 || simulationProgress.simTime > 0 || workedBangkokOpening) storeLayout();
     });
     // An explicit Simple link chooses the starting renderer, not later Settings or Layers actions.
     if(new URLSearchParams(location.search).get('map')==='simple')startSchematic();

@@ -14,6 +14,7 @@ import {prepareTrackAlignment} from '../track-blueprint.ts';
 import {SERVICE_SPEED} from '../service-fleet.ts';
 import {trackSpeedColor,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT} from '../track-speed-style.ts';
 import {TRACK_ELEVATION_BANDS} from '../track-elevation.ts';
+import {pickLayerFocus} from '../layers-focus.ts';
 
 const read=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');
 const app=read('index.tsx'),simple=read('schematic-map.ts');
@@ -24,6 +25,9 @@ const code=compile([
     part(app,'function updateDataSource(','function clearTrainsFromCurrentServiceSnapshot('),
     part(app,'function updateRidershipVisibility(){','function addPlaybackControls('),
     part(app,'    function createToggle(', '    attachNetworkPrint(rightPanel'),
+    part(app,'function showPanel(', 'function selectStationForInspection('),
+    part(app,'    let layerOpener:HTMLButtonElement','    layersTrigger.addEventListener(TOGGLE_LAYERS'),
+    app.split('\n').find(line=>line.includes("closeLayers.onclick=()=>dismissLayer(true);")),
     'globalThis.probe={ready:()=>handleLayerToggle(),refresh:()=>refreshTrackSpeeds()};',
 ].join('\n'));
 const sourceCode=compile('globalThis.SimpleSources=class{sources=new Map();draw(){}rebuildHeadings(){}'+part(simple,'    addSource(id:string','    addLayer(')+'}');
@@ -55,10 +59,12 @@ function restored(city,dense=false){
 
 function scene(city,layout,nativeKernel){
     const items=new Map(),writes=[],layers=new Map(),paints=new Map(),cues=[],noop=()=>{};
-    let current,serial=0;
-    class Item{attrs={};checked=false;children=[];
+    let current,serial=0,active;
+    class Item{attrs={};checked=false;children=[];isConnected=true;
+        focus(){active=this;}
         appendChild(x){this.children.push(x);if(x.id)items.set(x.id,x);}
         setAttribute(k,v){this.attrs[k]=String(v);}
+        getAttribute(k){return this.attrs[k]??null;}
         removeAttribute(k){delete this.attrs[k];}
     }
     const mock={};vm.runInNewContext(sourceCode,mock);
@@ -79,14 +85,25 @@ function scene(city,layout,nativeKernel){
         }
     }
     replace();
+    const rightPanel=new Item(),layersTrigger=new Item(),closeLayers=new Item(),flags=new Set();
+    rightPanel.inert=true;
+    rightPanel.classList={contains:k=>flags.has(k),add:k=>flags.add(k),remove:k=>flags.delete(k)};
+    rightPanel.querySelectorAll=()=>[closeLayers,...items.values()].filter(x=>x!==items.get('layer-track-overlay-note'));
+    const width=nativeKernel?320:390;
     const ctx={NYC_MODE:city==='new-york',mode:'place-station',lines:{features:layout.lines},SERVICE_SPEED,trackSpeedColor,TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,TRACK_ELEVATION_BANDS,
         panelOpen:true,leftPanelMode:'route-details',selectedLineId:1,mapRidership:true,cohortOverlayActive:false,routeDetailsPanel:null,
-        rightPanel:new Item(),trackLegend:new Item(),document:{createElement:()=>new Item()},escapeHtml:s=>String(s).replaceAll('<','&lt;'),
+        rightPanel,layersTrigger,closeLayers,pickLayerFocus,visibleLayerControl:el=>el.isConnected&&!el.hidden,
+        matchMedia:q=>({matches:q==='(max-width:700px)'&&width<=700}),constructionBtn:null,closeMapLayers:null,
+        leftPanelContainer:new Item(),uiContainer:{dataset:{panel:'open'},querySelector:()=>null},
+        updateDraftOptionsToggle:noop,watchInspector:noop,trackLegend:new Item(),document:{createElement:()=>new Item()},
+        escapeHtml:s=>String(s).replaceAll('<','&lt;'),
         clearTrackAnchorCue:()=>cues.push('cue'),refreshStopLayerHint:()=>cues.push('stop hint'),
         map:{getSource:id=>id==='lines-speed'?current.source:undefined,getLayer:id=>({id,layout:layers.get(id)}),
             setLayoutProperty(id,k,v){layers.set(id,{[k]:v});},setPaintProperty(id,k,v){paints.set(id+':'+k,v);}}};
     vm.runInNewContext(code,ctx);
     return {ctx,writes,layers,paints,cues,read:()=>JSON.stringify(current.read()),replace,
+        openLayers(){layersTrigger.focus();layersTrigger.onclick();assert.equal(active,closeLayers);assert.equal(rightPanel.inert,false);},
+        closeLayers(){closeLayers.onclick();assert.equal(active,layersTrigger);assert.equal(rightPanel.inert,true);},
         toggle(id,checked){
             const node=items.get('layer-'+id);assert.ok(node);
             node.checked=checked;node.onchange({type:'change',target:node,currentTarget:node});
@@ -123,7 +140,22 @@ for(const city of ['bangkok','new-york'])for(const nativeKernel of [false,true])
             f.ctx.probe.refresh();assert.equal(f.writes.length,3);assert.notEqual(f.read(),payload);
 
             f.toggle('tracks',false);assert.equal(f.layers.get('lines-speed').visibility,'none');assert.equal(f.writes.length,4);
+            const note=f.ctx.rightPanel.children.find(item=>item.id==='layer-track-overlay-note');
+            assert.equal(note.hidden,false);
+            f.openLayers();
+            assert.equal(f.ctx.panelOpen,false,'real compact opener hides the existing inspector at 320/390');
+            assert.equal(f.ctx.uiContainer.dataset.panel,'map');
+            const latentPayload=f.read();
+            // Changing unrelated controls while the preferred overlay is latent must still skip its source.
+            for(const control of ['stations','trains','demand','mapped-buildings']){
+                f.toggle(control,false);f.toggle(control,true);
+                assert.equal(note.hidden,false);assert.equal(f.layers.get('lines-speed').visibility,'none');
+                assert.equal(f.writes.length,4);assert.equal(f.read(),latentPayload);
+            }
+            f.closeLayers();assert.equal(note.hidden,false,'closing Layers does not toggle its preference');
+            f.openLayers();assert.equal(note.hidden,false);
             f.toggle('tracks',true);assert.equal(f.layers.get('lines-speed').visibility,'visible');assert.equal(f.writes.length,5);
+            assert.equal(note.hidden,true);
             f.toggle('track-elevations',true);assert.equal(f.layers.get('lines-depth').visibility,'visible');assert.equal(f.writes.length,5);
             f.toggle('track-speeds',true);assert.equal(f.layers.get('lines-speed').visibility,'visible');assert.equal(f.writes.length,6);
         }

@@ -10,7 +10,7 @@ import {trackGuidance} from '../track-guidance.ts';
 import {surveyCaption,QUOTE_FORMATTER} from '../construction-quote.ts';
 import {SERVICE_SPEED} from '../service-fleet.ts';
 import {CityCamera} from '../city-camera.ts';
-import {speedPath,speedParent} from '../city-track-render.ts';
+import {speedPath,speedParent,corridorMetrics,DETAILED_TRACK_SCALE} from '../city-track-render.ts';
 import {TRACK_ELEVATION_BANDS,TRACK_ELEVATION_STOPS,UNKNOWN_TRACK_ELEVATION_COLOR,trackElevationColor} from '../track-elevation.ts';
 import {TRACK_SPEED_BANDS,DRAFT_EDIT_SPEED_DOT,DRAFT_SPEED_DOT_OUTLINE,trackSpeedColor,formatDraftSpeed} from '../track-speed-style.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
@@ -51,14 +51,18 @@ const nativeDepth=expression(part(part(app,"id: 'lines-depth'","    map.addLayer
 const nativeDraftInitial=expression(part(part(app,"id:'blueprint-speed-dots'","    if(!(map instanceof SchematicMap)"),"'circle-color':",",'circle-radius'").slice("'circle-color':".length),latest.paint_circle['circle-color']);
 const nativeSpeed=expression(part(part(app,"id:'lines-speed',type:","    map.addLayer({\n        id: 'station-queues'"),"'line-color':",",'line-width'").slice("'line-color':".length),latest.paint_line['line-color']);
 const rgb=color=>Color.parse(color).toString();
-function fixture(city,points){
+function fixture(city,points,{rush=false,arl=false}={}){
     const ny=city==='new-york',baseline=ny?nycCorridorLayout():blueCorridorLayout(),state=Object.fromEntries(['lines','lines-speed','drawing-line','blueprint-speeds','blueprint-conflicts'].map(k=>[k,{type:'FeatureCollection',features:[]}])) ,change=[],pays=[],updates=[],items=new Map(),noop=()=>{};
-    class Node{dataset={};style={};children=[];checked=false;setAttribute(){}removeAttribute(){}appendChild(child){this.children.push(child);if(child.id)items.set(child.id,child);}}
+    class Node{
+        dataset={};style={};children=[];checked=false;attrs={};
+        setAttribute(k,v){this.attrs[k]=v;}getAttribute(k){return this.attrs[k]??null;}removeAttribute(k){delete this.attrs[k];}
+        appendChild(child){this.children.push(child);if(child.id)items.set(child.id,child);}
+    }
     for(const key of ['build-method-control','elevation-slider','elevation-value'])items.set(key,new Node());
     state.lines.features=baseline.lines;
     const layers=new Map(),paints=new Map(),alignmentReview=new Node();
     const ctx={...palette,prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,
-       NYC_MODE:ny,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
+       NYC_MODE:ny,RUSH_MODE:rush,ARL_MODE:arl,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
        constructionSurvey:{get:()=> 'unavailable',set:noop},drawingLinePoints:points,stations:{features:baseline.stations},lines:state.lines,simulationProgress:{budget:5e9},
        items,document:{activeElement:null,createElement:()=>new Node(),getElementById:k=>items.get(k),querySelector:k=>k==='[data-alignment-review]'?alignmentReview:items.get(k.slice(1))},rightPanel:new Node(),
        map:{setPaintProperty(id,key,value){paints.set(id+':'+key,value);},getSource:id=>state[id]&&{setData(d){state[id]=d;change.push(id);}},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,key,value){layers.set(id,{id,layout:{[key]:value}});}},
@@ -148,4 +152,87 @@ test('shared modeled bands use raw values and the active day outline provides a 
     },0);
     const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
     for(const {color} of TRACK_SPEED_BANDS)assert.ok(contrast(color,DRAFT_SPEED_DOT_OUTLINE)>=3.9);
+});
+
+
+for(const [city,rules] of [['bangkok',{}],['new-york',{}],['bangkok',{rush:true}],['bangkok',{arl:true}]]){
+    test(city+(rules.rush?' Rush':rules.arl?' ARL':'')+' Layers explains one selected diagnostic only while Tracks is off',()=>{
+        const network=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+        const f=fixture(city,network.lines[0].geometry.coordinates.slice(0,3),rules);
+        const {ctx,baseline}=f,rows=['lines-main','lines-glow','lines-depth','lines-speed'];
+        const read=key=>ctx.items.get(key),note=read('layer-track-overlay-note'),depth=read('layer-track-elevations'),speed=read('layer-track-speeds');
+        const view=()=>rows.map(id=>f.layers.get(id)?.layout.visibility);
+        const plainLayer=()=>['visible','visible','none','none'];
+        const noRails=()=>rows.map(()=> 'none');
+        const described=(chosen,other)=>{assert.equal(chosen.getAttribute('aria-describedby'),note.id);assert.equal(other.getAttribute('aria-describedby'),null);};
+        assert.ok(ctx.rightPanel.children.includes(note),'note is part of the existing Layers scroll and reading order');
+        assert.equal(note.textContent,'Turn Tracks on to see the selected overlay.');
+        assert.equal(note.hidden,true);assert.equal(note.tabIndex,undefined);assert.equal(note.getAttribute('role'),null);
+        f.a.handleLayerToggle();assert.deepEqual(view(),plainLayer());
+        const geometry=JSON.stringify(baseline),selected=ctx.document.activeElement=speed;
+        f.a.setLayer('tracks',false);assert.equal(note.hidden,true);assert.deepEqual(view(),noRails());
+        f.a.setLayer('track-elevations',true);assert.equal(note.hidden,false);described(depth,speed);
+        assert.equal(ctx.trackLegend.hidden,true);assert.deepEqual(view(),noRails());
+        f.a.setLayer('track-speeds',true);assert.equal(note.hidden,false);described(speed,depth);
+        assert.equal(depth.checked,false);assert.equal(speed.checked,true);
+        assert.equal(ctx.trackLegend.hidden,true);assert.deepEqual(view(),noRails());
+        const speedSource=f.state['lines-speed'];
+        assert.ok(speedSource.features.length>0,'the loaded built route has true modeled speed records');
+        const speedData=JSON.stringify(speedSource);
+        f.a.setLayer('tracks',true);assert.equal(note.hidden,true);
+        assert.equal(speed.checked,true);assert.equal(speed.getAttribute('aria-describedby'),null);
+        assert.deepEqual(view(),['none','none','none','visible']);assert.equal(ctx.trackLegend.hidden,false);
+        assert.equal(JSON.stringify(f.state['lines-speed']),speedData);
+        assert.match(ctx.trackLegend.innerHTML,/Modeled track limits/);
+        f.a.setLayer('tracks',false);assert.equal(note.hidden,false);described(speed,depth);
+        speed.setAttribute('aria-describedby','existing-source '+note.id);
+        f.a.setLayer('track-elevations',true);assert.equal(note.hidden,false);
+        assert.equal(speed.getAttribute('aria-describedby'),'existing-source');assert.equal(depth.getAttribute('aria-describedby'),note.id);
+        f.a.setLayer('tracks',true);assert.equal(note.hidden,true);
+        assert.deepEqual(view(),['none','none','visible','none']);assert.match(ctx.trackLegend.innerHTML,/Built rail elevation/);
+        f.a.setLayer('tracks',false);f.a.setLayer('track-elevations',false);
+        assert.equal(note.hidden,true);assert.deepEqual(view(),noRails());
+        f.a.setLayer('tracks',true);assert.deepEqual(view(),plainLayer());
+        assert.equal(speed.getAttribute('aria-describedby'),'existing-source');
+        assert.equal(depth.getAttribute('aria-describedby'),null);
+        assert.equal(ctx.document.activeElement,selected);assert.equal(JSON.stringify(baseline),geometry);
+        assert.deepEqual(f.pays,[]);assert.deepEqual(f.updates,[]);
+    });
+}
+test('actual Track Options explains what each width changes without changing quotes or build controls',()=>{
+    const options=ts.transpile(part(app,"    constructionOptions.insertAdjacentHTML('beforeend', `\n        <label>Number of Tracks</label>",
+        "    (document.getElementById('elevation-slider') as HTMLInputElement).oninput"),{target:ts.ScriptTarget.ES2022});
+    for(const [city,points] of [
+        ['bangkok',[[100.49,13.744],[100.505,13.744],[100.505,13.7467]]],
+        ['new-york',[[-74.003,40.713],[-73.991,40.701],[-73.988,40.702]]],
+    ]){
+        const f=fixture(city,points),children=[],output=[];
+        f.a.changeMethod('tbm');
+        f.ctx.constructionOptions={insertAdjacentHTML(where,s){assert.equal(where,'beforeend');output.push(s);}};
+        const originalGet=f.ctx.document.getElementById;
+        f.ctx.document.getElementById=key=>key==='track-count-control'?{appendChild:n=>children.push(n)}:originalGet(key);
+        f.ctx.document.createElement=tag=>({tag,checked:false,attributes:{},setAttribute(k,v){this.attributes[k]=v;}});
+        vm.runInContext(options,f.ctx);
+        assert.match(output.join(''),/id="track-count-note">Track count changes the construction quote and map appearance, not operating capacity\.<\/p>/);
+        const radios=children.filter(n=>n.tag==='input'),labels=children.filter(n=>n.tag==='label');
+        assert.deepEqual(labels.map(n=>n.textContent),['Single','Parallel','Quad']);
+        assert.deepEqual(labels.map(n=>n.htmlFor),radios.map(n=>n.id));
+        assert.deepEqual(radios.map(n=>n.checked),[false,true,false]);
+        const mapped=[],totals=[];
+        for(const radio of radios){
+            assert.equal(radio.attributes['aria-describedby'],'track-count-note');
+            radio.onchange();
+            const offer=f.a.placedQuote();
+            assert.ok(offer.ready);
+            totals.push(offer.breakdown.total);
+            mapped.push(corridorMetrics(DETAILED_TRACK_SCALE+1,radio.value,false).paintTracks);
+        }
+        assert.deepEqual(mapped,[1,2,4]);
+        assert.ok(totals[0]<totals[1]&&totals[1]<totals[2]);
+        assert.deepEqual(f.pays,[]);
+        f.a.handleFinishLineClick();
+        assert.deepEqual(f.pays,[totals[2]]);
+        assert.deepEqual(f.updates,[[true,true]]);
+        assert.equal(f.state.lines.features.at(-1).properties.trackCount,'quad');
+    }
 });

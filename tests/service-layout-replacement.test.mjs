@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import {gunzipSync} from 'node:zlib';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import ts from 'typescript';
 import {stationServiceContext,activeStationService} from '../station-service-context.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
@@ -55,7 +56,7 @@ function sample(fleet,depart,tag,ids=[1]){
   lines:ids.map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[coordA,coordB,coordC]},properties:{id,fleet,interval:depart,cost:0}}))
  });
 }
-function fixture({rush=false,budget=5e9,initialLayout,onPost}={}){
+function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1}={}){
  const document={activeElement:null},writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
  let ridership;
  const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push([key,raw]);records.set(key,raw);}};
@@ -103,7 +104,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost}={}){
   sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{source:'loading'},FARE_PLANS:[],fareCents:()=>120,
   SANDBOX_SERVICE_PAYMENT:1.5,TRAIN_CREW_PER_HOUR,MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize,
   escapeHtml:String,serviceName:line=>'Line '+line.id,formatJourneyTime:String,
-  turfDistance:()=>1,terminalSummary,departureTiming,manualSaveMessage:()=>'',
+  turfDistance:distance,terminalSummary,departureTiming,manualSaveMessage:()=>'',
  };
  vm.runInNewContext(output,ctx);
  return {...ctx.probe,routeDetailsPanel,document,writes,messages,errors,stopLabels,hydrated,setupNode,lastRidership:()=>ridership,stored:()=>draftApi.loadDraft(storage),node:key=>routeDetailsPanel.querySelector(key)};
@@ -144,6 +145,52 @@ test('a same-ID/same-vertex-count import edits the replacement service even befo
  assert.equal(fx.routeDetailsPanel.rebuilds,2,'ordinary re-render leaves control object intact');
  assert.equal(fx.document.activeElement,kept);
 });
+const distanceCode=ts.transpile(part('function turfDistance(', 'function updateDataSource('),{target:ts.ScriptTarget.ES2022});
+const realDistance=vm.runInNewContext(distanceCode+'\nturfDistance');
+for(const [city,build] of [['Bangkok',blueCorridorLayout],['New York',()=>{
+ const l=nycCorridorLayout(),six=nycSixLayout(7,2);
+ return {stations:[...l.stations,...six.stations],lines:[...l.lines,...six.lines]};
+}]]){
+ test(city+' Service computes length only for a currently connected Auto service',()=>{
+  let calls=0;
+  const fx=fixture({distance(a,b){calls++;return realDistance(a,b);}}),
+   layout=normalizeLayout(build()),line=layout.lines[0],path=line.geometry.coordinates,
+   fixed=line.properties.interval,headway=()=>fx.node('[data-headway]').textContent;
+  const expected=()=>`Auto · ${estimatedHeadway(path.reduce((sum,p,i)=>i?sum+realDistance(path[i-1],p):0,0),
+   layout.stations.filter(s=>path.some(p=>p[0]===s.geometry.coordinates[0]&&p[1]===s.geometry.coordinates[1])).length,
+   line.properties.fleet)}`;
+  fx.adopt(layout);
+  const picker=fx.node(interval);picker.focus();
+  fx.observeCrew({1:{active:line.properties.fleet,retiring:0}},1);
+  assert.equal(calls,0);assert.equal(headway(),String(fixed));
+  assert.equal(fx.document.activeElement,picker);
+
+  picker.value='0';picker.onchange();
+  assert.equal(calls,path.length-1);assert.equal(headway(),expected());
+  assert.equal(fx.document.activeElement,picker);
+  // These changes deliberately keep both the same layout revision and owner.
+  const prior=headway();line.properties.fleet++;line.properties.trackCount='quad';
+  fx.render();assert.equal(calls,2*(path.length-1));assert.equal(headway(),expected());
+  assert.notEqual(headway(),prior);
+  const edited=path.findIndex(p=>!layout.stations.some(s=>p[0]===s.geometry.coordinates[0]&&p[1]===s.geometry.coordinates[1]));
+  assert.ok(edited>=0);path[edited]=[path[edited][0]+.008,path[edited][1]];
+  fx.render();assert.equal(calls,3*(path.length-1));assert.equal(headway(),expected());
+  assert.equal(fx.document.activeElement,picker);
+
+  calls=0;
+  for(const station of layout.stations)station.geometry.coordinates=[0,0];
+  fx.render();assert.equal(calls,0);assert.equal(headway(),'—');
+  const replacement=normalizeLayout(build());replacement.stations[0].properties.name='Restored platform';
+  fx.load(replacement);assert.equal(calls,0);assert.equal(headway(),String(fixed));
+  assert.equal(fx.document.activeElement,fx.node(interval));
+  assert.ok(fx.stopLabels.at(-1).includes('Restored platform'));
+  if(city==='New York'){
+   fx.select(2);assert.equal(headway(),String(replacement.lines[1].properties.interval));assert.equal(calls,0);
+  }
+  fx.select(null);assert.equal(calls,0);
+ });
+}
+
 test('an abandoned control does not edit any line after selection changes',()=>{
  const fx=fixture();fx.adopt(sample(3,120,'Network',[1,2]));
  const oldPlus=fx.node(plus);fx.node(chooser).focus();

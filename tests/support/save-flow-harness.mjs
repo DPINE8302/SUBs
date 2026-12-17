@@ -113,7 +113,9 @@ if(spec.operation==='fit'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
     if(spec.exitRevision!==undefined)vars.simulationRevision=spec.exitRevision;
+    if(spec.exitLayout)vars.loadScenario(spec.exitLayout,false);
     if(spec.setBeforeHide){vars.storeLayout();fault=undefined;}
+    if(spec.exitSuppressed)vars.suppressSave=true;
     listeners.pagehide?.();
 }else if(spec.operation==='reset'){
     if(spec.running)vars.isPlaying=true;
