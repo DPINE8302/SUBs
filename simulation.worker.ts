@@ -1067,7 +1067,7 @@ function spawnRush(){
     if(simTime<RUSH_START||simTime>RUSH_DEMAND_END||rush.done)return;
     for(let i=0;i<4;i++){
         const {from,to,salt}=tripFor(rushIndex++);
-        const origin=findNearestStation(from),destination=findNearestStation(to);
+        const origin=findNearestRushServedStation(from),destination=findNearestRushServedStation(to);
         const route=origin&&destination?findRoute(origin.id,destination.id):null;
         const access=origin&&destination?(turfDistance(from,origin.coords)+turfDistance(to,destination.coords))/WALK_SPEED_MPS:Infinity;
         const mode=chooseMode(turfDistance(from,to),access,route,salt);
@@ -1459,10 +1459,12 @@ function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
 
 
 // --- UTILITY FUNCTIONS ---
-function findNearestStation(coords: number[]): SimStation | null {
+function findNearestRushServedStation(coords: number[]): SimStation | null {
     let closestStation: SimStation | null = null;
     let minDistance = Infinity;
     Object.values(simStations).forEach(station => {
+        // A bare platform or a one-stop line cannot replace usable rail access.
+        if (![...station.lines].some(id => (simLines[id]?.stationDistances.length ?? 0) >= 2)) return;
         const dist = turfDistance(coords, station.coords);
         if (dist < minDistance) {
             minDistance = dist;

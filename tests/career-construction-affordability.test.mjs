@@ -80,7 +80,7 @@ const NYC='?city=new-york',CAREER='&rules=career';
 
 
 const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','changeFleet',
-    'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','formatCurrency','formatLedger','turfDistance'];
+    'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance'];
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
 const stationCost=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
@@ -113,7 +113,7 @@ async function screen({progress,network=EMPTY,packaged=true}={}){
         emptyFareComparison:()=>({}),invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop,
         updateCostDisplay:noop,clearStationHover:noop,startNycConstructionSurvey:noop,fitCityCorridor:noop,
         replaceStationQueueObservation:noop,clearStationService:()=>false,renderArl:noop,renderRush:noop,
-        renderRouteDetailsPanel:noop,manualSaveMessage:()=>'',estimateFare:null,catchmentDemand:null,inspectorWatch:'',
+        renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,catchmentDemand:null,inspectorWatch:'',
     };
     vm.createContext(ctx);vm.runInContext(uiCode,ctx);
     return {ctx,live,packets,nodes,canvas,
