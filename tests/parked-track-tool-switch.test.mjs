@@ -99,7 +99,7 @@ function app(width,{historical=false}={}){
         stationService:null,tripRefreshFocus:false,hoveredStationId:null,selectedLineId:null,selectedStationId:null,
         nextStationId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,buildMethod:'tbm',elevation:-21,trackCount:'single',
         simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,pendingFareReset:undefined,costDisplay:null};
-    const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','updateDrawingUIState','draftOptionsOpen',
+    const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','formatCurrency','updateDrawingUIState','draftOptionsOpen',
         'updateDraftOptionsToggle','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
         'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork',
         ...(historical?['setSelectedLine']:[])].map(get);

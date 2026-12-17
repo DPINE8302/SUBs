@@ -17,14 +17,14 @@ const price=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].repl
 const duplicate='There is already a station here.';
 const [huaLamphong,watMangkon]=blueCorridorLayout().stations.map(s=>s.geometry.coordinates);
 const near=[huaLamphong[0]+.00001,huaLamphong[1]];
-function placement(){
+function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=true}={}){
     const calls=[],announced=[],noop=()=>{};
     const control=()=>({style:{},classList:{toggle(){}},setAttribute(){}});
     const canvas={...control(),focus:()=>assert.fail('station refusals must not move focus')};
     const leftPanelContainer={hidden:false,inert:false,querySelector:()=>null};
     const status=name=>{let text='';return {dataset:{},get textContent(){return text;},
         set textContent(value){text=value;announced.push([name,value]);}};};
-    const ctx={practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,NYC_MODE:false,panelOpen:true,leftPanelMode:'construction',mode:'none',
+    const ctx={practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
         lines:{features:[]},stations:{features:[]},map:{getLayer:()=>true,getCanvas:()=>canvas},leftPanelContainer,
         buildTrackBtn:control(),buildStationBtn:control(),deleteBtn:control(),constructionBtn:null,
@@ -32,12 +32,17 @@ function placement(){
         undoPointBtn:null,quickUndo:null,quickFinish:null,finishLineBtn:null,blueCorridorCard:null,
         matchMedia:q=>({matches:q==='(max-width:700px)'}),updateDraftOptionsToggle:noop,watchInspector:noop,updateRidershipVisibility:noop,
         closeMapLayers:noop,clearStationHover:noop,updateDataSource:noop,renderBlueprintMemory:noop,
-        drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,STATION_BUILD_COST:price,simulationProgress:{budget:5e9},nextStationId:1,
+        drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,STATION_BUILD_COST:price,simulationProgress:{budget},nextStationId:1,
         payForConstruction(value){calls.push(['debit',value]);ctx.simulationProgress.budget-=value;},updateSimulationNetwork:()=>calls.push(['update'])};
     vm.createContext(ctx);vm.runInContext(source,ctx);
+    for(let i=0;i<earlierStops;i++){
+        const id=100+i;
+        ctx.stations.features.push({type:'Feature',id,geometry:{type:'Point',coordinates:[100.51+i*.001,13.75]},
+            properties:{id,name:'Earlier stop',cost:price}});
+    }
     ctx.setMode('place-station');
     const click=([lng,lat])=>ctx.onMapClick({point:{x:80,y:100},lngLat:{lng,lat}});
-    click(huaLamphong);
+    if(placeFirst)click(huaLamphong);
     return {ctx,click,calls,announced,canvas};
 }
 
@@ -75,3 +80,34 @@ test('a duplicate supersedes a real earlier budget refusal without leaking into 
     assert.doesNotMatch(ctx.mapHint.textContent,/station here|remaining trains restart/);
     assert.deepEqual(calls,[['debit',price],['update']]);
 });
+
+
+for(const nyc of [false,true])for(const career of [false,true])
+    test((nyc?'New York':'Bangkok')+' '+(career?'Career':'Sandbox')+' shows the actual Stop price before the first paid map click',()=>{
+        const chosen=nyc?[-74.002578,40.739777]:huaLamphong;
+        for(const earlierStops of [0,2])for(const short of [false,true]){
+            const budget=price-(short?.01:0);
+            const {ctx,calls,canvas,click}=placement({nyc,career,budget,earlierStops,placeFirst:false});
+            const actualPrice=ctx.formatCurrency(price);
+            const expected=earlierStops
+                ? `Two stops are ready. Choose Track to connect them, or add a stop for ${actualPrice}.`
+                : `Tap the map to place a station (${actualPrice} in-game).`;
+            assert.equal(ctx.mapHint.textContent,expected);
+            assert.equal(ctx.modeHint.textContent,expected);
+            assert.equal(ctx.panelOpen,false);
+            assert.equal(ctx.document.activeElement,canvas);
+            assert.deepEqual(calls,[]);
+            click(chosen);
+            assert.equal(ctx.stations.features.length,earlierStops+(short?0:1));
+            assert.deepEqual(calls,short?[]:[['debit',price],['update']]);
+            assert.equal(ctx.simulationProgress.budget,short?budget:0);
+            assert.equal(ctx.document.activeElement,canvas);
+            if(short){
+                assert.equal(ctx.mapHint.textContent,`Station costs ${actualPrice}. $0.01 short.`);
+                assert.equal(ctx.modeHint.textContent,ctx.mapHint.textContent);
+                assert.equal(ctx.mapHint.dataset.stationBudgetRefusal,ctx.mapHint.textContent);
+                ctx.clearResolvedStationBudgetHint(price);
+                assert.equal(ctx.mapHint.textContent,expected);
+            }
+        }
+    });
