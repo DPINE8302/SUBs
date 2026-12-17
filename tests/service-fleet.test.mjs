@@ -42,7 +42,15 @@ const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]}
 const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8').replaceAll('import.meta.url',JSON.stringify(import.meta.url)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
 function harness(seed=627, onClock=()=>{}, fetch, events={}) {
     let rng=seed;const math=Object.create(Math);math.random=()=>((rng=(Math.imul(1664525,rng)+1013904223)>>>0)/4294967296);
-    const routeModules={...routing,findClockJourney:(...args)=>{onClock();return routing.findClockJourney(...args);}};
+    const routeModules={...routing,
+        findClockJourney:(...args)=>{onClock();events.clock?.(args);return routing.findClockJourney(...args);},
+        findFastestJourney:(...args)=>{events.nominal?.(args);return routing.findFastestJourney(...args);},
+        findAccessibleJourney:(...args)=>{events.accessible?.(args);return routing.findAccessibleJourney(...args);},
+    };
+    const boundModules=events.bound?{...transferBound,createRailTransferBound:(...args)=>{
+        const bound=transferBound.createRailTransferBound(...args);
+        return (a,b)=>{const possible=bound(a,b);events.bound(a,b,possible);return possible;};
+    }}:transferBound;
     const timetableModules=events.timetable?{...timetable,chooseTimetableJourney:(...args)=>{
         events.timetable(args);return timetable.chooseTimetableJourney(...args);
     }}:timetable;
@@ -52,7 +60,7 @@ function harness(seed=627, onClock=()=>{}, fetch, events={}) {
     const messages=[];
     let tick, cadence, count=0;
     const self={...(fetch?{fetch}:{}),postMessage:msg=>{messages.push(msg);events.message?.(msg);},setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs,extended)=>{if(!pack){nycGround=costs;return;}const data={demand:pack,ground:costs};if(extended)nycExtended=data;else nycBase=data;applyNycDataset();}; self.testNycAccess=nycStationAccess; self.testForecastBase=()=>timedProfile?.base; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-transfer-bound")?transferBound:name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetableModules:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs,extended)=>{if(!pack){nycGround=costs;return;}const data={demand:pack,ground:costs};if(extended)nycExtended=data;else nycBase=data;applyNycDataset();}; self.testNycAccess=nycStationAccess; self.testForecastBase=()=>timedProfile?.base; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-transfer-bound")?boundModules:name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetableModules:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -1588,6 +1596,210 @@ test('manual Journey walking fallback keeps direction and admits a real 16th can
     assert.equal(reverse.reply.route,undefined,'the refill cannot reverse a one-way walk link');
     assert.match(reverse.reply.reason,/No connected rail trip/);
     assert.deepEqual(reverse.checked.filter(x=>x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[12,1800]]);
+});
+
+const mappedManualCases=[
+    {city:'new-york',asset:'cities/NYC/nyc-walk.pack.gz', origin:[-73.97576,40.75206],
+        decoys:[[-73.97574,40.75205],[-73.97595,40.75176],[-73.97599,40.75172],[-73.97609,40.75158]],
+        stockCandidate:7,meters:142},
+    {city:'bangkok',asset:'bangkok-walk.json.gz', origin:[100.5175971,13.7376083],
+        decoys:[[100.51739,13.73766],[100.5173,13.7377],[100.51726,13.73768],[100.51709,13.73775]],
+        stockCandidate:1,meters:226},
+];
+const mappedManualStation=(id,coordinates)=>({type:'Feature',id,geometry:{type:'Point',coordinates},properties:{id,name:'Authored spur '+id}});
+function mappedManualScenario(test,n){
+    const ny=test.city==='new-york',base=ny?nycCorridorLayout():blueCorridorLayout(),six=nycSixLayout(7,2);
+    const lines=ny?[...base.lines,...six.lines]:[...base.lines],stations=ny?[...base.stations,...six.stations]:[...base.stations];
+    for(let i=0;i<n;i++){
+        const stop=test.decoys[i],end=[stop[0]+.004+(i%2)*.0015,stop[1]+.003+i*.0015];
+        lines.push({...manualRail(101+i,[stop,end]),properties:{id:101+i,interval:0,fleet:2}});
+        stations.push(mappedManualStation(101+i,stop),mappedManualStation(201+i,end));
+    }
+    return {layout:normalizeLayout({lines,stations}),destination:base.stations.at(-1).geometry.coordinates};
+}
+function mappedManualHarness(test,{available=true,hold=false,careerMode=false}={}){
+    const body=gunzipSync(readFileSync(new URL('../assets/'+test.asset,import.meta.url))),feed=Promise.withResolvers();
+    const walks=[],searches=[],rail=[],bounds=[],fetches=[],received=new Map();
+    const w=harness(627,undefined,async url=>{
+        const basename=url.pathname.split('/').at(-1);
+        if(basename!==test.asset.split('/').at(-1))return new Response('',{status:503});
+        fetches.push(basename);
+        if(hold)await feed.promise;
+        return available?new Response(body):new Response('',{status:503});
+    },{walk:args=>walks.push({reverse:args[2],count:args[1].length,limit:args[3]}),
+        accessible:args=>searches.push(args.slice(0,2).map(points=>Array.from(points,p=>p.id))),
+        timetable:args=>rail.push(args.slice(0,2)),nominal:args=>rail.push(args.slice(0,2)),clock:args=>rail.push(args.slice(0,2)),
+        bound:(a,b,possible)=>bounds.push([a,b,possible]),
+        message:({type,payload})=>{
+            if(type==='JOURNEY_PLAN_RESULT'){const done=received.get(payload.request);received.delete(payload.request);done?.(payload);}
+        }});
+    if(careerMode)w.send('SET_CAREER');
+    w.send('SET_CITY',{city:test.city});
+    const query=(origin,destination,request,dispatchRevision=1)=>new Promise(resolve=>{
+        received.set(request,resolve);w.send('PLAN_JOURNEY',{origin,destination,request,dispatchRevision});
+    });
+    return {w,walks,searches,rail,bounds,fetches,query,feed,body};
+}
+const legIds=packet=>Array.from(packet.route?.legs??[],leg=>[leg.lineId,leg.fromStationId,leg.toStationId,leg.transferTime]);
+const walkCounts=(w,reverse)=>w.walks.filter(x=>x.reverse===reverse).map(x=>x.count);
+
+for(const city of mappedManualCases)test(city.city+' manual Journey sees the real fifth walkable platform only after four working isolated services fail',{timeout:12000},async t=>{
+    const model=mappedManualHarness(city),{w}=model;
+    w.send('RESTORE_PROGRESS',{budget:5e9,simTime:25200});
+    const starting=mappedManualScenario(city,3),expanded=mappedManualScenario(city,4);
+    w.send('UPDATE_NETWORK',{...starting.layout,revision:201});
+    const reference=[];
+    for(let reverse=0;reverse<2;reverse++){
+        const [a,b]=reverse?[starting.destination,city.origin]:[city.origin,starting.destination];
+        const before=model.searches.length;
+        reference.push(await model.query(a,b,711+reverse));
+        assert.equal(model.searches.length-before,1,'the positive first attempt is never widened');
+        assert.ok(reference.at(-1).route?.legs.length);
+    }
+    w.send('UPDATE_NETWORK',{...expanded.layout,revision:202});
+    assert.equal(w.inspectLines().trains.filter(x=>x.lineId>=101).length,8,'all four nearer spurs are genuinely operating');
+    w.send('PAUSE');
+    assert.equal(w.last('CHECKPOINT').progress.simTime,25200);
+    assert.equal(w.last('CHECKPOINT').progress.budget,5e9);
+    const baseline=JSON.stringify(w.last('CHECKPOINT')),svc=JSON.stringify(w.last('SERVICE_STATE'));
+    const evidence=[];
+    for(let reverse=0;reverse<2;reverse++){
+        model.searches.length=model.walks.length=model.rail.length=0;
+        const [a,b]=reverse?[expanded.destination,city.origin]:[city.origin,expanded.destination];
+        const reply=await model.query(a,b,711+reverse);
+        assert.equal(JSON.stringify(reply),JSON.stringify(reference[reverse]),'recovered route, access, timings and packet identity match the same healthy query');
+        assert.equal(Math.round(reply.walkAccess[reverse?1:0].meters),city.meters);
+        assert.equal(reply.walkAccess[reverse?1:0].state,'routed');
+        assert.equal(model.searches.length,2);
+        assert.deepEqual(model.searches[0][reverse?1:0],[101,102,103,104]);
+        assert.equal(model.searches[1][reverse?1:0][4],city.stockCandidate);
+        assert.match(JSON.stringify(legIds(reply)),city.city==='new-york'?/180/:/\[1,/);
+        for(const d of [false,true]){
+            assert.ok(walkCounts(model,d).reduce((a,b)=>a+b,0)<=16);
+            assert.ok(walkCounts(model,d).length<=2);
+        }
+        assert.ok(model.walks.every(x=>x.limit===1800));
+        assert.ok(model.rail.length<=4,'both scheduler paths count against the bounded extra search');
+        evidence.push({reverse,walks:[walkCounts(model,false),walkCounts(model,true)],railSolves:model.rail.length,mappedMeters:city.meters});
+    }
+    assert.equal(model.fetches.length,1,'all manual requests use one actual packaged walking graph');
+    w.send('PAUSE');
+    assert.equal(JSON.stringify(w.last('CHECKPOINT')),baseline);
+    assert.equal(JSON.stringify(w.last('SERVICE_STATE')),svc);
+    assert.equal(w.starts(),0);
+    t.diagnostic(JSON.stringify(evidence));
+});
+
+for(const city of mappedManualCases)test(city.city+' widening never invents access for missing or disconnected walking, or reuses a stale topology request',{timeout:12000},async()=>{
+    const {layout,destination}=mappedManualScenario(city,4);
+    const missing=mappedManualHarness(city,{available:false});
+    missing.w.send('UPDATE_NETWORK',{...layout,revision:210});
+    assert.equal((await missing.query(city.origin,destination,721)).route,undefined);
+    assert.equal(missing.searches.length,1);
+    assert.equal(missing.walks.length,0);
+    assert.equal(missing.fetches.length,1);
+
+    const retired=mappedManualHarness(city,{hold:true});
+    retired.w.send('UPDATE_NETWORK',{...layout,revision:211});
+    const old=retired.query(city.origin,destination,722,5);
+    const disconnected={stations:layout.stations,lines:layout.lines.filter(l=>l.id>=101)};
+    retired.w.send('UPDATE_NETWORK',{...disconnected,revision:212});
+    const current=retired.query(city.origin,destination,723,6);
+    retired.feed.resolve();
+    const [dropped,empty]=await Promise.all([old,current]);
+    assert.equal(dropped.stale,true);assert.equal(dropped.dispatchRevision,5);assert.equal(dropped.route,undefined);
+    assert.equal(empty.request,723);assert.equal(empty.dispatchRevision,6);assert.equal(empty.route,undefined);
+    assert.equal(retired.fetches.length,1);
+
+    // A legacy Census mapping request is not an ordinary Journey, even with healthy walks.
+    retired.w.send('UPDATE_NETWORK',{...layout,revision:213});
+    assert.equal((await retired.query(city.origin,destination,-41,7)).route,undefined);
+    assert.equal((await retired.query(city.origin,destination,724,7)).route.legs.length,city.city==='new-york'?2:1);
+
+    const career=mappedManualHarness(city,{careerMode:true});
+    career.w.send('UPDATE_NETWORK',{...layout,revision:214});
+    assert.equal((await career.query(city.origin,destination,725)).route,undefined);
+    assert.equal(career.searches.length,1,'Career still uses the existing route choice');
+});
+
+test('a capped manual Journey ranks new topology-eligible pairs by routed access with stable ties',()=>{
+    const source=readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8');
+    const start=source.indexOf('const EXTRA_MANUAL_RAIL_PAIRS='),end=source.indexOf('function handlePlanJourney(',start);
+    assert.ok(start>=0&&end>start);
+    const program=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022});
+    const choose=vm.runInNewContext(program+'extraManualRailPairs;');
+    const stops=(...ids)=>ids.map(([id,meters])=>({id,meters}));
+    const originalFrom=new Set([1]),originalTo=new Set([8]);
+    const from=stops([1,1],[2,28],[3,10],[4,10]),to=stops([8,1],[9,12]);
+    const examined=[];
+    const choice=choose(from,to,originalFrom,originalTo,(a,b)=>{examined.push([a,b]);return a!==1;});
+    const pairs=(value)=>Array.from(value.selected,([id,ds])=>[id,...ds]);
+    assert.deepEqual(pairs(choice),[[3,8],[4,8]],'new shorter paths beat a previously listed stop; exact ties preserve original from rank');
+    assert.equal(choice.limited,true,'a third reachable but unsearched pair is a real limit');
+    assert.deepEqual(examined,[[3,8],[4,8],[1,9],[3,9]],'known first-pass and unreachable pairs do not consume the cap');
+    const exact=choose(from,to,originalFrom,originalTo,(a,b)=>b===8&&(a===3||a===4));
+    assert.deepEqual(pairs(exact),pairs(choice));
+    assert.equal(exact.limited,false,'exactly filling the two slots is not a partial search when no possible pair was skipped');
+});
+
+for(const city of mappedManualCases)test(city.city+' ordinary manual widening respects the hard two-batch budget at both packed-map pins',{timeout:12000},async t=>{
+    const model=mappedManualHarness(city),{w}=model;
+    const packed=walk.decodeWalkBytes(model.body),[meta,flat]=packed,graph=new walk.WalkGraph(packed);
+    // Tha Phra itself is outside the packaged walk rectangle. Use a second genuinely covered Bangkok pin for this ceiling case.
+    const destination=city.city==='bangkok'?[100.482,13.755]:mappedManualScenario(city,0).destination;
+    const near=(pin,reverse)=>{
+        const candidates=[];
+        for(let i=0;i<flat.length;i+=2){
+            const p=[flat[i]/1e5,flat[i+1]/1e5],m=walk.localMeters(pin,p,meta.longitudeMeters);
+            if(m>=8&&m<250)candidates.push({p,m});
+        }
+        candidates.sort((a,b)=>a.m-b.m);
+        const spread=[];
+        for(const {p} of candidates){
+            if(spread.every(q=>walk.localMeters(p,q,meta.longitudeMeters)>6))spread.push(p);
+            if(spread.length>=45)break;
+        }
+        const routed=graph.plan(pin,spread,reverse,1800).flatMap((p,i)=>p.state==='routed'?[spread[i]]:[]);
+        assert.ok(routed.length>=17,'both ends really have a tail on the shipped directional foot graph');
+        return routed.slice(0,17);
+    };
+    const a=near(city.origin,false),b=near(destination,true);
+    w.send('UPDATE_NETWORK',{...normalizeLayout({
+        lines:[manualRail(1,a),manualRail(2,b)],
+        stations:[...a.map((p,i)=>mappedManualStation(i+1,p)),...b.map((p,i)=>mappedManualStation(i+30,p))],
+    }),revision:215});
+    assert.equal(w.inspectLines().trains.length,6,'the synthetic clusters are actual independent working rail services');
+    const reply=await model.query(city.origin,destination,726);
+    assert.equal(reply.route,undefined);
+    assert.match(reply.reason,/closest 16 stations/);
+    assert.deepEqual(walkCounts(model,false),[4,12]);assert.deepEqual(walkCounts(model,true),[4,12]);
+    assert.deepEqual(model.searches.map(args=>args.map(stops=>stops.length)),[[4,4]]);
+    assert.equal(model.rail.length,16,'the original 4 × 4 nominal searches are the only full routing calls');
+    assert.equal(model.bounds.length,240,'the extension visits each not-yet-checked pair exactly once at the cheap transfer bound');
+    assert.equal(new Set(model.bounds.map(([a,b])=>a+':'+b)).size,240);
+    assert.ok(model.bounds.every(([, ,possible])=>!possible));
+    assert.equal(model.fetches.length,1);
+    t.diagnostic(JSON.stringify({walksPerEnd:[4,12],originalRailQueries:model.rail.length,unreachablePairs:model.bounds.length}));
+
+    // As a deliberately extreme imported layout, this one service connects
+    // both mapped clusters on paper but cannot reach the other within three
+    // game hours. The topology bound therefore cannot itself limit the work.
+    const bends=city.city==='new-york'?[[-74.02,40.694],[-73.94,40.76]]:[[100.48,13.725],[100.548,13.759]];
+    const joined=[...a,...Array.from({length:100},(_,i)=>bends[i%2]),...b];
+    w.send('UPDATE_NETWORK',{...normalizeLayout({
+        lines:[{...manualRail(1,joined),properties:{id:1,interval:600,fleet:1}}],
+        stations:[...a.map((p,i)=>mappedManualStation(i+1,p)),...b.map((p,i)=>mappedManualStation(i+30,p))],
+    }),revision:216});
+    model.walks.length=model.searches.length=model.rail.length=model.bounds.length=0;
+    const declined=await model.query(city.origin,destination,727);
+    assert.equal(declined.route,undefined);
+    assert.equal(declined.reason,'No rail trip found in the limited station search. Try moving a pin closer to a served station.');
+    assert.deepEqual(walkCounts(model,false),[4,12]);assert.deepEqual(walkCounts(model,true),[4,12]);
+    assert.equal(model.rail.length,18,'16 initial genuine finite timetable searches plus two new eligible pairs');
+    assert.equal(model.bounds.length,21,'no extra topology scanning after an eligible third pair was skipped');
+    assert.ok(model.bounds.every(([, ,possible])=>possible));
+    assert.equal(model.fetches.length,1);
+    t.diagnostic(JSON.stringify({allTopologyPossible:true,walksPerEnd:[4,12],solverCalls:model.rail.length,transferBounds:model.bounds.length}));
 });
 
 test('manual NYC mixed Journey only shows a boarding clock backed by a usable train call after an L fleet edit',async()=>{
