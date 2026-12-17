@@ -67,7 +67,7 @@ export function installAtlasConsole(c:Config){
  }
 }
 /** Runs only when service layout changes, not on simulation ticks. */
-export function attachLineWorkspaces(container:HTMLElement,stops:{label:string;use:()=>void}[],color:string){
+export function attachLineWorkspaces(container:HTMLElement,stops:{label:string;use:(event:MouseEvent)=>void}[],color:string){
  const fleet=container.querySelector<HTMLElement>('.fleet-card'),accounts=container.querySelector<HTMLElement>('.line-account'),queues=container.querySelector<HTMLElement>('[data-queues]');
  if(!fleet||!accounts||!queues)return;
  const nodes=[{name:'Timetable',node:fleet},{name:'Accounts',node:accounts},{name:'Queues',node:queues}];

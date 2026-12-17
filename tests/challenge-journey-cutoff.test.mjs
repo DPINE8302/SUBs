@@ -9,14 +9,17 @@ import {RUSH_START,RUSH_END} from '../rush-hour.ts';
 import {ARL_START,ARL_DRAIN_END} from '../arl-cohort.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
 import {arlCorridorLayout,ARL_BASE_BUDGET} from '../arl-corridor.ts';
+import {normalizeProgress} from '../scenario-storage.ts';
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const exactAge=['updateJourneyAge','formatBoardingClock'].map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
+const exactAge=['updateJourneyAge','formatBoardingClock','setPlaying'].map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
 const begin=app.indexOf("        } else if (type === 'JOURNEY_PLAN_RESULT') {"),end=app.indexOf("        } else if(type==='FULL_WALK_RESULT'){",begin);
 assert.ok(begin>0&&end>begin);
-const viewCode=new vm.Script(ts.transpile(exactAge.join('\n')+'\nfunction receive(type,payload){if(false){'+app.slice(begin,end)+'}}',
-    {target:ts.ScriptTarget.ES2022}));
+const checkStart=app.indexOf("        if (type === 'CHECKPOINT') {"),checkEnd=app.indexOf("        } else if(type==='INSPECTOR_TELEMETRY'){",checkStart);
+assert.ok(checkStart>0&&checkEnd>checkStart);
+const viewCode=new vm.Script(ts.transpile(exactAge.join('\n')+'\nfunction receive(type,payload){if(false){'+app.slice(begin,end)+'}}'+
+    '\nfunction checkpoint(type,payload){'+app.slice(checkStart,checkEnd)+'}}',{target:ts.ScriptTarget.ES2022}));
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps=new Map();
 for(const {fileName:n} of ts.preProcessFile(raw).importedFiles){
     if(!n.startsWith('.'))continue;
@@ -25,7 +28,7 @@ for(const {fileName:n} of ts.preProcessFile(raw).importedFiles){
 }
 const workerCode=new vm.Script(ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-async function playthrough(rush){
+async function playthrough(rush,{planBeforePausing=false}={}){
     const layout=rush?rushStarterLayout():arlCorridorLayout(2,600),start=rush?RUSH_START:ARL_START,end=rush?RUSH_END:ARL_DRAIN_END;
     if(rush)Object.assign(layout.lines[0].properties,{fleet:2,interval:300});
     let timer,last,checkpoint,seed=429;
@@ -39,11 +42,11 @@ async function playthrough(rush){
     workerCode.runInNewContext({self,Math:math,TextDecoder,Response,Blob,URL,DecompressionStream,exports:{},require:n=>deps.get(n)});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const origin=layout.stations[0].geometry.coordinates,destination=layout.stations.at(-1).geometry.coordinates;
-    const plan=async request=>{
+    const plan=async(request,clock=checkpoint.progress.simTime)=>{
         send('PLAN_JOURNEY',{request,dispatchRevision:7,origin,destination});
         for(let tries=0;tries<20&&!replies.has(request);tries++)await flush();
         const p=replies.get(request);
-        assert.ok(p?.route,p?.reason);assert.equal(p.plannedAt,checkpoint.progress.simTime);
+        assert.ok(p?.route,p?.reason);assert.equal(p.plannedAt,clock);
         return p;
     };
     send('SET_CITY',{city:'bangkok'});send(rush?'SET_RUSH':'SET_ARL',{enabled:true});
@@ -51,6 +54,10 @@ async function playthrough(rush){
     send('START');for(let i=0;i<30;i++)timer();send('PAUSE');
     const early=await plan(71);send('START');
     for(let i=30;i<(end-start)/12-1;i++)timer();
+    if(planBeforePausing){
+        const late=await plan(72,last.simTime);
+        return {late,end,origin,destination,pause(){send('PAUSE');return checkpoint;}};
+    }
     send('PAUSE');const late=await plan(72);
     assert.equal(late.plannedAt,end-12);
     send('START');timer();assert.equal(timer,undefined);assert.equal(last.simTime,end);
@@ -60,7 +67,9 @@ function readout(rush,{origin,destination}){
     const status={textContent:''};
     const view={RUSH_MODE:rush,ARL_MODE:!rush,RUSH_END,ARL_DRAIN_END,leftPanelMode:'journey-planner',panelOpen:true,isPlaying:false,
         journeyPlannerPanel:{querySelector:()=>status},journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
-        tripChecking:false,tripNeedsRefresh:false,tripAutoRetry:false,journeyResult:null,
+        tripChecking:false,tripNeedsRefresh:false,tripAutoRetry:false,journeyResult:null,simulationRevision:1,
+        arlState:{done:false},rushState:{done:false},playBtn:{style:{}},pauseBtn:{style:{}},normalizeProgress,
+        updateProgressDisplay(){},storeLayout(){},renderRush(){},renderArl(){},renderFirstService(){},
         planReply,elapsedEstimate,journeyEstimateOverCutoff,showJourneyOnMap(){},
         renderJourneyRailReply(){status.textContent='';view.updateJourneyAge();}};
     vm.createContext(view);viewCode.runInContext(view);
@@ -116,4 +125,38 @@ test('same-clock cutoff uses the visible rounded duration and never fills in unk
     const finite={...late,timingSource:'finite-timetable',route:{...late.route,legs:[{forecastBoarding:now+2}]}};
     assert.equal(over(finite),true);
     assert.equal(over({...finite,route:{...finite.route,legs:[{forecastBoarding:now-1}]}}),false);
+});
+
+test('real same-clock Pause reveals the already-accepted live challenge estimate without requesting a route again',async()=>{
+    for(const rush of [true,false]){
+        const actual=await playthrough(rush,{planBeforePausing:true}),ui=readout(rush,actual);
+        const {view,status}=ui;
+        const message=`This estimate extends past the ${rush?'07:35 Rush Hour':'08:45 historical replay'} cutoff.`;
+        view.isPlaying=true;
+        assert.equal(ui.publish(actual.late),'');
+        let packet;const sent=[];
+        view.simulationWorker={postMessage(m){sent.push(m.type);assert.equal(m.type,'PAUSE');packet=actual.pause();}};
+        view.setPlaying(false);
+        assert.equal(status.textContent,'','wait for the real clock receipt');
+        assert.equal(packet.progress.simTime,actual.late.plannedAt);
+        assert.equal(packet.revision,1);
+        view.checkpoint('CHECKPOINT',packet);
+        assert.equal(status.textContent,message);
+        assert.deepEqual(sent,['PAUSE'],'no replan, new start or other worker command');
+        assert.equal(view.journeyResult.route,actual.late.route);
+        for(const setup of [
+            ()=>{view.isPlaying=true;},()=>{view.simulationProgress.simTime+=12;},()=>{view.dispatchRevision++;},
+            ()=>{view.RUSH_MODE=false;view.ARL_MODE=false;},()=>{view.tripNeedsRefresh=true;},
+        ]){
+            view.isPlaying=true;view.RUSH_MODE=rush;view.ARL_MODE=!rush;view.tripNeedsRefresh=false;
+            assert.equal(ui.publish(actual.late),'');view.isPlaying=false;setup();
+            view.checkpoint('CHECKPOINT',packet);
+            assert.equal(status.textContent,'','running/other modes and stale clocks or stamps must not display the note');
+        }
+        for(const altered of [{...packet,reason:'restored'},{...packet,revision:0}]){
+            view.isPlaying=true;view.tripNeedsRefresh=false;
+            assert.equal(ui.publish(actual.late),'');view.isPlaying=false;
+            view.checkpoint('CHECKPOINT',altered);assert.equal(status.textContent,'');
+        }
+    }
 });
