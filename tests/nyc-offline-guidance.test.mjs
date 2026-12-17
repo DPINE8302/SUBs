@@ -7,6 +7,7 @@ import ts from 'typescript';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {FARE_PLANS,emptyFareComparison} from '../fare-policy.ts';
 
 const index=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const renderStart=index.indexOf('function renderFirstService('),renderEnd=index.indexOf('function paintStationQueueHalos(',renderStart);
@@ -15,9 +16,11 @@ assert.ok(renderStart>=0&&renderEnd>renderStart&&eventStart>=0&&eventEnd>eventSt
 const placeStart=index.indexOf("        } else if(type==='PLACEMAP_UNAVAILABLE'){"),placeEnd=index.indexOf("        } else if (type === 'DEMAND_GRID_DATA')",placeStart);
 const syncStart=index.indexOf('function syncBangkokDemandSource(');
 assert.ok(placeStart>=0&&placeEnd>placeStart&&syncStart>=0&&syncStart<renderStart);
-const code=ts.transpile(index.slice(syncStart,renderEnd)+'\nfunction receive(type,payload){if(false){'+
+const fareStart=index.indexOf('function renderFareComparison('),fareEnd=index.indexOf('function renderRouteDetailsPanel(',fareStart);
+assert.ok(fareStart>=0&&fareEnd>fareStart);
+const code=ts.transpile(index.slice(syncStart,renderEnd)+index.slice(fareStart,fareEnd)+'\nfunction receive(type,payload){if(false){'+
     index.slice(eventStart,eventEnd)+'}}\nfunction receivePlaces(type,payload){if(false){'+index.slice(placeStart,placeEnd)+
-    '}}\nglobalThis.probe={renderFirstService,receive,receivePlaces};',{target:ts.ScriptTarget.ES2022});
+    '}}\nglobalThis.probe={renderFirstService,renderFareComparison,receive,receivePlaces};',{target:ts.ScriptTarget.ES2022});
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),worker=readFileSync(workerUrl,'utf8'),deps={};
 for(const {fileName} of ts.preProcessFile(worker).importedFiles){
@@ -44,14 +47,15 @@ async function workerState(offline){
     for(let i=0;i<300;i++)tick();
     return {payload,frame};
 }
-function view(city='new-york'){
+function view(city='new-york',hasFarePanel=false){
     const nodes=new Map(),key=s=>{if(!nodes.has(s))nodes.set(s,{});return nodes.get(s);};
     const notices=[],actions=[],survey=[],updates=[];
     const ctx={CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',catchmentDemand:{source:'loading'},mode:'none',serviceObjective,firstDispatchStep,
         completedSessionTrips:0,isPlaying:true,lines:{features:network.lines},stations:{features:network.stations},
         missionMarkup:{querySelector:key,dataset:{}},demoButton:{disabled:true},expressDemoButton:null,blueCorridorCard:null,
         uiContainer:{dataset:{mapReady:'true'}},dispatchGuide:{update:x=>notices.push(x)},missionSignature:'',practiceButton:{},
-        nycDemandState:'loading',document:{querySelector:key,getElementById:key},formatNumber:String,practiceMarkers:[],
+        nycDemandState:'loading',routeDetailsPanel:hasFarePanel?{querySelector:selector=>selector==='[data-fare-samples]'?key(selector):null}:null,
+        FARE_PLANS,estimateFare:emptyFareComparison(),document:{querySelector:key,getElementById:key},formatNumber:String,practiceMarkers:[],
         updateDrawingUIState(){},dispatchAction:action=>actions.push(action),
         panelOpen:false,leftPanelMode:'construction',constructionSurvey:{fail(){survey.push('failed');}},
         initConstructionSurvey:()=>survey.push('ready'),mappedBuildings:null,updateDataSource:(id,data)=>updates.push([id,data]),renderRouteDetailsPanel(){updates.push('service');}};
@@ -289,13 +293,18 @@ test('NYC missing packs report only the actually available source in either fini
 
 test('NYC can cache a late expansion response while disconnected without activating it',async()=>{
     const w=nycPackRace();w.network(w.removed,2);
+    const desk=view('new-york',true);desk.renderFareComparison(desk.ctx.routeDetailsPanel);
     await w.deliver(extendedPacks);
     assert.deepEqual(states(w),[],'settling an older eligible request must not make its pack eligible now');
+    for(const p of w.rows('NYC_DATA_STATE'))desk.receive('NYC_DATA_STATE',p);
+    assert.match(desk.key('[data-fare-samples]').textContent,/Loading New York commute data/);
     assert.deepEqual(gridSizes(w),[]);
     const waiting=w.run();assert.deepEqual(waiting.nycDemand,{state:'loading',jobs:0,mappedAlternatives:false});
     assert.equal(choices(waiting),0);
     w.network(w.restored,3);
     assert.deepEqual(states(w),[306779]);assert.deepEqual(gridSizes(w),[215]);
+    desk.receive('NYC_DATA_STATE',w.latest('NYC_DATA_STATE'));
+    assert.match(desk.key('[data-fare-samples]').textContent,/Run trains to compare/);
     assert.equal(w.fetches.length,4);
     const restored=w.run();assert.equal(restored.revision,3);assert.ok(choices(restored)>0);
 });

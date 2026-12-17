@@ -9,18 +9,25 @@ import {nycFareTrial} from './support/nyc-fare-fixture.mjs';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
 const names=['renderFareComparison','formatLedger','formatNumber'];
-const render=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).join('\n'),
-    {target:ts.ScriptTarget.ES2022}));
-function table(estimateFare,NYC_MODE=true){
+const stateStart=app.indexOf("        } else if(type==='NYC_DATA_STATE'){"),stateEnd=app.indexOf("        } else if (type === 'SERVICE_STATE')",stateStart);
+assert.ok(stateStart>0&&stateEnd>stateStart);
+const render=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).join('\n')+
+    '\nfunction receive(type,payload){if(false){'+app.slice(stateStart,stateEnd)+'}}',{target:ts.ScriptTarget.ES2022}));
+function fareDesk(estimateFare,NYC_MODE=true,nycDemandState='ready'){
     const sample={textContent:''},rows=FARE_PLANS.map(({cents})=>({cents,share:{textContent:''},gross:{textContent:''}}));
     const container={querySelector(key){
         if(key==='[data-fare-samples]')return sample;
         const row=rows.find(r=>key===`[data-fare-option="${r.cents}"]`);
         return {querySelector:selector=>selector==='td'?row.share:row.gross};
     }};
-    const view={FARE_PLANS,estimateFare,NYC_MODE};vm.createContext(view);render.runInContext(view);view.renderFareComparison(container);
-    return {sample:sample.textContent,rows:rows.map(r=>[r.cents,r.share.textContent,r.gross.textContent])};
+    const focus={id:'keep-me'},starter={textContent:''};
+    const view={FARE_PLANS,estimateFare,NYC_MODE,nycDemandState,CAREER_MODE:false,panelOpen:true,leftPanelMode:'route-details',
+        routeDetailsPanel:container,document:{querySelector:()=>starter,activeElement:focus},demoButton:{},uiContainer:{dataset:{mapReady:'true'}},
+        renderFirstService(){}};
+    vm.createContext(view);render.runInContext(view);view.renderFareComparison(container);
+    return {view,focus,container,display:()=>({sample:sample.textContent,rows:rows.map(r=>[r.cents,r.share.textContent,r.gross.textContent])})};
 }
+function table(estimateFare,NYC_MODE=true,nycDemandState='ready'){return fareDesk(estimateFare,NYC_MODE,nycDemandState).display();}
 
 test('actual NYC L+6 compares the same modeled trips at every fare while collecting the selected tickets',async()=>{
     const {final,checkpoints,state,scoring}=await nycFareTrial({config:'extended',observeScoring:true});
@@ -72,7 +79,7 @@ test('NYC missing data leaves the compare empty, and Career still uses its own p
     const missing=await nycFareTrial({offline:true});
     assert.equal(missing.state.state,'unavailable');
     assert.deepEqual(missing.final.fareComparison,emptyFareComparison());
-    assert.deepEqual(table(missing.final.fareComparison),{sample:'Run trains to compare prices on the same modeled trips.',
+    assert.deepEqual(table(missing.final.fareComparison,true,missing.state.state),{sample:'New York commute data is unavailable. Trains can still run, but fares can’t be compared without it.',
         rows:[[60,'—','—'],[120,'—','—'],[240,'—','—']]});
     assert.equal(missing.final.totalRidership,0);
     assert.ok(missing.final.trains.features.length>0);
@@ -82,4 +89,39 @@ test('NYC missing data leaves the compare empty, and Career still uses its own p
     assert.ok(career.final.totalRidership>0);
     assert.equal(career.final.fareReceipts,career.final.totalRidership*1095);
     assert.equal(career.final.servicePayments,0);
+});
+
+test('accepted NYC availability updates the closed Service fare table without showing stale results or opening it',async()=>{
+    const outage=await nycFareTrial({offline:true}),healthy=await nycFareTrial();
+    const previous=healthy.final.fareComparison; // an already-rendered table from the earlier valid sample
+    assert.ok(previous.samples>0);
+    const desk=fareDesk(previous),{view,focus,container}=desk;
+    assert.match(desk.display().sample,/922 modeled trip attempts/);
+    view.panelOpen=false;
+    view.receive('NYC_DATA_STATE',{state:'loading'});
+    assert.match(desk.display().sample,/Loading New York commute data/);
+    assert.deepEqual(desk.display().rows,[[60,'—','—'],[120,'—','—'],[240,'—','—']]);
+    view.receive('NYC_DATA_STATE',outage.state);
+    assert.match(desk.display().sample,/unavailable.*Trains can still run/);
+    assert.equal(view.panelOpen,false);
+    assert.equal(view.document.activeElement,focus);
+    assert.equal(view.estimateFare,previous,'old values are hidden, not rewritten');
+    assert.equal(outage.final.fareComparison.samples,0);
+    assert.ok(outage.final.trains.features.length>0&&outage.final.operatingSpend>0);
+    const unavailable=desk.display();
+    view.receive('NYC_DATA_STATE',outage.state);
+    assert.deepEqual(desk.display(),unavailable,'a repeated outage cannot revive old numbers');
+    view.estimateFare=emptyFareComparison();
+    view.receive('NYC_DATA_STATE',healthy.state);
+    assert.equal(desk.display().sample,'Run trains to compare prices on the same modeled trips.');
+    view.estimateFare=healthy.final.fareComparison;
+    view.panelOpen=true;view.renderFareComparison(container);
+    assert.match(desk.display().sample,/922 modeled trip attempts/);
+    assert.equal(view.document.activeElement,focus);
+
+    const bangkok=fareDesk(emptyFareComparison(),false,'unavailable');
+    assert.equal(bangkok.display().sample,'Run trains to compare prices on the same modeled trips.');
+    const career=fareDesk(emptyFareComparison());career.view.CAREER_MODE=true;
+    const initial=career.display();career.view.receive('NYC_DATA_STATE',outage.state);
+    assert.deepEqual(career.display(),initial,'availability does not update a Career fare table');
 });
