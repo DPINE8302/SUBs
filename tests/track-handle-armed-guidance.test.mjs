@@ -72,7 +72,7 @@ function fixture(city='bangkok'){
     querySelector(k){return this.fields.get(k)??this.children.map(n=>n.querySelector?.(k)).find(Boolean)??null;}
     closest(k){return (this.tag==='select'||this.tag==='input')&&k.includes(this.tag)?this:null;}
     querySelectorAll(k){return [...this.children.filter(n=>(k==='[data-elevation-step]'&&'elevationStep'in n.dataset)),...this.children.flatMap(n=>n.querySelectorAll?.(k)??[])];}
-    setAttribute(k,v){this.attrs[k]=String(v);}removeAttribute(k){delete this.attrs[k];}
+    setAttribute(k,v){this.attrs[k]=String(v);}getAttribute(k){return this.attrs[k]??null;}removeAttribute(k){delete this.attrs[k];}
     contains(n){return n===this||this.children.some(c=>c.contains?.(n));}
     getBoundingClientRect(){return this.tag==='options'?{top:82}:{top:24};}
     replaceChildren(...opts){this.options=opts;if(!opts.some(o=>o.value===this.value))this.value=opts[0]?.value;}

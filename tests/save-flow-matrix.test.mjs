@@ -576,3 +576,39 @@ test('covered explicit empty saves, deliberate empty records and failed manual a
         assert.deepEqual(effects(edited),[]);assert.equal(edited.after[key],peer);
     }
 });
+
+
+test('recovered Bangkok Sandbox pagehide retries committed work before the first tick, including a subsequently cleared site',()=>{
+    const sibling=record(NYC),station=JSON.parse(record(BKK)).layout.stations[0];
+    for(const [layout,budget,revision] of [
+        [{lines:[],stations:[station]},4_975_000_000,1],
+        [{lines:[],stations:[]},4_975_000_000,2],
+    ]){
+        const progress={simTime:0,budget};
+        const out=play('?city=bangkok&map=simple','pagehide',{values:{[NYC]:sibling},exitLayout:layout,
+            liveProgress:progress,exitRevision:revision,setBeforeHide:true,fault:{op:'set',key:BKK}});
+        assert.deepEqual(effects(out),[['set',BKK],['set',BKK]],'failed edit checkpoint, then exactly one guarded exit retry');
+        const restored=JSON.parse(out.after[BKK]);
+        assert.deepEqual(restored.progress,progress);
+        assert.deepEqual(restored.layout.stations.map(s=>s.geometry),layout.stations.map(s=>s.geometry));
+        assert.equal(out.after[NYC],sibling);
+        assert.deepEqual(out.worker,[],'pagehide does not post simulation or construction commands');
+    }
+});
+
+test('Bangkok Sandbox opening exit leaves pristine, preview-only, peer-owned, unreadable, or suppressed state untouched',()=>{
+    const peer=record(BKK),other=record(NYC);
+    const paid={exitRevision:1,liveProgress:{simTime:0,budget:4_975_000_000}};
+    for(const spec of [
+        {},{unfinished:true},{exitRevision:1},
+        {...paid,attach:peer},
+        {...paid,startupOnly:true,fault:{op:'get',key:BKK}},
+        {...paid,exitSuppressed:true},
+    ]){
+        const out=play('?city=bangkok&map=simple','pagehide',{values:{[NYC]:other},...spec});
+        assert.deepEqual(effects(out),[]);
+        assert.equal(out.after[BKK],spec.attach);
+        assert.equal(out.after[NYC],other);
+        assert.deepEqual(out.worker,[]);
+    }
+});
