@@ -48,12 +48,12 @@ function harness(seed=627, onClock=()=>{}, fetch, events={}) {
     const messages=[];
     let tick, cadence, count=0;
     const self={...(fetch?{fetch}:{}),postMessage:msg=>{messages.push(msg);events.message?.(msg);},setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; self.testNycAccess=nycStationAccess; function updateNetwork('),{self,URL,TextDecoder,Response,Blob,DecompressionStream,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walkModules:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
     const received=type=>messages.filter(m=>m.type===type).map(m=>m.payload);
-    return {send,last,received,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs), journey:self.testJourney, exchange:self.testExchange};
+    return {send,last,received,tick:()=>tick(),cadence:()=>cadence,starts:()=>count, inspectLines:()=>self.testLines(),loadNyc:(p,costs)=>self.testNyc(p,costs),nycAccess:self.testNycAccess, journey:self.testJourney, exchange:self.testExchange};
 }
 test('a route fleet defaults for old saves and persists valid dispatch sizes',()=>{
     assert.equal(normalizeLayout({lines,stations}).lines[0].properties.fleet,4);
@@ -1463,4 +1463,45 @@ test('a paused fleet withdrawal clears only its live signal hold without consumi
     assert.equal(peer.signalHeld,1);assert.equal(peer.dispatchReliability.late,1);assert.equal(peer.dispatchReliability.pending,1);
     capture('asymmetric physical release',w.last('TICK').services);
     t.diagnostic(JSON.stringify(stages));
+});
+
+test('fixed NYC tract access reuses exact inbound/outbound results and invalidates on coordinate, layout and pack changes',()=>{
+    const w=harness(),{coords,stations,line}=plannerPair();
+    const access=[];
+    const ground=offset=>({access(tract,stop,egress){access.push([tract,...stop,egress]);return offset+(egress?70:30);}});
+    const read=(point,tract=5,egress=false)=>Array.from(w.nycAccess(point,tract,egress)??[],s=>[s.id,s.meters]);
+    w.loadNyc(undefined,ground(0));
+    w.send('UPDATE_NETWORK',{lines:[line(1,2,120)],stations,revision:181});
+    assert.deepEqual(read(coords[0]),[[1,30]]);const first=access.length;assert.equal(first,1);
+    assert.deepEqual(read([...coords[0]]),[[1,30]]);assert.equal(access.length,first,'a true repeated tract is not rescanned');
+    assert.deepEqual(read(coords[0],5,true),[[1,70]]);assert.equal(access.length,first+1);
+    assert.deepEqual(read(coords[0],5,true),[[1,70]]);assert.equal(access.length,first+1);
+    assert.deepEqual(read([coords[0][0]+.002,coords[0][1]]),[[1,30]]);assert.equal(access.length,first+2,'same numeric tract with changed coordinates cannot reuse data');
+    w.send('UPDATE_NETWORK',{lines:[line(1,2,120)],stations:stations.map(s=>s.id===1?{...s,id:33,properties:{...s.properties,id:33}}:s),revision:182});
+    assert.deepEqual(read(coords[0]),[[33,30]]);assert.equal(access.length,first+3,'the actual replacement station is used');
+    w.loadNyc(undefined,ground(100));
+    assert.deepEqual(read(coords[0]),[[33,130]]);assert.equal(access.length,first+4,'dataset indices are not reused across ground packs');
+    w.loadNyc(undefined,undefined);assert.deepEqual(read(coords[0]),[]);
+});
+
+test('manual planning uses the current walking graph, not the separate cached NYC tract access',async()=>{
+    const {coords,stations,line}=plannerPair();
+    const terminal=coords[0],offset=[terminal[0]+.00035,terminal[1]];
+    async function reproduce(path){
+        const graph=JSON.stringify([{bounds:[100.49,13.73,100.58,13.76]},
+            [...offset,...terminal].map(x=>Math.round(x*1e5)),path?[0,1,3]:[]]);
+        const w=harness(627,undefined,async()=>new Response(graph));
+        w.send('SET_CITY',{city:'new-york'});
+        w.loadNyc(undefined,{access:()=>630});
+        w.send('UPDATE_NETWORK',{lines:[line(1,2,120)],stations,revision:183});
+        assert.deepEqual(Array.from(w.nycAccess(offset,3),x=>x.meters),[630]);
+        w.send('PLAN_JOURNEY',{origin:offset,destination:coords[1],request:291});
+        await new Promise(resolve=>setImmediate(resolve));
+        return w.last('JOURNEY_PLAN_RESULT');
+    }
+    const linked=await reproduce(true),broken=await reproduce(false);
+    assert.equal(linked.request,291);assert.equal(linked.walkAccess[0].state,'routed');
+    assert.ok(linked.walkToStationTime>0&&linked.walkToStationTime<40);
+    assert.equal(broken.request,291);assert.equal(broken.route,undefined);
+    assert.match(broken.reason,/No connected rail trip/);
 });
