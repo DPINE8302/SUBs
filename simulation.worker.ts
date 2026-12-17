@@ -438,6 +438,8 @@ self.onmessage = (e) => {
             const line=simLines[payload.id];
             if(!line)break;
             const interval=departureInterval(payload.interval);
+            const requested=payload.request!==undefined||payload.revision!==undefined;
+            if(requested&&(payload.revision!==revision||!Number.isSafeInteger(payload.request)||payload.request<1||interval!==payload.interval))break;
             if(interval!==line.interval){
                 line.interval=interval;
                 fareComparison=emptyFareComparison();
@@ -445,7 +447,7 @@ self.onmessage = (e) => {
                 terminalDispatcher.invalidateSchedule(line.id);
                 clearJourneyCache();
             }
-            publishServiceState();
+            publishServiceState(requested?{id:line.id,request:payload.request,interval}:undefined);
             break;
         }
         case 'BUILD_INFRASTRUCTURE':
@@ -617,8 +619,8 @@ function serviceSnapshot() {
     }
     return counts;
 }
-function publishServiceState() {
-    self.postMessage({type:'SERVICE_STATE',payload:serviceSnapshot()});
+function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number}) {
+    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{})});
     publishInspector();
 }
 
@@ -1174,14 +1176,16 @@ function spawnPassengers(hour:number){
         stationQueues[trip.origin].push(passenger);
     }
 }
-function nearbyServedStops(coords:number[]):AccessStop[]{
+const ACCESS_STOPS_PER_PIN=4;
+const MAX_MAPPED_STATION_CHECKS=16;
+function nearbyServedStops(coords:number[],limit=ACCESS_STOPS_PER_PIN):AccessStop[]{
     const candidates:AccessStop[]=[];
     for(const station of Object.values(simStations)){
         if(![...station.lines].some(id=>simLines[id]?.stationDistances.length>=2))continue;
         const meters=turfDistance(coords,station.coords);
         if(meters<=MAX_ACCESS_METERS)candidates.push({id:station.id,meters});
     }
-    return candidates.sort((a,b)=>a.meters-b.meters).slice(0,4);
+    return candidates.sort((a,b)=>a.meters-b.meters).slice(0,limit);
 }
 
 // Snapshot immutable game-clock forecasts once per simulated minute, rather
@@ -1348,22 +1352,35 @@ function generateIncident() {
 function handlePlanJourney(originCoords:number[],destCoords:number[],request:number,graph:WalkGraph|null,stamp:{dispatchRevision?:number}) {
     const reply=(result:Record<string,unknown>)=>self.postMessage({type:'JOURNEY_PLAN_RESULT',payload:{request,...stamp,plannedAt:simTime,...result}});
     const gather=(point:number[],reverse:boolean)=>{
-        const candidates=nearbyServedStops(point);
-        const walks=graph?.plan(point,candidates.map(c=>simStations[c.id].coords),reverse);
-        const routes=new Map<string|number,WalkJourney>();
-        const stops=candidates.flatMap((stop,i)=>{
-            const walk:WalkJourney=stop.meters<1?{state:'routed',meters:0,coords:[]}
-                :walks?.[i]??{state:'uncovered',meters:stop.meters,coords:[]};
-            if(walk.state==='disconnected')return [];
-            routes.set(stop.id,walk);
-            return [{...stop,meters:walk.state==='routed'?walk.meters:stop.meters}];
-        });
-        return {stops,routes};
+        // Bound manual mapped searches to two batches and at most sixteen
+        // checks per pin. The extra candidate detects an unsearched tail.
+        // Generated riders still use the standard four-candidate lookup.
+        const candidates=nearbyServedStops(point,graph?MAX_MAPPED_STATION_CHECKS+1:ACCESS_STOPS_PER_PIN);
+        const routes=new Map<string|number,WalkJourney>(),stops:AccessStop[]=[];
+        const accept=(batch:AccessStop[])=>{
+            const walks=graph?.plan(point,batch.map(stop=>simStations[stop.id].coords),reverse,MAX_ACCESS_METERS);
+            for(const [i,stop] of batch.entries()){
+                if(stops.length>=ACCESS_STOPS_PER_PIN)break;
+                const walk:WalkJourney=stop.meters<1?{state:'routed',meters:0,coords:[]}
+                    :walks?.[i]??{state:'uncovered',meters:stop.meters,coords:[]};
+                if(walk.state==='disconnected'||(walk.state==='routed'&&walk.meters>MAX_ACCESS_METERS))continue;
+                routes.set(stop.id,walk);
+                stops.push({...stop,meters:walk.state==='routed'?walk.meters:stop.meters});
+            }
+        };
+        accept(candidates.slice(0,ACCESS_STOPS_PER_PIN));
+        if(graph&&stops.length<ACCESS_STOPS_PER_PIN&&candidates.length>ACCESS_STOPS_PER_PIN){
+            accept(candidates.slice(ACCESS_STOPS_PER_PIN,MAX_MAPPED_STATION_CHECKS));
+        }
+        return {stops,routes,limited:stops.length<ACCESS_STOPS_PER_PIN&&candidates.length>MAX_MAPPED_STATION_CHECKS};
     };
     const access=gather(originCoords,false),egress=gather(destCoords,true);
     const trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops);
     if(!trip){
-        reply({reason:'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.'});
+        const reason=access.limited||egress.limited?
+            `No rail trip found among the closest ${MAX_MAPPED_STATION_CHECKS} stations checked per pin. Other nearby stations were not checked. Try moving a pin closer to one of them.`:
+            'No connected rail trip within walking range. Pick points closer to served stations or connect the lines.';
+        reply({reason});
         return;
     }
     const {route}=trip;

@@ -1534,3 +1534,58 @@ test('skip an impossible timed search, then allow a new Auto connection in the m
     assert.ok(calls.length>0,'the added Auto service cannot be omitted from the optimistic topology');
     assert.equal(w.forecastBase(),12,'real topology change still invalidates the old snapshot');
 });
+
+async function boundedManualWalkQuery({stationFeatures,lineFeatures,origin,destination,body,request=551}){
+    const checked=[];
+    const w=harness(627,undefined,async()=>new Response(body),{walk:args=>{
+        checked.push({point:Array.from(args[0]),count:args[1].length,reverse:args[2],radius:args[3]});
+    }});
+    w.send('UPDATE_NETWORK',{lines:lineFeatures,stations:stationFeatures,revision:195});
+    w.send('PLAN_JOURNEY',{origin,destination,request});
+    await new Promise(resolve=>setImmediate(resolve));
+    return {reply:w.last('JOURNEY_PLAN_RESULT'),checked};
+}
+const manualStops=coords=>coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Walk stop '+(i+1)}}));
+const manualRail=(id,coordinates)=>({type:'Feature',id,geometry:{type:'LineString',coordinates},properties:{id,fleet:3,interval:0}});
+
+test('manual Journey refills four rejected real Bangkok foot routes and finds the same bounded fifth-station trip',async()=>{
+    const origin=[100.50214,13.75291],destination=[100.549,13.744];
+    const decoys=[[100.50134,13.75215],[100.50393,13.75398],[100.50398,13.75517],[100.5071,13.75325]],walkable=[100.49756,13.75055];
+    const actualWalk=gunzipSync(readFileSync(new URL('../assets/bangkok-walk.json.gz',import.meta.url)));
+    const graph=new walk.WalkGraph(JSON.parse(actualWalk));
+    assert.ok(graph.plan(origin,decoys).every(link=>link.state==='disconnected'));
+    const trueWalk=graph.plan(origin,[walkable])[0];
+    assert.equal(trueWalk.state,'routed');assert.ok(Math.abs(trueWalk.meters-994.8553734786387)<1e-6);
+    const stationFeatures=manualStops([...decoys,walkable,destination]);
+    const usable=manualRail(1,[walkable,destination]);
+    const params={stationFeatures,origin,destination,body:actualWalk};
+    const {reply,checked}=await boundedManualWalkQuery({...params,lineFeatures:[usable,manualRail(2,decoys)]});
+    const control=await boundedManualWalkQuery({...params,lineFeatures:[usable]});
+    assert.equal(reply.route?.legs[0].fromStationId,5,'the true connected fifth platform survives a full first batch of rejected mapped walks');
+    assert.equal(reply.route.legs[0].toStationId,6);
+    assert.equal(JSON.stringify(reply),JSON.stringify(control.reply),'same routed result and path as the unbiased connected control');
+    assert.deepEqual(checked.filter(x=>!x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[1,1800]]);
+});
+
+test('manual Journey walking fallback keeps direction and admits a real 16th candidate without looking past its budget',async()=>{
+    const origin=[100.5,13.74],destination=[100.55,13.74];
+    const near=Array.from({length:17},(_,i)=>[100.5+(i+1)*.00050,13.74]);
+    const probe=async (rank,reverse)=>{
+        const coords=[...near.slice(0,rank),destination],end=coords.at(-2);
+        // The only mapped walking link is deliberately one-way: origin → ranked platform.
+        const body=JSON.stringify([{bounds:[100.49,13.73,100.56,13.75]},[origin,...coords].flat().map(x=>Math.round(x*1e5)),[0,rank,1]]);
+        return boundedManualWalkQuery({stationFeatures:manualStops(coords),lineFeatures:[manualRail(1,[end,destination]),manualRail(2,coords.slice(0,-2))],
+            origin:reverse?destination:origin,destination:reverse?origin:destination,body});
+    };
+    const within=await probe(16,false);
+    assert.equal(within.reply.route?.legs[0].fromStationId,16);
+    assert.deepEqual(within.checked.filter(x=>!x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[12,1800]]);
+    const beyond=await probe(17,false);
+    assert.equal(beyond.reply.route,undefined);
+    assert.match(beyond.reply.reason,/closest 16 stations/);
+    assert.deepEqual(beyond.checked.filter(x=>!x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[12,1800]]);
+    const reverse=await probe(16,true);
+    assert.equal(reverse.reply.route,undefined,'the refill cannot reverse a one-way walk link');
+    assert.match(reverse.reply.reason,/No connected rail trip/);
+    assert.deepEqual(reverse.checked.filter(x=>x.reverse).map(x=>[x.count,x.radius]),[[4,1800],[12,1800]]);
+});

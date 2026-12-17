@@ -42,6 +42,7 @@ import {TOGGLE_LAYERS,DISMISS_LAYERS,pickLayerFocus,visibleLayerControl} from '.
 import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
 import type { DispatchAction, StarterResult } from './first-service';
 import {terminalSummary,departureTiming} from './dispatch-summary';
+import {createServiceScheduleFeedback} from './service-schedule-feedback';
 import {sandboxCrewReadout} from './sandbox-crew-readout';
 import type {DispatchReliability} from './dispatch-summary';
 import {manualSaveKey,manualSaveMessage} from './save-shortcut';
@@ -130,8 +131,8 @@ type ServiceStats={active:number;retiring:number;headway?:number|null;platformWa
     dispatchReliability?:DispatchReliability;
     recent?:Array<{at:number;stationId:number|string;direction:number;boarded:number;scheduledAt?:number;scheduleDelaySeconds?:number}>};
 let serviceCounts:Record<string,ServiceStats>={};
-// SERVICE_STATE has no revision. Trust it for crew rates only once an actual
-// TICK confirms this layout; older messages precede that tick on the worker port.
+const serviceScheduleFeedback=createServiceScheduleFeedback();
+// Crew rates continue to use a layout already seen in a real simulation tick.
 let confirmedServiceRevision=-1;
 let routePanelSignature = '';
 let renderedServiceId:number|string|null=null;
@@ -2379,7 +2380,8 @@ function changeInterval(line:Feature<LineString>,value:number){
     const changed=departureInterval(line.properties.interval)!==interval;
     if(changed)estimateFare=emptyFareComparison();
     line.properties.interval=interval;
-    simulationWorker.postMessage({type:'SET_INTERVAL',payload:{id:line.id,interval}});
+    const edit=changed&&line.id!==undefined?serviceScheduleFeedback.begin(simulationRevision,line.id,interval):undefined;
+    simulationWorker.postMessage({type:'SET_INTERVAL',payload:edit??{id:line.id,interval}});
     if(changed)invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
@@ -2638,22 +2640,25 @@ function renderRouteDetailsPanel() {
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
     servicePicker.disabled=!activeLine;
     setText('[data-headway]',activeLine?(interval?formatJourneyTime(interval):'Auto · '+formatJourneyTime(estimatedHeadway(len,stationsOnLine.length,count))):'—');
-    setText('[data-measured-headway]',running.headway==null?'—':formatJourneyTime(running.headway));
-    setText('[data-platform-wait]',running.platformWait==null?'—':formatJourneyTime(running.platformWait));
-    const signalMessage=(running.signalSeconds||running.signalHeld||running.runningLimited)?
+    const feedback=serviceScheduleFeedback.state(simulationRevision,line.id);
+    const timetableKnown=feedback==='current'&&observedService!==undefined;
+    const waiting=feedback==='schedule-pending'?'Updating timetable…':'Waiting for current service data.';
+    setText('[data-measured-headway]',!timetableKnown||running.headway==null?'—':formatJourneyTime(running.headway));
+    setText('[data-platform-wait]',!timetableKnown||running.platformWait==null?'—':formatJourneyTime(running.platformWait));
+    const signalMessage=timetableKnown&&(running.signalSeconds||running.signalHeld||running.runningLimited)?
         'Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Total signal wait across trains: '+formatNumber(running.signalSeconds??0)+' s.':'';
-    setText('[data-slot-summary]',terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber));
+    setText('[data-slot-summary]',timetableKnown?terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber):waiting);
     setText('[data-signal-summary]',signalMessage);
     const signalRow=container.querySelector<HTMLElement>('[data-signal-summary]')!;
     signalRow.hidden=!signalMessage;
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
-    const departs=(running.recent??[]).slice().reverse();
+    const departs=timetableKnown?(running.recent??[]).slice().reverse():[];
     const rowsLog=departs.map(d=>{
         const time=[Math.floor(d.at/3600)%24,Math.floor(d.at/60)%60,Math.floor(d.at%60)].map(n=>String(n).padStart(2,'0')).join(':');
         const name=stations.features.find(s=>s.id===d.stationId)?.properties.name??'Terminal';
         const timing=departureTiming(d.scheduleDelaySeconds);
         return `<p class="departure-row"><time>${time}</time><span>${escapeHtml(name)}${timing?' · '+timing:''}</span></p>`;
-    }).join('')||'<p class="mode-hint">No terminal departures measured yet.</p>';
+    }).join('')||`<p class="mode-hint">${timetableKnown?'No terminal departures measured yet.':waiting}</p>`;
     if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
 
     const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
@@ -3879,6 +3884,7 @@ function initSimulationWorker() {
             const status=document.querySelector('[data-nyc-jobs]');
             if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':'New York commute sample could not be loaded.';
         } else if (type === 'SERVICE_STATE') {
+            if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
             serviceCounts = payload;
             trainsCountDisplay.textContent = String(Object.values(serviceCounts).reduce((n,s) => n+s.active,0));
             if (leftPanelMode === 'route-details') renderRouteDetailsPanel();
@@ -3941,6 +3947,7 @@ function initSimulationWorker() {
 
             stationRidership = dailyStationRidership;
             lineRidership = dailyLineRidership;
+            serviceScheduleFeedback.observe(payload.revision,simulationRevision);
             serviceCounts = payload.services ?? {};
             confirmedServiceRevision=payload.revision;
             
