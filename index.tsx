@@ -241,9 +241,9 @@ function formatCurrency(value: number) {
     return `$${Math.round(value)}`;
 }
 
-function formatCashflow(value: number) {
+function formatCashflow(value: number, isRate: boolean) {
     const sign = value >= 0 ? '+' : '-';
-    return `${sign}${formatCurrency(Math.abs(value))}/hr`;
+    return `${sign}${formatCurrency(Math.abs(value))}${isRate?'/hr':''}`;
 }
 
 function formatLedger(value:number,signed=false) {
@@ -767,8 +767,9 @@ function renderFirstService() {
     if(expressDemoButton)expressDemoButton.hidden=demoButton.hidden;
     if(blueCorridorCard)blueCorridorCard.hidden=!canStartBlueCorridor();
     const goal = serviceObjective({stations:stations.features,lines:lines.features},completedSessionTrips,isPlaying);
-    const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady]);
-    const step=firstDispatchStep(goal,isPlaying);
+    const passengerDataUnavailable=NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service';
+    const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerDataUnavailable]);
+    const step=firstDispatchStep(goal,isPlaying,passengerDataUnavailable);
     if (signature === missionSignature) return;
     missionSignature = signature;
     missionMarkup.dataset.stage = goal.stage;
@@ -780,8 +781,8 @@ function renderFirstService() {
     control.onclick=()=>dispatchAction(step.action);
     missionMarkup.querySelector('.mission-kicker').textContent = goal.stage === 'commuter' ? 'COMMUTER SERVICE'
         : goal.stage === 'complete' ? (CAREER_MODE?'SERVICE MILESTONE':'CHALLENGE COMPLETE') : 'FIRST SERVICE';
-    missionMarkup.querySelector('.mission-title').textContent = goal.title;
-    missionMarkup.querySelector('.mission-detail').textContent = goal.detail;
+    missionMarkup.querySelector('.mission-title').textContent = passengerDataUnavailable?step.status:goal.title;
+    missionMarkup.querySelector('.mission-detail').textContent = passengerDataUnavailable?step.detail:goal.detail;
     const progress = missionMarkup.querySelector('progress');
     progress.value = goal.percent;
     practiceButton.hidden = NYC_MODE || goal.stage === 'service' || goal.stage === 'commuter' || goal.stage === 'complete';
@@ -1486,8 +1487,9 @@ function invalidateTrip(){
 function updateJourneyAge(){
     if(leftPanelMode!=='journey-planner'||!journeyResult?.route||!panelOpen)return;
     const content=journeyPlannerPanel.querySelector<HTMLElement>('[data-journey-age]');
-    const firstLeg=journeyResult.route.legs[0];
-    const text=elapsedEstimate(simulationProgress.simTime,journeyResult.plannedAt,firstLeg?.forecastBoarding??firstLeg?.scheduledBoarding);
+    const shown=journeyResult.route.legs.map(leg=>leg.forecastBoarding??leg.scheduledBoarding)
+        .find(clock=>typeof clock==='number'&&Number.isFinite(clock)&&clock>=0);
+    const text=elapsedEstimate(simulationProgress.simTime,journeyResult.plannedAt,shown);
     if(content&&content.textContent!==text)content.textContent=text;
 }
 function resumeTripView(){
@@ -1892,6 +1894,14 @@ function handleImportScenario() {
 function loadScenario(scenario: Layout, restoring = false) {
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
+    if(selectedStationId!==null){
+        const prior=stations.features.find(stop=>stop.id===selectedStationId)?.geometry.coordinates;
+        const next=scenario.stations.find(stop=>stop.id===selectedStationId)?.geometry.coordinates;
+        if(!prior||!next||prior[0]!==next[0]||prior[1]!==next[1]){
+            selectStationForInspection(null);
+            if(leftPanelMode==='station-details'&&panelOpen)showPanel(false);
+        }
+    }
     // Clear existing network
     lines.features = [];
     stations.features = [];
@@ -3379,7 +3389,7 @@ function renderUI() {
     hud.className = 'hud';
     hud.innerHTML = `
         <span id="budget-display"><small>Budget</small><span class="value">$5.00B</span></span>
-        <span id="cashflow-display"><small>Last hour</small><span class="value">+$0/hr</span></span>
+        <span id="cashflow-display"${CAREER_MODE?' title="Operating net at the last hourly close: fares collected minus operating charges posted. Shows $0 until the first close; the first sample after loading may be shorter than an hour. Construction is separate."':''}><small>${CAREER_MODE?'Net at close':'Last hour'}</small><span class="value">${formatCashflow(0,!CAREER_MODE)}</span></span>
         <span id="ridership-display"><small>Arrivals</small><span class="value">0</span></span>
         <span id="wait-time-display" title="Average time from appearing at a station to arriving at the destination"><small>Trip time</small><span class="value">0s</span></span>
         <span><small>Trains</small><span class="value" id="trains-count">0</span></span>
@@ -3887,6 +3897,7 @@ function initSimulationWorker() {
             if(uiContainer.dataset.nycCommute!==nycDemandState)uiContainer.dataset.nycCommute=nycDemandState;
             const status=document.querySelector('[data-nyc-jobs]');
             if(status)status.textContent=nycDemandState==='ready'?formatNumber(payload.jobs)+' Census job links '+(payload.extended?'across the L and 6.':'around the L.')+' These are not subway rides.':'New York commute sample could not be loaded.';
+            renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
             serviceCounts = payload;
@@ -3946,7 +3957,7 @@ function initSimulationWorker() {
             ridershipDisplay.textContent = `${formatNumber(totalRidership)}`;
             completedSessionTrips = totalRidership;
             renderFirstService();
-            cashflowDisplay.textContent = `${formatCashflow(cashflowPerHour)}`;
+            cashflowDisplay.textContent = formatCashflow(cashflowPerHour,!CAREER_MODE);
             waitTimeDisplay.textContent = formatTime(avgWaitTime);
 
             stationRidership = dailyStationRidership;

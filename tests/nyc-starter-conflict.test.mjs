@@ -34,7 +34,7 @@ function setup({change=false,offline=false}={}){
   map:{getSource:()=>true,setFeatureState:noop},
   simulationWorker:{postMessage:v=>worker.push(JSON.parse(JSON.stringify(v)))},simulationProgress:{...initial.progress},simulationRevision:1,
   lines:{features:[]},stations:{features:[]},stationQueueObservation:null,inspectorWatch:'',panelOpen:false,leftPanelMode:'construction',
-  stationService:null,selectedLineId:null,nycDemandState:'ready',lastSavedTimestamp:offline?0:1000,lastProgressSave:0,savedMinute:0,suppressSave:false,
+  stationService:null,selectedStationId:null,selectedLineId:null,nycDemandState:'ready',lastSavedTimestamp:offline?0:1000,lastProgressSave:0,savedMinute:0,suppressSave:false,
   draftStatus:{textContent:''},modeHint:{textContent:''},mode:'none',NYC_MODE:true,CAREER_MODE:false,RUSH_MODE:false,rushStarted:false,
   catchmentDemand:null,estimateFare:null,nextLineId:1,nextStationId:1,
   setPlaying:x=>worker.push({type:x?'START':'PAUSE'}),setMode:noop,fitCityCorridor:()=>mapUpdates.push('fit'),clearStationService:()=>false,
