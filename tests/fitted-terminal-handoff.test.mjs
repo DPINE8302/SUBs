@@ -1,0 +1,184 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import vm from 'node:vm';
+import ts from 'typescript';
+import * as handoff from '../map-handoff.ts';
+import {CityCamera,fitGroundBox,fitGroundPoints} from '../city-camera.ts';
+import {mapLabels,fittedTerminalBottom} from '../schematic-label-layout.ts';
+import {serviceFitGeometry,serviceFitInsets} from '../service-fit.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
+import {buildQProposal} from '../nyc-q-corridor.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {CITY_PROFILES} from '../city-profile.ts';
+import {prepareTrackAlignment,reviewTrackBlueprint} from '../track-blueprint.ts';
+import {createWaterSurvey} from '../water-survey.ts';
+import {trackGuidance} from '../track-guidance.ts';
+import {surveyCaption,QUOTE_FORMATTER} from '../construction-quote.ts';
+import {SERVICE_SPEED} from '../service-fleet.ts';
+import * as elevation from '../track-elevation.ts';
+import * as speed from '../track-speed-style.ts';
+const file=name=>new URL('../'+name,import.meta.url);
+const [L,six,Q]=[nycCorridorLayout(),nycSixLayout(7,2),buildQProposal(JSON.parse(gunzipSync(readFileSync(file('assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz')))),17,3).layout];
+const NYC={lines:[...L.lines,...six.lines,...Q.lines],stations:[...L.stations,...six.stations,...Q.stations]};
+const app=readFileSync(file('index.tsx'),'utf8'),schematic=readFileSync(file('schematic-map.ts'),'utf8');
+const pick=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
+const part=(a,b)=>pick(app,a,b),schema=(a,b)=>pick(schematic,a,b);
+const code=ts.transpile([
+    'const HOME=CITY.center,clamp=(v,a,b)=>Math.min(Math.max(v,a),b);',
+    schema('const MAP_LABEL_TOP=','type Feature'),schema('const NYC_LABELS:','const RIVER:'),schema('const LABELS:','const routeTints'),
+    'class SchematicMap extends Renderer{camera=new CityCamera();scale=CITY.scale;scaleMin=1700;scaleMax=370000;removed=false;draw(){};',
+    'labelWidths=new Map();labels=new Map();labelOffsets=new Map();stationLabelTargets=[];markers=new Map();routeFitTerminals=null;zoom=document.createElement("zoom");',
+    'constructor(host){super(host);this.canvas=this.surface;this.canvas.clientWidth=frame.width;this.canvas.clientHeight=frame.height;this.labelLayer=document.createElement("labels");const rendererHost=this.host;this.credit=document.createElement("a");',
+    schema("        this.credit.className='atlas-credit'","        if(ACTIVE_CITY==='new-york'){\n            parkLoad").replaceAll('host.dataset','rendererHost.dataset'),
+    'this.syncCamera();}',
+    schema('    private resetView(){','    setCityBuildings(data:'),
+    schema('    private changeZoom(','    focusJourney():'),
+    schema('    private consoleObstacles(','    addMarker('),
+    schema('    private features(l:Layer)','    queryRenderedFeatures('),
+    schema('    private paintLabels(','    remove(){'),
+    'setFeatureState(f,v){if(f.source==="lines"&&v.selected===false&&this.routeFitTerminals?.lineId===f.id)this.routeFitTerminals=null;super.setFeatureState(f,v);}',
+    'state(l,f){return this.featureState[l.source+":"+f.id]??{};}',
+    'captureLabels(){this.paintLabels(metrics,frame.width,frame.height,false,[]);return Array.from(this.labels,([id,n])=>({id,name:n.textContent,left:parseInt(n.style.getPropertyValue("left"))+frame.left,top:parseInt(n.style.getPropertyValue("top"))+frame.top,width:parseInt(n.style.getPropertyValue("width")),height:parseInt(n.style.getPropertyValue("height"))}));}',
+    '}',
+    'let map=new SchematicMap(document.querySelector("#map")),preferredBasemapLoaded=false,selectedStationId=null,selectedLineId=null,stationService=null;',
+    'let panelOpen=true,leftPanelMode=drafting?"construction":"route-details",mode=drafting?"draw-track":"none",mapRidership=false,cohortOverlayActive=false;',
+    'let lines={features:layout.lines},stations={features:layout.stations},trains={features:[]};',
+    'let simulationRevision=1,elevation=-12,buildMethod="tbm",trackCount="parallel",drawingLinePoints=draftPoints,moveDraftHandle=-1,draftUndo=[],draftRedo=[],fleetChangeMessage="",mapQueueSignature="";',
+    'const tracksToggle={checked:true},stationsToggle={checked:true},depthToggle={checked:false},speedToggle={checked:false},trainsToggle={checked:false},demandToggle={checked:false},buildingsToggle={checked:false};',
+    part('function updateDataSource(','// --- LOGIC ---'),
+    part('const surveyWater=createWaterSurvey(', 'function currentLayout()'),
+    part('function updateDrawingUIState()','// --- UI EVENT HANDLERS ---'),
+    part('function setSelectedLine(', 'let driveResult:'),
+    part('function fitServiceOnMap(', 'function setStarterPreview('),
+    part('function updateRidershipVisibility()','function addPlaybackControls('),
+    part('function escapeHtml(', 'function changeFleet('),
+    part('function setupMapLayers()', 'function initSimulationWorker()'),
+    'initializeLayers();',
+    'globalThis.p={switchMapRenderer,fitServiceOnMap,setSelectedLine,get view(){return captureMapView(map);},get current(){return map;},mode(next){const l=next==="depth"?depthToggle:speedToggle;l.checked=true;if(next==="depth")speedToggle.checked=false;else depthToggle.checked=false;handleLayerToggle();},get draft(){return {points:drawingLinePoints,undo:draftUndo,redo:draftRedo,mode,method:buildMethod,elevation};}};',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
+function fixture(city='new-york'){
+ const ny=city==='new-york',layout=structuredClone(ny?NYC:blueCorridorLayout());
+ const noop=()=>{},frame=box(296.6,0,640,288),dock=box(0,288,640,390),inspector=box(0,0,290,288),cameraUi=box(588,57,633,149),credit=box(304,57,379,73.4);
+ const native=[],calls=[],styleReleases=[];
+ class Node{
+    style={props:new Map(),getPropertyValue(k){return this.props.get(k);},setProperty(k,v){this.props.set(k,v);}};
+    attrs={};children=[];dataset={};className='';
+    constructor(box=null){this.rect=box;}
+    append(el){el.parent=this;this.children.push(el);}remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);}
+    setAttribute(k,v){this.attrs[k]=v;}removeAttribute(k){delete this.attrs[k];}toggleAttribute(){}getContext(){return null;}
+    querySelector(k){const value=k==='#map-inspector'?inspector:k==='.transit-dock'?dock:k==='[aria-label="Map camera"]'?cameraUi:null;return value?{getBoundingClientRect:()=>value}:null;}
+    querySelectorAll(){return [];}addEventListener(){}
+    getBoundingClientRect(){return this.rect??box(0,0,0,0);}
+ }
+ const root=new Node(),uiContainer=new Node(),legend=new Node(),modeBtn=new Node(),tilt=new Node(),status={dataset:{}};
+ uiContainer.dataset={panel:'open',inspector:'route-details'};
+ class Renderer{
+    center=[-73.9903,40.735];scale=8000;zoom=12;pitch=0;bearing=0;
+    sources=new Map();layers=new Map();handlers=new Map();featureState={};paints={};surface=new Node(frame);
+    constructor(host){this.host=host;host.append(this.surface);}
+    getStyle(){return {};}
+    getSource(id){return this.sources.get(id);}addSource(id,{data}){const source={data,setData(d){source.data=d;}};this.sources.set(id,source);}
+    getLayer(id){return this.layers.get(id);}addLayer(l){this.layers.set(l.id,l);}getCanvas(){return this.surface;}
+    setLayoutProperty(id,k,v){const l=this.getLayer(id);l.layout={...l.layout,[k]:v};}setPaintProperty(id,k,v){this.paints[id+':'+k]=v;}
+    setFeatureState(f,v){this.featureState[f.source+':'+f.id]={...this.featureState[f.source+':'+f.id],...v};}
+    getCenter(){return {lng:this.center[0],lat:this.center[1]};}getZoom(){return this.zoom;}getPitch(){return this.pitch;}getBearing(){return this.bearing;}
+    jumpTo(v){this.center=[...v.center];this.zoom=v.zoom;this.pitch=v.pitch;this.bearing=v.bearing;}
+    on(k,f){this.handlers.set(k,f);}fire(k,e={}){this.handlers.get(k)?.(e);}remove(){this.surface.remove();}
+ }
+ class Street extends Renderer{constructor(opts){super(opts.container);native.push(this);}}
+ const document={createElement:tag=>new Node(tag==='a'?credit:null),querySelector:k=>k==='#map'?root:null,getElementById:k=>k==='map'?root:k==='ui-container'?uiContainer:k==='atlas-camera-mode'?tilt:null};
+ root.ownerDocument=document;
+ const ctx={Renderer,maplibregl:{Map:Street},ACTIVE_CITY:city,CITY:CITY_PROFILES[city],SERVICE_SPEED,NYC_MODE:ny,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,
+   ...elevation,...speed,frame,localAtlas:async()=>({}),CityCamera,fitGroundBox,fitGroundPoints,serviceFitGeometry,serviceFitInsets,...handoff,mapLabels,fittedTerminalBottom,
+   nycCorridorLayout,blueCorridorLayout,layout,drafting:false,draftPoints:[],
+   prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),trackGuidance,surveyCaption,QUOTE_FORMATTER,
+   constructionSurvey:{set:noop,get:()=> 'unavailable'},costDisplay:new Node(),mapHint:new Node(),modeHint:new Node(),mapPrice:null,finishLineBtn:new Node(),quickFinish:new Node(),undoPointBtn:null,quickUndo:null,blueCorridorCard:null,finder:null,mapActions:null,blueprintMemory:{summary:null},
+   simulationProgress:{budget:5e9},simulationWorker:{postMessage:m=>calls.push(m.type)},renderBlueprintMemory:noop,stationPlacementHint:()=>'',
+   routeDetailsPanel:{querySelector:k=>k==='[data-fit-service-status]'?status:null},leftPanelContainer:new Node(inspector),
+   refreshTrackSpeeds:undefined,renderTrackLegend:undefined,watchInspector:noop,renderRouteDetailsPanel:noop,clearStationService:noop,fitCityCorridor:noop,
+   refreshSix:noop,paintStationQueueHalos:noop,currentStationQueues:()=>null,watchNycBuildingViewport:noop,renderFirstService:noop,syncJourneyFitCapability:noop,
+   mappedBuildings:null,trackLegend:legend,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',
+   document,uiContainer,mapModeButton:modeBtn,localStorage:{getItem:()=>null},location:{search:'?map=simple',href:'https://qa.invalid/?map=simple'},
+   fetch(){return new Promise(resolve=>styleReleases.push(()=>resolve({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})})));},OPENFREEMAP_STYLE:'https://qa.invalid/style',URL,URLSearchParams,AbortSignal,setTimeout:()=>1,matchMedia:()=>({matches:false}),
+   onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,removePracticeSites:noop,showErrorBanner:noop,showApiConfigPanel:noop,showBanner:noop,
+   metrics:{measureText(text){return {width:text==='Atlantic Av-Barclays Ctr'?130:text==='34 St-Herald Sq'?83:text.length*6.2};}}};
+ vm.runInNewContext(code,ctx);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame};
+}
+
+function fitted(f,city){
+    const ny=city==='new-york',initial=f.p.current,id=ny?3:1;
+    const camera=ny?{center:[-73.99,40.73],zoom:13.5,pitch:0,bearing:15}:{center:[100.49,13.74],zoom:13.5,pitch:0,bearing:15};
+    initial.jumpTo(camera);f.p.setSelectedLine(id,true);f.p.fitServiceOnMap();
+    return {initial,id,view:f.p.view,stop:f.layout.stations.at(-1)};
+}
+async function toStreet(f){
+    const waiting=f.p.switchMapRenderer();f.styleReleases.shift()();await waiting;
+    const street=f.native.at(-1);street.fire('style.load');return street;
+}
+const label=(renderer,stop)=>renderer.captureLabels().find(x=>x.id==='station:'+stop.id);
+
+test('actual fitted NYC Q caption survives a stationary diagnostic renderer handoff, then expires on user pan',async()=>{
+    const f=fixture(),{initial,id,view,stop}=fitted(f,'new-york');
+    assert.equal(stop.properties.name,'Atlantic Av-Barclays Ctr');
+    const projected=initial.project(stop.geometry.coordinates);
+    assert.ok(projected.y>239&&projected.y<241);
+    const before=label(initial,stop);assert.ok(before);
+    f.p.mode('speed');const street=await toStreet(f);assert.deepEqual(f.p.view,view);
+    f.p.mode('depth');assert.equal(street.getLayer('lines-depth').layout.visibility,'visible');
+    assert.equal(f.legend.attrs['aria-describedby'],'track-elevation-description');
+    street.fire('webglcontextlost');await Promise.resolve();
+    const simple=f.p.current;assert.notStrictEqual(simple,initial);
+    assert.deepEqual(f.p.view,view);assert.deepEqual(simple.project(stop.geometry.coordinates),projected);
+    assert.equal(simple.featureState['lines:'+id].selected,true);
+    assert.equal(simple.getLayer('lines-depth').layout.visibility,'visible');
+    assert.equal(simple.credit.textContent,'NYC Open Data');
+    assert.deepEqual(label(simple,stop),before);
+    simple.resize();assert.ok(label(simple,stop));
+    simple.setSceneView({center:[view.center[0]+.001,view.center[1]]});
+    assert.equal(simple.fittedTerminalPoints(id),null);
+});
+
+test('a real Blue terminal fits the same geometry after return without converting the default into a measured height',async()=>{
+    const f=fixture('bangkok'),{initial,id,view,stop}=fitted(f,'bangkok');
+    assert.equal(stop.properties.name,'BL01 Tha Phra');
+    assert.ok(initial.fittedTerminalPoints(id));
+    f.p.mode('depth');const street=await toStreet(f);street.fire('webglcontextlost');await Promise.resolve();
+    const simple=f.p.current;
+    assert.equal(simple.credit.textContent,'© OpenStreetMap');assert.equal(simple.featureState['lines:'+id].selected,true);
+    assert.deepEqual(f.p.view,view);assert.ok(simple.fittedTerminalPoints(id));
+    assert.ok(simple.routeFitTerminals.restoredTerminals.some(t=>t.id===stop.id));
+    assert.match(f.legend.innerHTML,/Zero may be a default/);
+});
+
+for(const scenario of ['camera','selection','topology','relocation','new station ID'])test(`return never resurrects terminal priority after changed ${scenario}`,async()=>{
+    const f=fixture(),{id,view,stop}=fitted(f,'new-york');
+    const street=await toStreet(f);
+    if(scenario==='camera'){
+        const next={...view,center:[view.center[0]+.001,view.center[1]]};street.jumpTo(next);street.fire('moveend');
+        street.jumpTo(view);street.fire('moveend'); // even returning to the old frame must not resurrect old metadata
+    }else if(scenario==='selection'){
+        f.p.setSelectedLine(2,true);f.p.setSelectedLine(id,true);
+    }else if(scenario==='topology'){
+        f.layout.lines.find(l=>l.id===id).geometry.coordinates[2][0]+=.0002; // same ID/path object and vertex count
+    }else if(scenario==='relocation'){
+        stop.geometry.coordinates=[stop.geometry.coordinates[0]+.001,stop.geometry.coordinates[1]];
+    }else stop.id+=100;
+    street.fire('webglcontextlost');
+    assert.deepEqual(f.p.view,view);
+    assert.equal(f.p.current.fittedTerminalPoints(id),null);
+});
+
+
+test('a fresh fit expires on an actual Simple camera change before leaving its renderer',async()=>{
+    const f=fixture(),{initial,id,view}=fitted(f,'new-york');
+    assert.ok(initial.fittedTerminalPoints(id));
+    initial.setSceneView({bearing:view.bearing+15});
+    assert.equal(initial.fittedTerminalPoints(id),null);
+    initial.jumpTo(view);
+    const street=await toStreet(f);street.fire('webglcontextlost');
+    assert.deepEqual(f.p.view,view);
+    assert.equal(f.p.current.fittedTerminalPoints(id),null);
+});

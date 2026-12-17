@@ -1,5 +1,6 @@
 import type {FirstDispatchEvent,FirstDispatchOptions} from './first-dispatch.types';
 import './first-dispatch.css';
+import {visibleLayerControl} from './layers-focus';
 
 export function installFirstDispatch(c:FirstDispatchOptions){
     const {parent,place,primary,preview,buildStarter,act}=c;
@@ -55,8 +56,17 @@ export function installFirstDispatch(c:FirstDispatchOptions){
         if(result.built===false){refusal=result.message;refresh();return;}
         phase='live';refresh();title.focus({preventScroll:true});
     };
-    manual.onclick=()=>{
-        phase='live';refresh();act(state?.step.action??'stop');
+    manual.onclick=event=>{
+        const owned=event.detail===0&&document.activeElement===manual;
+        const action=state?.step.action??'stop';
+        const previousTool=parent.dataset.tool;
+        phase='live';refresh();act(action);
+        if(!owned||!briefing.hidden||action!=='stop'||previousTool==='place-station'||parent.dataset.tool!=='place-station')return;
+        const active=document.activeElement;
+        if(active!==manual&&active!==document.body&&active!==null)return;
+        const stop=parent.querySelector<HTMLButtonElement>('button[data-dock-tool="place-station"]');
+        if(stop?.getAttribute('aria-pressed')==='true'&&visibleLayerControl(stop)&&getComputedStyle(stop).visibility==='visible')
+            stop.focus({preventScroll:true});
     };
     next.onclick=()=>{if(state)act(state.step.action);};
     inspect.onclick=()=>act('inspect');
