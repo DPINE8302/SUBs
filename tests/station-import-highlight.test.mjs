@@ -35,7 +35,7 @@ function fixture(){
         CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:false,
         document:{createElement(kind){assert.equal(kind,'input');return {click(){this.onchange({target:{files:[file]}});}};}},
         FileReader:class {readAsText(file){this.onload({target:{result:file.text}});}},
-        activeStationService,uiContainer:{dataset:{}},draftStatus:{}};
+        activeStationService,uiContainer:{dataset:{}},draftStatus:{},costDisplay:null};
     vm.runInNewContext(source,context);
     const original=blueCorridorLayout(),stop=original.stations.find(s=>s.properties.name==='BL30 Sam Yot');
     assert.ok(stop);
