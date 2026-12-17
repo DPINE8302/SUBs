@@ -13,13 +13,30 @@ function color(value:string){return /^#[\da-f]{6}$/i.test(value)?value:'#70869e'
 function badge(route:RouteLabel|null){return route?`<span class="ai-badge" style="--ai-route:${color(route.color)}">${esc(route.badge)}</span>`:'';}
 function actualTime(seconds:number){
     const t=Math.max(0,Math.floor(seconds))%86400;
-    return [Math.floor(t/3600),Math.floor(t/60)%60].map(x=>String(x).padStart(2,'0')).join(':');
+    return [Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(x=>String(x).padStart(2,'0')).join(':');
 }
 function when(at:number,now:number){
     const mins=Math.ceil((at-now)/60);
     return mins<=0?'Due':mins+' min';
 }
+export function stationQueueHeadline(el:HTMLElement,station:LiveStation|null){
+    const count=el.querySelector<HTMLElement>('[data-station-queue]');
+    const label=el.querySelector<HTMLElement>('[data-station-queue-label]');
+    if(!count||!label)return;
+    const waiting=station?.waiting;
+    const known=typeof waiting==='number'&&Number.isFinite(waiting)&&waiting>=0;
+    const value=known?n(waiting):'';
+    if(count.textContent!==value)count.textContent=value;
+    count.hidden=!known;
+    const caption=known?'waiting':'Count pending';
+    if(label.textContent!==caption)label.textContent=caption;
+}
 export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,labels:Labels){
+    if(!info){
+        const html='<p class="mode-hint">Waiting for the simulation to report station activity.</p>';
+        if(el.dataset.telemetrySnapshot!==html){el.innerHTML=html;el.dataset.telemetrySnapshot=html;}
+        return;
+    }
     const byLine=Object.entries(info?.byLine??{});
     const max=Math.max(1,...byLine.map(([,c])=>c.boarded+c.alighted));
     const boarded=byLine.reduce((s,[,c])=>s+c.boarded,0),alighted=byLine.reduce((s,[,c])=>s+c.alighted,0);
@@ -29,6 +46,15 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
     const held=info?.heldDepartures??[];
     const heldIds=new Set(held.map(train=>train.trainId));
     const upcoming=(info?.upcoming??[]).filter(train=>!heldIds.has(train.trainId)),departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
+    const actual=departures.map(d=>({
+        service:labels.route(d.lineId)?.name??'Service '+d.lineId,
+        toward:labels.station(d.toward),clock:actualTime(d.at),trainId:d.trainId
+    }));
+    const history=actual.map(d=>{
+        const needsTrain=actual.filter(x=>x.service===d.service&&x.toward===d.toward&&x.clock===d.clock).length>1;
+        const label=esc(d.service)+' · Toward '+esc(d.toward)+(needsTrain?' · Train '+n(d.trainId):'');
+        return row(label,`<time datetime="${d.clock}">${d.clock}</time>`);
+    }).join('');
     const groups=new Map<Id,Map<Id,DepartureEstimate[]>>();
     for(const event of upcoming){
         if(event.at<at)continue;
@@ -48,7 +74,7 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
       }).join('')}<p class="mode-hint">Release time is not known.</p></div>`:''}
       ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):held.length?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
       ${groups.size?'<p class="mode-hint">Estimated from active trains. Signals, dwell and capacity may change times.</p>':''}
-      ${departures.length?`<details><summary>Recent actual departures</summary>${departures.map(d=>row(esc(labels.station(d.toward)),actualTime(d.at))).join('')}</details>`:''}</section>
+      ${history?`<details><summary>Recent actual departures</summary><p class="mode-hint">Recorded game time</p>${history}</details>`:''}</section>
       <section aria-label="Station ridership"><h4>Ridership</h4>
       ${byLine.length?byLine.sort((a,b)=>b[1].boarded+b[1].alighted-a[1].boarded-a[1].alighted).map(([id,c])=>`<div class="ai-bar" style="--ai-share:${Math.round(100*(c.boarded+c.alighted)/max)}%"><span>${badge(labels.route(id))}${esc(labels.route(id)?.name??'Line '+id)}</span><strong>${n(c.boarded+c.alighted)}</strong></div>`).join(''):'<p class="mode-hint">No riders counted yet.</p>'}
       ${row('Boarded today',n(boarded))}${row('Alighted today',n(alighted))}</section>

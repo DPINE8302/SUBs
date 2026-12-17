@@ -55,7 +55,7 @@ const vars={
     ACTIVE_CITY,RUSH_START,
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
     formatCurrency:v=>'$'+v,
-    draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
+    draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
     maplibregl:{LngLatBounds:class{constructor(){this.points=[];}extend(p){this.points.push(p);}}},
@@ -105,9 +105,11 @@ if(spec.operation==='fit'){
     if(spec.choice==='confirm')dialog?.querySelector('[data-reset-confirm]').onclick();
     if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='migration'){
+    if(spec.unsavedLayout)vars.loadScenario(spec.unsavedLayout,false);
     if(!button?.hidden)button?.onclick();
     if(spec.choice==='confirm'){
         if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+        if(spec.legacyAttach!==undefined)data.set(saves.SECOND_EDITION_KEY,spec.legacyAttach);
         if(!button?.hidden)button?.onclick();
     }
     if(spec.pagehide)listeners.pagehide?.();

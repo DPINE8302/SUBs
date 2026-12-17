@@ -811,3 +811,57 @@ html.atlas-console #map-inspector #station-details-panel .ai-nearby button small
   height:min(clamp(225px,36dvh,304px),var(--atlas-sheet-cap));
  }
 }
+
+/* Draft decision copy must wrap inside the rendered map tool, not underneath
+   clipped viewport edges. States come from the exact existing quote spans. */
+html.atlas-console #ui-container[data-tool="draw-track"] .map-actions{grid-template-columns:minmax(0,1fr)}
+html.atlas-console #ui-container[data-tool="draw-track"] .map-actions :is([data-map-hint],[data-map-price]){
+ min-inline-size:0;max-inline-size:100%;box-sizing:border-box;
+ white-space:normal;overflow-wrap:anywhere;line-height:1.33;
+}
+html.atlas-console #ui-container[data-tool="draw-track"] .map-actions [data-map-hint]{color:var(--ap-ink)}
+html.atlas-console #ui-container[data-tool="draw-track"]:has(#construction-options .construction-quote>[data-survey-coverage="pending"]) [data-map-price]{
+ border-inline-start-color:var(--atlas-trip-estimated);color:var(--ap-sub);
+}
+html.atlas-console #ui-container[data-tool="draw-track"]:has(#construction-options .construction-quote>:is([data-water-blocked="true"],[data-over-budget="true"])) .map-actions :is([data-map-hint],[data-map-price]){
+ background:var(--atlas-hold-paper);color:var(--atlas-hold-ink);border-color:var(--atlas-hold-rule);
+}
+html.atlas-console #ui-container #construction-options>.construction-quote{
+ min-inline-size:0;text-align:start;background:var(--ap-inset);font-variant-numeric:tabular-nums;
+}
+html.atlas-console #ui-container #construction-options>.construction-quote>*{
+ overflow-wrap:anywhere;min-inline-size:0;max-inline-size:100%;
+}
+html.atlas-console #ui-container #construction-options>.construction-quote:has(>:is([data-water-blocked="true"],[data-over-budget="true"])){
+ background:var(--atlas-hold-paper);border-color:var(--atlas-hold-rule);
+}
+html.atlas-console #ui-container #construction-options>.construction-quote>:is([data-water-blocked="true"],[data-over-budget="true"]){
+ color:var(--atlas-hold-ink);
+}
+html.atlas-console #ui-container #construction-options>.construction-quote>[data-alignment-review]:not(:empty){
+ color:var(--ap-sub);border-top:1px solid var(--ap-rule);padding-top:4px;line-height:1.36;
+}
+html.atlas-console #ui-container #construction-options>.construction-quote:has(>:is([data-water-blocked="true"],[data-over-budget="true"])) :is([data-site-survey],[data-alignment-review]){
+ color:var(--atlas-hold-ink);
+}
+
+/* Station history names belong to the actual clock column, not the forecast. */
+html.atlas-console #map-inspector #station-details-panel .ai-held-departures .ai-stat>span{text-wrap:pretty}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details:has(time) > p.mode-hint{
+ color:var(--ap-sub);font-size:11px;line-height:1.28;margin:3px 0 4px;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details .ai-stat:has(time){
+ display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:7px;align-items:baseline;
+ border-top:1px solid var(--ap-rule);padding:5px 0;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details .ai-stat:has(time)>span{
+ text-wrap:pretty;
+}
+html.atlas-console #map-inspector #station-details-panel .ai-observed section[aria-label="Departures"] details time{
+ white-space:nowrap;color:var(--ap-ink);font:700 11px/1.3 var(--font-mono);font-variant-numeric:tabular-nums;
+}
+@media(max-width:359px) and (min-height:600px){
+ html.atlas-console #ui-container[data-panel="open"] #map-inspector:has(#station-details-panel.active){
+  height:min(clamp(248px,40dvh,276px),var(--atlas-sheet-cap));
+ }
+}

@@ -10,7 +10,7 @@ export type HeldDeparture={trainId:number;lineId:InspectId;toward:InspectId;held
 export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number};
 export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];heldDepartures?:HeldDeparture[];waiting:number;waitingTransfers:number};
 export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[]};
-export type InspectorSnapshot={at:number;day:number;station:StationInspect|null;line:LineInspect|null};
+export type InspectorSnapshot={revision:number;at:number;day:number;station:StationInspect|null;line:LineInspect|null};
 export type InspectorWatch={stationId?:InspectId|null;lineId?:InspectId|null};
 const zero=():FlowCounts=>({boarded:0,alighted:0,denied:0,transfersBoarded:0,transferWaitSeconds:0});
 const MAX_EVENTS=12;
