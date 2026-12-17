@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {parseLaunchSelection} from '../launch-selection.ts';
+import {CAREER_RULES} from '../career-finance.ts';
+import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {rushStarterLayout} from '../rush-advisor.ts';
+import {RUSH_BUDGET} from '../rush-hour.ts';
+import {arlCorridorLayout,ARL_BASE_BUDGET} from '../arl-corridor.ts';
+
+const wp=new URL('../simulation.worker.ts',import.meta.url),src=readFileSync(wp,'utf8'),imports=new Map();
+for(const {fileName} of ts.preProcessFile(src).importedFiles){
+    if(!fileName.startsWith('.'))continue;
+    const path=new URL(fileName.endsWith('.json')?fileName:fileName+'.ts',wp);
+    imports.set(fileName,await import(path.href,path.pathname.endsWith('.json')?{with:{type:'json'}}:undefined));
+}
+const js=ts.transpile(src.replaceAll('import.meta.url',JSON.stringify(wp.href)),{
+    target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
+});
+const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+function commands(fn){
+    const block=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===fn)?.body;
+    assert.ok(block);
+    return ts.transpile(block.statements.map(s=>s.getText()).filter(s=>s.includes('simulationWorker.postMessage(')).join('\n'),{target:ts.ScriptTarget.ES2022});
+}
+const boot=commands('initSimulationWorker'),prepareRush=commands('prepareRush'),prepareArl=commands('prepareArl');
+const EMPTY={stations:[],lines:[]},OPENING=CAREER_RULES.openingTime,CASH=CAREER_RULES.openingDollars;
+const usd=value=>Math.round(value*100)/100;
+const byMode={
+    nyc:['nyc-ground-alternatives.json.gz','nyc-corridor-job-pairs-2024.json.gz'],
+    bkk:['bangkok-real-places.json.gz','bangkok-walk.json.gz'],
+};
+
+async function runtime(search,{network=EMPTY,progress,packaged=false}={}){
+    const mode=parseLaunchSelection(search),nyc=mode.city==='new-york';
+    let state=627,callback,ready;
+    const demand=new Promise(resolve=>{ready=resolve;});
+    const latest=new Map(),math=Object.create(Math),pack=byMode[nyc?'nyc':'bkk'];
+    math.random=()=>((state=(Math.imul(1664525,state)+1013904223)>>>0)/4294967296);
+    const self={
+        postMessage(m){
+            latest.set(m.type,structuredClone(m.payload));
+            if(m.type==='NYC_DATA_STATE'||m.type==='PLACEMAP_DATA'||
+               (m.type==='PLACEMAP_UNAVAILABLE'&&!nyc))ready(m);
+        },
+        setInterval(f){callback=f;return 1;},
+        clearInterval(){callback=undefined;},
+    };
+    if(packaged)self.fetch=async url=>{
+        assert.equal(url.protocol,'file:','only local packaged fixtures');
+        assert.ok(pack.includes(url.pathname.split('/').at(-1)),url.pathname);
+        return new Response(readFileSync(url));
+    };
+    vm.runInNewContext(js,{exports:{},require:key=>imports.get(key),self,URL,Math:math,Response,Blob,TextDecoder,DecompressionStream});
+    const packets=[];
+    const postMessage=m=>{packets.push(m.type);self.onmessage({data:m});};
+    const send=(type,payload)=>postMessage({type,payload});
+    const simulationWorker={postMessage};
+    vm.runInNewContext(boot,{
+        NYC_MODE:nyc,CAREER_MODE:mode.career,ACTIVE_CITY:mode.city,
+        simulationProgress:{simTime:nyc||mode.career?OPENING:0,budget:mode.career?CASH:5e9},simulationWorker,
+    });
+    const startup=packets.slice();
+    if(progress)send('RESTORE_PROGRESS',progress); // After boot, main() restores the save before loading its network.
+    if(mode.challenge){
+        vm.runInNewContext(mode.challenge==='rush'?prepareRush:prepareArl,{simulationWorker,simulationProgress:{simTime:OPENING,
+            budget:mode.challenge==='rush'?RUSH_BUDGET:ARL_BASE_BUDGET}});
+    }
+    send('UPDATE_NETWORK',{...network,revision:1,persist:true});
+    if(packaged){
+        send('GET_DEMAND_GRID');
+        const result=await Promise.race([demand,new Promise((_,reject)=>setTimeout(()=>reject(Error('Packaged city data timed out')),10000).unref())]);
+        if(nyc)assert.deepEqual({...result.payload},{state:'ready',jobs:124492,extended:false});
+        else assert.equal(result.payload.footprints.length,6177);
+    }
+    return {startup,send,checkpoint:()=>latest.get('CHECKPOINT').progress,
+        run(n){for(let i=0;i<n;i++)callback();return latest.get('TICK');}};
+}
+const NYC='?city=new-york',CAREER='&rules=career',BKK='?city=bangkok';
+const debt=-2674120.75;
+const netOf=t=>usd(t.fareReceipts-t.operatingSpend);
+function checkCareer(t,opening){
+    assert.ok(t.careerClock);
+    assert.equal(t.fareCents,300);
+    assert.equal(t.servicePayments,0);
+    assert.equal(t.funding,undefined);
+    assert.equal(t.fareReceipts,t.totalRidership*1095);
+    assert.equal(usd(t.budget-opening),netOf(t));
+}
+
+test('real NYC Career launch sets its economy before the city clock advances; NYC Sandbox retains its rules',async()=>{
+    const empty=await runtime(NYC+CAREER);
+    assert.deepEqual(empty.startup,['SET_CAREER','SET_CITY']);
+    assert.equal(empty.checkpoint().budget,CASH);
+    assert.equal(empty.checkpoint().simTime,OPENING);
+    empty.send('START');checkCareer(empty.run(1),CASH);
+    const network=nycCorridorLayout();
+    const opted=await runtime(NYC+CAREER,{network,packaged:true});
+    opted.send('START');
+    const active=opted.run(300);
+    assert.equal(active.simTime,28800);
+    assert.equal(active.totalRidership,338);
+    assert.equal(usd(active.operatingSpend),137367);
+    assert.equal(active.budget,3000232743);
+    checkCareer(active,CASH);
+    assert.equal(active.nycDemand.mappedAlternatives,true);
+
+    const free=await runtime(NYC,{network,packaged:true});
+    assert.deepEqual(free.startup,['SET_CITY','RESTORE_PROGRESS']);
+    assert.equal(free.checkpoint().budget,5e9);
+    free.send('START');
+    const sandbox=free.run(300);
+    assert.equal(sandbox.totalRidership,403);
+    assert.equal(sandbox.fareCents,120);
+    assert.equal(usd(sandbox.fareReceipts),483.60);
+    assert.equal(usd(sandbox.servicePayments),967.20);
+    assert.equal(sandbox.funding.arrivals,403);
+    assert.equal(usd(sandbox.budget),5025000457.32);
+    assert.equal(sandbox.careerClock,undefined);
+});
+
+test('NYC Career restores legacy bank unchanged and resumes its native unposted accrual without grants',async()=>{
+    const network=nycCorridorLayout();
+    const legacy={simTime:25992,budget:debt,fareCents:120,funding:{arrivals:200,transfers:0}};
+    const old=await runtime(NYC+CAREER,{network,progress:legacy,packaged:true});
+    assert.equal(old.checkpoint().budget,debt,'no retroactive adjustment to old NYC Career balances');
+    assert.equal(old.checkpoint().simTime,25992);
+    assert.deepEqual(old.checkpoint().careerClock,{at:25992,fleet:[],track:[],stations:0});
+    assert.equal(old.checkpoint().funding,undefined);
+    old.send('START');
+    assert.equal(old.run(1).budget,debt,'no charges or rider credit before the next actual posting');
+    const newer=old.run(233);
+    assert.equal(newer.simTime,28800);
+    assert.equal(newer.totalRidership,220);
+    assert.equal(usd(newer.operatingSpend),107146.26);
+    assert.equal(newer.budget,-2540367.01);
+    checkCareer(newer,debt);
+    const pastGrant=await runtime(NYC+CAREER,{progress:{simTime:28800,budget:5025000457.32,funding:{arrivals:403,transfers:0}}});
+    assert.equal(pastGrant.checkpoint().budget,5025000457.32,'do not claw back past legacy grants or reprice old results');
+    assert.equal(pastGrant.checkpoint().simTime,28800);
+
+    const native=await runtime(NYC+CAREER,{network,progress:{simTime:OPENING,budget:debt},packaged:true});
+    native.send('START');native.run(66);native.send('PAUSE');
+    const save=JSON.parse(JSON.stringify(native.checkpoint()));
+    assert.equal(save.simTime,25992);
+    assert.ok(save.budget<0);
+    assert.ok(save.careerClock.fleet.length>0);
+    const reloaded=await runtime(NYC+CAREER,{network,progress:save,packaged:true});
+    assert.equal(reloaded.checkpoint().budget,save.budget);
+    assert.equal(reloaded.checkpoint().simTime,save.simTime);
+    assert.deepEqual(reloaded.checkpoint().careerClock,save.careerClock);
+    reloaded.send('START');
+    assert.equal(reloaded.run(1).budget,save.budget);
+    const quarter=reloaded.run(8);
+    assert.equal(quarter.simTime,26100);
+    assert.equal(usd(quarter.lineAccounts[1].crew),34218.75,'whole quarter includes accrued trains from before the save');
+    checkCareer(quarter,save.budget);
+    assert.equal(quarter.budget,-2704082.50);
+});
+
+test('Bangkok Career and Sandbox, Rush Hour and Airport Rail Link retain their separate startup contracts',async()=>{
+    const career=await runtime(BKK+CAREER,{packaged:true});
+    assert.deepEqual(career.startup,['SET_CAREER','SET_CITY']);
+    assert.equal(career.checkpoint().budget,3e9);
+    assert.equal(career.checkpoint().simTime,OPENING);
+    career.send('START');checkCareer(career.run(1),CASH);
+    const free=await runtime(BKK,{packaged:true});
+    assert.deepEqual(free.startup,['SET_CITY']);
+    free.send('START');
+    const baseline=free.run(1);
+    assert.equal(baseline.simTime,12);
+    assert.equal(baseline.budget,5e9);
+    assert.equal(baseline.fareCents,120);
+    assert.equal(baseline.careerClock,undefined);
+
+    const rush=await runtime(BKK+'&rules=career&challenge=rush',{network:rushStarterLayout()});
+    assert.deepEqual(rush.startup,['SET_CITY'],'challenge is selected before applying any Career settings');
+    rush.send('START');
+    const challenge=rush.run(175);
+    assert.equal(challenge.simTime,27300);
+    assert.equal(challenge.rush.done,true);
+    assert.equal(challenge.rush.rail+challenge.rush.car+challenge.rush.walk,500);
+    assert.equal(challenge.careerClock,undefined);
+    const rail=await runtime(BKK+'&rules=career&challenge=arl2018',{network:arlCorridorLayout(4,360)});
+    assert.deepEqual(rail.startup,['SET_CITY']);
+    rail.send('START');
+    const history=rail.run(300);
+    assert.equal(history.simTime,28800);
+    assert.equal(history.arl.released,5647);
+    assert.equal(history.careerClock,undefined);
+});
