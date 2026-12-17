@@ -8,14 +8,19 @@ import {arlCorridorLayout} from '../arl-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {visibleLayerControl} from '../layers-focus.ts';
 import {manualSaveKey} from '../save-shortcut.ts';
+import {BlueprintMemory} from '../blueprint-memory.ts';
 
 const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 const app=read('../index.tsx'),shell=read('../atlas-console.ts'),css=read('../index.css'),compactCss=read('../atlas-appearance.css');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['renderMapActions','setMode','practicePinsAreDecorative','updateDrawingUIState','showPanel','setLeftPanelMode','stationPlacementHint',
-    'ownsCompactRemoveFocus','focusAfterRemoveControl','watchInspector','formatCurrency'];
+    'ownsCompactRemoveFocus','focusAfterRemoveControl','watchInspector','formatCurrency','setBuildToolFromInspector','renderBlueprintMemory','updateCostDisplay'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 const assignment=app.slice(app.indexOf('    deleteBtn.onclick ='),app.indexOf('    constructionTools.appendChild(deleteBtn);'));
+const toolBindings=(app.match(/^    build(?:Track|Station)Btn\.onclick = .*$/gm)??[]).join('\n');
+assert.ok(toolBindings.includes('buildTrackBtn.onclick')&&toolBindings.includes('buildStationBtn.onclick'));
+assert.match(app,/stopBtn\.dataset\.dockTool='place-station'/);
+assert.match(app,/trackBtn\.dataset\.dockTool='draw-track'/);
 const add=shell.slice(shell.indexOf(' const addTool='),shell.indexOf(" addTool(dock.querySelector('#layers-trigger')"));
 assert.ok(assignment.includes('setMode(')&&add.includes("c.openBuild,'ac-build'"));
 assert.match(app,/openBuild:\(\)=>setLeftPanelMode\('construction'\)/);
@@ -33,11 +38,11 @@ const keyBegin=app.indexOf("    document.addEventListener('keydown', event => {"
 const keyEnd=app.indexOf('\n    });',keyBegin);
 assert.ok(keyBegin>0&&keyEnd>keyBegin);
 const keyHandler=app.slice(keyBegin,keyEnd+'\n    });'.length);
-const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
+const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+toolBindings+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,
     protectedArl=false,protectedRush=false,nyc=false,career=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false,
-    missingEndpoint=false,preFocusOutside=false}={}){
+    missingEndpoint=false,preFocusOutside=false,buildTool=null,parkedTool=false,toolTarget='available',wrongToolSource=false,panelAlreadyArmed=false}={}){
     const work=[],focusCalls=[],worker=[],keyEvents=new Map(),noop=()=>{};
     const doc={activeElement:null,body:null};
     let ui,phase='begin';
@@ -63,8 +68,11 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         appendChild(node){this.append(node);return node;}
         insertBefore(node){node.name=node.id==='ac-build'?'Build':node.name;this.append(node,'#'+node.id);}
         querySelector(key){return this.children.get(key)??[...this.children.values()].map(n=>n.querySelector(key)).find(Boolean)??null;}
-        querySelectorAll(){return [];}
-        setAttribute(key,value){this.attrs[key]=value;}
+        querySelectorAll(key){
+            if(key!=='[data-dock-tool]')return [];
+            return [...this.children.values()].flatMap(node=>[...(node.dataset.dockTool?[node]:[]),...node.querySelectorAll(key)]);
+        }
+        setAttribute(key,value){this.attrs[key]=key==='aria-pressed'&&toolTarget==='not pressed'&&this.dataset.dockTool? 'false':value;}
         getAttribute(key){return this.attrs[key]??null;}
         scrollTo(){}
         closest(selector){return selector==='[hidden],[inert]'&&!this.visible?this:null;}
@@ -87,6 +95,24 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
     const layout=protectedArl?arlCorridorLayout():nyc?nycCorridorLayout():blueCorridorLayout();
+    const blueprintMemory=new BlueprintMemory(),blueprintCard=buildTool?new Node('Paused track draft'):null;
+    const dockTool=buildTool==='track'?'draw-track':'place-station';
+    const expectedDock=buildTool==='track'?'Dock Track':'Dock Stop';
+    if(buildTool){
+        // These are the exact two native dock buttons authored by renderUI (asserted above).
+        for(const [mode,name] of [['draw-track','Dock Track'],['place-station','Dock Stop']]){
+            const dest=new Node(name);dest.dataset.dockTool=mode;
+            if(name===expectedDock&&toolTarget==='missing')continue;
+            if(name===expectedDock&&toolTarget==='hidden')dest.hidden=true;
+            if(name===expectedDock&&toolTarget==='disabled')dest.disabled=true;
+            dock.append(dest,'button[data-dock-tool="'+mode+'"]');
+        }
+        blueprintCard.append(new Node('draft text'),'p');
+        blueprintCard.append(new Node('Resume track'),'[data-blueprint-resume]');
+        construction.append(blueprintCard);
+        if(parkedTool)blueprintMemory.suspend({points:layout.stations.slice(0,2).map(stop=>stop.geometry.coordinates),
+            undo:[[]],redo:[],moveHandle:0});
+    }
     const ctx={practiceMarkers:[],STATION_BUILD_COST:25_000_000,document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
         NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
@@ -98,11 +124,11 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         updateRidershipVisibility:noop,closeMapLayers:noop,
         eraseCohortOverlay:noop,clearStationService:()=>false,selectStationForInspection:noop,setSelectedLine:noop,resumeTripView:noop,
         hideTripMap:noop,renderRouteDetailsPanel:noop,renderStationDetails:noop,updateDraftOptionsToggle:noop,draftOptionsOpen:()=>false,
-        clearStationHover:noop,startNycConstructionSurvey:noop,setPlaying:noop,modeHint:new Node('inspector status'),
+        clearStationHover:noop,startNycConstructionSurvey(){if(buildTool&&outside&&phase==='enter')external.focus();},setPlaying:noop,modeHint:new Node('inspector status'),
         modeHintText:'',mapHint:null,mapPrice:null,mapActions:null,quickUndo:null,quickFinish:null,finishLineBtn:null,undoPointBtn:null,
-        handleUndoPointClick:noop,handleFinishLineClick:noop,finder:null,blueCorridorCard:null,blueprintMemory:{summary:null},costDisplay:null,
+        handleUndoPointClick:noop,handleFinishLineClick:noop,finder:null,blueCorridorCard:null,blueprintMemory,blueprintCard,costDisplay:null,
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,lines:{features:layout.lines},stations:{features:layout.stations},
-        simulationProgress:{budget:5e9},renderBlueprintMemory:noop,
+        simulationProgress:{budget:5e9},
         updateDataSource(id){work.push(id);if(id==='drawing-guide'&&(outside&&phase==='enter'||outsideExit&&phase==='exit'))external.focus();},
         updateSimulationNetwork(){assert.fail('entering or exiting Remove must not mutate the network');},
         matchMedia:q=>({matches:q==='(max-width:700px)'?width<=700:q==='(min-width:901px)'?width>=901:q==='(min-width:1100px)'?width>=1100:false}),
@@ -111,6 +137,25 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     try{
         vm.runInNewContext(code,ctx);
         const build=ui.querySelector('#ac-build'),done=ui.querySelector('[data-map-cancel]');
+        if(buildTool){
+            construction.append(ctx.buildTrackBtn);
+            construction.append(ctx.buildStationBtn);
+            build.focus();build.onclick();
+            const source=buildTool==='track'?ctx.buildTrackBtn:ctx.buildStationBtn;
+            if(panelAlreadyArmed)ctx.setMode(dockTool);
+            (preFocusOutside?external:source).focus();
+            const previousGeometry=JSON.stringify([ctx.lines,ctx.stations]);
+            const previousPackets=worker.length;
+            focusCalls.length=0;
+            phase='enter';
+            source.onclick({target:new Node('nested text'),currentTarget:wrongToolSource?external:source,isTrusted:trusted,detail});
+            const activeDock=ui.querySelector('button[data-dock-tool="'+dockTool+'"]');
+            return {focus:doc.activeElement?.name,focusCalls:[...focusCalls],mode:ctx.mode,pressed:activeDock?.getAttribute('aria-pressed'),
+                open:ctx.panelOpen,hidden:panel.hidden,inert:panel.inert,source:source.name,sourceVisible:source.visible,
+                hint:ctx.mapHint?.textContent,worker:worker.slice(previousPackets),
+                unchanged:JSON.stringify([ctx.lines,ctx.stations])===previousGeometry&&ctx.simulationProgress.budget===5e9,
+                parked:blueprintMemory.summary,painted:work};
+        }
         const activate=(node,settings={})=>node.onclick({currentTarget:node,detail:settings.detail??detail,isTrusted:settings.trusted??trusted});
         const seen=()=>({mode:ctx.mode,sheetHidden:panel.hidden,sheetInert:panel.inert,doneVisible:done.visible,mapActionsVisible:ctx.mapActions.visible,
             focus:doc.activeElement?.visible?doc.activeElement.name:null,directFocusCalls:focusCalls.slice(),hint:ctx.mapHint?.textContent});
@@ -287,5 +332,48 @@ test('historical ARL shows the existing map pick hint and Done only during a Jou
             assert.equal(escape.journey.sheetHidden,true);assert.equal(escape.journey.mode,'none');
             assert.equal(escape.journey.mapActionsVisible,false);assert.equal(escape.unchanged,true);assert.deepEqual(escape.worker,[]);
         }
+    }
+});
+
+test('existing Build Stop and Track hand off only after closing their real keyboard owner in both cities',()=>{
+    for(const nyc of [false,true])for(const career of [false,true])for(const width of [390,768,900,901,1120]){
+        for(const buildTool of ['stop','track']){
+            const f=exercise({nyc,career,width,buildTool});
+            const closes=buildTool==='stop'||width<901;
+            assert.equal(f.mode,buildTool==='stop'?'place-station':'draw-track');
+            assert.equal(f.pressed,'true');
+            assert.equal(f.open,!closes);
+            assert.equal(f.sourceVisible,!closes);
+            assert.equal(f.hidden,closes);assert.equal(f.inert,closes);
+            assert.equal(f.focus,closes?(buildTool==='stop'?'Dock Stop':'Dock Track'):f.source);
+            assert.deepEqual(f.focusCalls,closes?[[f.focus,true]]:[]);
+            assert.equal(f.unchanged,true);
+            assert.deepEqual(f.worker,[]);
+        }
+    }
+});
+
+test('Build tool focus refuses stale or non-owned activation and keeps parked Track and wide toggle-back exact',()=>{
+    for(const buildTool of ['stop','track'])for(const [options,expected] of [
+        [{detail:1},'BODY'],[{trusted:false},'BODY'],[{wrongToolSource:true},'BODY'],
+        [{toolTarget:'hidden'},'BODY'],[{toolTarget:'disabled'},'BODY'],[{toolTarget:'not pressed'},'BODY'],
+        [{toolTarget:'missing'},'BODY'],[{outside:true},'Map Layers'],[{preFocusOutside:true},'Map Layers'],
+        [{protectedArl:true},buildTool==='stop'?'Stop':'Track'],[{protectedRush:true},'BODY'],
+    ]){
+        const f=exercise({width:390,buildTool,...options});
+        assert.equal(f.focus,expected,JSON.stringify({buildTool,options,f}));
+        assert.deepEqual(f.focusCalls.filter(([name])=>name.startsWith('Dock')),[]);
+        assert.equal(f.unchanged,true);
+        assert.deepEqual(f.worker,[]);
+        if(options.protectedArl){assert.equal(f.open,true);assert.equal(f.mode,'none');}
+    }
+    for(const nyc of [false,true]){
+        const parked=exercise({width:390,buildTool:'track',parkedTool:true,nyc});
+        assert.equal(parked.mode,'none');assert.equal(parked.open,true);assert.equal(parked.pressed,'false');
+        assert.equal(parked.focus,'Resume track');assert.deepEqual(parked.parked,{points:2,canUndo:true,canRedo:false});
+        assert.deepEqual(parked.focusCalls,[['Resume track',false]]);
+        const toggle=exercise({width:1120,buildTool:'track',panelAlreadyArmed:true,nyc});
+        assert.equal(toggle.mode,'none');assert.equal(toggle.open,true);assert.equal(toggle.pressed,'false');
+        assert.equal(toggle.focus,'Track');assert.deepEqual(toggle.focusCalls,[]);
     }
 });

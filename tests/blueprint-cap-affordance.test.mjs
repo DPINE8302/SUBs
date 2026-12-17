@@ -39,7 +39,7 @@ function fixture(city,layout){
         NYC_MODE:city==='new-york',nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
         mode:'draw-track',leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
-        constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),lines:fc([]),SNAP_THRESHOLD:15,
+        constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),stationsToggle:{checked:true},lines:fc([]),SNAP_THRESHOLD:15,
         matchMedia:()=>({matches:true}),costDisplay:get('cost'),modeHint:get('inspectorStatus'),mapHint:get('visibleStatus'),
         mapPrice:get('mapPrice'),finishLineBtn:get('finish'),quickFinish:get('quick'),handlePicker,formatCurrency:String,
         document:{querySelector:get,activeElement:null},nextLineId:1,ROUTE_COLORS:['#11666a'],

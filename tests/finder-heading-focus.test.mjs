@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {captureMapView,sameHandoffCamera} from '../map-handoff.ts';
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 assert.match(app,/<h3 tabindex="-1" data-station-heading>/);
@@ -15,7 +16,7 @@ function scenario(alreadySelected=false){
  const state={focused:null,journeyOrigin:null,journeyDestination:null};
  const focus=name=>options=>{state.focused=name;calls.push([name,options.preventScroll]);};
  let ctx;
- ctx={stations:{features:[stop]},map:{getSource:()=>true,resize:()=>calls.push(['resize']),fitBounds:(bounds,opts)=>calls.push(['fit',bounds,opts])},
+ ctx={captureMapView,sameHandoffCamera,stations:{features:[stop]},map:{getSource:()=>true,resize:()=>calls.push(['resize']),fitBounds:(bounds,opts)=>calls.push(['fit',bounds,opts])},
   mode:'none',stationsToggle:{checked:true},handleLayerToggle:()=>calls.push(['enable stations']),
   selectedStationId:alreadySelected?1:null,selectStationForInspection:id=>{ctx.selectedStationId=id;},
   setLeftPanelMode:mode=>{ctx.leftPanelMode=mode;},leftPanelMode:null,panelOpen:true,

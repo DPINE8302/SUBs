@@ -32,7 +32,7 @@ const app=ts.transpile([
    part('function practicePinsAreDecorative(', 'function togglePracticeSites('),
     'const practiceMarkers=[];',
    part('function setMode(', 'function handleFinishLineClick('),
-   part('function refreshDraftEditor()', 'function handleCancelDrawClick('),
+   part('function refreshDraftEditor(', 'function handleCancelDrawClick('),
    part('function updateRidershipVisibility()', 'function addPlaybackControls('),
    part('function clearStationHover()', '// --- INITIALIZATION ---'),
    part('function escapeHtml(', 'function changeFleet('),
@@ -43,7 +43,7 @@ const app=ts.transpile([
    'globalThis.p={nativeClick:onMapClick,seekAlignment,placedQuote,dismissInspector,setMode,click(lngLat){onMapClick({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},hover(lngLat){onMapMouseMove({point:map.project(lngLat),lngLat:{lng:lngLat[0],lat:lngLat[1]}});},undo:handleUndoPointClick,controls(){return {mapActions,mapHint,mapPrice,costDisplay,handlePicker,quickFinish,method:buildMethod,elevation,mode,panelOpen};},draft(){return {drawingLinePoints,draftUndo,draftRedo,moveDraftHandle};}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function fixture(city='bangkok'){
- const noop=()=>{},items=new Map(),writes=[],reads=[],hoverStates=new Map(),balance=5e9,listeners=new Map();let discarded=0;
+ const noop=()=>{},items=new Map(),writes=[],reads=[],hoverStates=new Map(),sourceOwners=new Map(),balance=5e9,listeners=new Map();let discarded=0;
  const baseline=city==='bangkok'?blueCorridorLayout():nycCorridorLayout(),layers=new Map(),sources=new Map([['lines',{type:'FeatureCollection',features:baseline.lines}],['stations',{type:'FeatureCollection',features:baseline.stations}]]);
  let focus=null;
  class Option{constructor(text,value){this.text=text;this.value=value;}}
@@ -86,8 +86,8 @@ function fixture(city='bangkok'){
  const ctx={...style,...elev,prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,SNAP_THRESHOLD:15,Option,Event,
      NYC_MODE:city==='new-york',ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
      bkkWater:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),nycWater:JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))),
-     constructionSurvey:{get:()=> 'unavailable',set:noop},simulationProgress:{budget:balance},lines:sources.get('lines'),stations:sources.get('stations'),
-     map:{setFeatureState(t,state){if(t.source==='stations'&&'hover' in state)hoverStates.set(t.id,state.hover);},project:q=>camera.project(q),getCanvas:()=>canvas,getSource(id){return {setData(data){sources.set(id,data);writes.push(id);}};},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,k,v){layers.set(id,{id,layout:{[k]:v}});},queryRenderedFeatures(point,opts){reads.push(opts);return [baseline.lines[0]];}},
+     nycSurveyStarted:true,constructionSurvey:{get:()=> 'unavailable',set:noop},simulationProgress:{budget:balance},lines:sources.get('lines'),stations:sources.get('stations'),
+     map:{setFeatureState(t,state){if(t.source==='stations'&&'hover' in state)hoverStates.set(t.id,state.hover);},project:q=>camera.project(q),getCanvas:()=>canvas,getSource(id){if(!sourceOwners.has(id))sourceOwners.set(id,{setData(data){sources.set(id,data);writes.push(id);}});return sourceOwners.get(id);},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,k,v){layers.set(id,{id,layout:{[k]:v}});},queryRenderedFeatures(point,opts){reads.push(opts);return [baseline.lines[0]];}},
      document,constructionPanel,constructionOptions,leftPanelContainer:constructionPanel,uiContainer,rightPanel,trackLegend:new Node('legend'),
      stationService:null,routeDetailsPanel:null,constructionBtn:null,mapActions:null,modeHint:new Node('hint'),finishLineBtn:new Node('finish'),undoPointBtn:new Node('undo'),finder:null,blueCorridorCard:null,
      Element:Node,manualSaveKey:()=>false,buildTrackBtn:new Node('track'),buildStationBtn:new Node('stop'),deleteBtn:new Node('delete'),
@@ -96,7 +96,7 @@ function fixture(city='bangkok'){
      visibleLayerControl:node=>node.isConnected&&!node.hidden,getComputedStyle:()=>({visibility:'visible'}),
      handleFinishLineClick(){throw Error('QA must not build');},matchMedia:()=>({matches:false})};
  vm.runInNewContext(app,ctx);const p=ctx.p;
- return {p,ctx,camera,items,sources,layers,writes,reads,hoverStates,document,balance,constructionOptions,
+ return {p,ctx,camera,items,sources,layers,writes,reads,hoverStates,document,balance,constructionOptions,replaceMarkerSource(){sourceOwners.delete('blueprint-armed-handle');},
      method(id){const radio=items.get('method-'+id);radio.checked=true;radio.onchange();},
      escape(target){const event={key:'Escape',target,preventDefault(){this.defaultPrevented=true;}};listeners.get('keydown')(event);return event.defaultPrevented;},
      get discarded(){return discarded;},canvas,
@@ -471,4 +471,39 @@ test('parking or a temporarily absent map layer does not consume the Move or its
     f.ctx.map.getLayer=layer;
     press.click(anchor);assert.equal(p.draft().moveDraftHandle,-1);assert.strictEqual(p.draft().draftRedo,active.draftRedo);
     assert.equal(redo.disabled,false);assert.equal(quote(),price);
+});
+
+for(const city of ['bangkok','new-york'])test(city+': exact hidden Track snap shows one ephemeral marker without changing the draft or price',()=>{
+    const f=fixture(city),p=f.p,press=draftCapture(f,390,740,'touch');
+    const [first,second]=f.sources.get('stations').features.map(stop=>stop.geometry.coordinates);
+    const known=p=>[p[0]+.00017,p[1]+.00004],touch=(target,point=known(target))=>{
+        f.camera.update(target,78_000,CITY_PROFILES[city].longitudeScale,18,8,390,740);
+        press.click(point);
+    };
+    const marker=()=>copy(f.sources.get('blueprint-armed-handle').features.map(feature=>feature.geometry.coordinates));
+    f.method('tbm');f.setLayer('stations',false);
+    touch(first);assert.deepEqual(copy(p.draft().drawingLinePoints),[first]);assert.deepEqual(marker(),[first]);
+    assert.equal(p.controls().quickFinish.disabled,true);
+    touch(second);assert.deepEqual(copy(p.draft().drawingLinePoints),[first,second]);assert.deepEqual(marker(),[second]);
+    const quote=p.controls().costDisplay.dataset.quoteTotal,draft=copy(p.draft());
+    assert.ok(Number(quote)>0);assert.equal(p.controls().quickFinish.disabled,false);
+    p.controls().mapActions.querySelector('[data-map-options]').onclick();
+    f.choose(0);assert.deepEqual(marker(),[first],'explicit Move keeps its existing single marker priority');
+    f.choose(-1);assert.deepEqual(marker(),[second]);
+    f.setLayer('stations',true);assert.deepEqual(marker(),[]);
+    f.setLayer('stations',false);assert.deepEqual(marker(),[],'revealing then hiding stations does not revive an old cue');
+    assert.deepEqual(copy(p.draft()),draft);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    p.undo();assert.deepEqual(marker(),[]);
+    f.constructionOptions.querySelector('[data-draft-redo]').onclick();assert.deepEqual(marker(),[]);
+    p.undo();touch(second);assert.deepEqual(marker(),[second]);
+    f.replaceMarkerSource();f.method('tbm');assert.deepEqual(marker(),[],'replacing a style source retires the cue');
+    p.undo();touch(second);assert.deepEqual(marker(),[second]);
+    p.setMode('none','workspace');assert.deepEqual(marker(),[]);p.setMode('draw-track','resume');assert.deepEqual(marker(),[]);
+    assert.deepEqual(copy(p.draft().drawingLinePoints),[first,second]);
+    assert.equal(p.controls().costDisplay.dataset.quoteTotal,quote);
+    f.setLayer('stations',true);p.undo();touch(second);assert.deepEqual(marker(),[],'ordinary visible stations use existing paint');
+    f.setLayer('stations',false);p.undo();touch(second);assert.deepEqual(marker(),[second]);
+    const raw=[second[0]+.002,second[1]+.0002];touch(second,raw);assert.deepEqual(marker(),[]);
+    assert.equal(f.ctx.simulationProgress.budget,f.balance);assert.equal(f.sources.get('lines').features.length,1);
 });

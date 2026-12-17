@@ -11,7 +11,7 @@ const {rushStarterLayout,previewRushSetup}=await import(new URL('rush-advisor.ts
 const {normalizeProgress,normalizeLayout}=await import(new URL('scenario-storage.ts',root));
 const {connectedTrackCount}=await import(new URL('first-service.ts',root));
 const rush=await import(new URL('rush-hour.ts',root)),service=await import(new URL('service-fleet.ts',root));
-const names=['onMapClick','setMode','practicePinsAreDecorative','stationPlacementHint','rushStationRestartHint','clearResolvedStationBudgetHint','updateDrawingUIState','updateSimulationNetwork','prepareRush','setPlaying','payForConstruction','changeFleet','turfDistance','formatCurrency','formatLedger','currentLayout'];
+const names=['onMapClick','setMode','setBuildToolFromInspector','practicePinsAreDecorative','stationPlacementHint','rushStationRestartHint','clearResolvedStationBudgetHint','updateDrawingUIState','updateSimulationNetwork','prepareRush','setPlaying','payForConstruction','changeFleet','turfDistance','formatCurrency','formatLedger','currentLayout'];
 const functions=names.map(n=>tree.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n)?.getText(tree)).filter(Boolean);
 const begin=app.indexOf("    write('[data-rush-hint]'"),end=app.indexOf('    const recap=',begin);
 const buildWiring=app.match(/buildStationBtn\.onclick = [^\n]+/)[0];

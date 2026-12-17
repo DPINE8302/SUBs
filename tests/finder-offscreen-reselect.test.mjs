@@ -19,7 +19,7 @@ const code=ts.transpile([
     finder,'const clamp=(v,a,b)=>Math.max(a,Math.min(v,b)),HOME=CITY.center;',
     'class SchematicMap{camera=new CityCamera();center=[...HOME];scale=CITY.scale;scaleMin=1700;scaleMax=370000;pitch=0;bearing=0;routeFitTerminals=null;draw(){};motionTimer=0;motionUntil=0;',
     'constructor(){this.canvas=canvas;',
-    part(renderer,"        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'"),'}',
+    part(renderer,"        this.canvas.addEventListener('keydown'","        this.canvas.addEventListener('pointerup'"),'this.syncCamera();this.draw();}',
     part(renderer,'    private moving(){','    private observer:ResizeObserver'),
     part(renderer,'    invalidateCapturedTap(){','    private relative('),
     part(renderer,'    private resetView(){','    setCityBuildings(data:'),
@@ -33,6 +33,7 @@ const code=ts.transpile([
     'const renderStationDetails=()=>{heading.textContent=stations.features.find(s=>s.id===selectedStationId)?.properties.name;};',
     'let map=new SchematicMap();const inspect='+chooser(app)+';',
     'const fit=map.fitBounds;map.fitBounds=function(...args){fitCalls.push(args);return fit.apply(this,args);};',
+    'const resize=map.resize;map.resize=function(){resizeCalls.push(1);return resize.call(this);};',
     'createStationFinder({host,stations:()=>stations.features.map(s=>({id:s.id,name:s.properties.name})),',
     'canOpen:()=>!!map.getSource("stations")&&mode==="none",select:inspect});',
     'globalThis.p={map,active:()=>selectedStationId,replace:next=>{map=next;},mode:next=>{mode=next;},select:id=>{selectedStationId=id;}};',
@@ -57,21 +58,21 @@ function fixture(city,layout,frame){
         close(){this.open=false;}
         focus(options){doc.activeElement=this;this.focusOptions=options;}
     }
-    const appKeys=new Map(),canvasKeys=new Map(),frames=[],fitCalls=[],featureState=new Map();
+    const appKeys=new Map(),canvasKeys=new Map(),frames=[],fitCalls=[],resizeCalls=[],featureState=new Map();
     const body=new El('body'),host=new El('host'),heading=new El('heading'),outside=new El('external control'),canvas=new El('map canvas');
     canvas.clientWidth=frame.width;canvas.clientHeight=frame.height;
     canvas.getBoundingClientRect=()=>({...frame,right:frame.left+frame.width,bottom:frame.top+frame.height});canvas.addEventListener=(t,fn)=>canvasKeys.set(t,fn);
     doc={body,activeElement:body,createElement:t=>new El(t),addEventListener:(t,f)=>appKeys.set(t,f)};
-    const ctx={CITY:CITY_PROFILES[city],CityCamera,fitGroundBox,schematicScaleForZoom,streetZoomForScale,
+    const ctx={CITY:CITY_PROFILES[city],CityCamera,fitGroundBox,schematicScaleForZoom,streetZoomForScale,captureMapView,sameHandoffCamera,
         maplibregl,canvas,host,heading,document:doc,navigator:{platform:'MacIntel'},stations:{features:layout.stations},
         stationsToggle:{checked:true},handleLayerToggle(){throw Error('stations should already be shown');},
         stationDetailsPanel:{scrollTop:120,querySelector:k=>k==='[data-station-heading]'?heading:null},
-        featureState,fitCalls,matchMedia:()=>({matches:frame.width<1100}),innerHeight:frame.height,innerWidth:frame.width,
+        featureState,fitCalls,resizeCalls,matchMedia:()=>({matches:frame.width<1100}),innerHeight:frame.height,innerWidth:frame.width,
         requestAnimationFrame:f=>frames.push(f),window:{clearTimeout(){},setTimeout(){return 1;}},performance:{now:()=>1}};
     vm.runInNewContext(code,ctx);
     const {map,active}=ctx.p,dialog=body.children[0],input=dialog.querySelector('input');
     const event=(key,over={})=>({key,preventDefault(){this.consumed=true;},...over});
-    return {map,active,heading,outside,doc,featureState,fitCalls,p:ctx.p,ctx,
+    return {map,active,heading,outside,doc,featureState,fitCalls,resizeCalls,p:ctx.p,ctx,
         find(name,beforeFrame){
             const key=event('k',{metaKey:true});appKeys.get('keydown')(key);assert.ok(dialog.open&&key.consumed);
             input.value=name;input.oninput();assert.equal(dialog.querySelector('[role=listbox]').children.length,1);
@@ -141,4 +142,56 @@ test('Finder still selects a co-located station by its actual directory name and
         f.find(stop.properties.name);
         assert.equal(f.active(),stop.id);assert.equal(f.heading.textContent,stop.properties.name);
     }
+});
+
+
+for(const [city,layout,name,frame] of cases)for(const reselect of [false,true]){
+    test(city+': exact later keyboard pan wins over a pending '+(reselect?'offscreen Finder return':'first Finder fit'),()=>{
+        const f=fixture(city,layout,frame),stop=layout.stations.find(s=>s.properties.name===name);
+        if(reselect){
+            f.find(name);
+            f.pan(Math.ceil(frame.width/60)+2);
+            assert.ok(!inMap(f.map.project(stop.geometry.coordinates),frame));
+        }
+        const fits=f.fitCalls.length,resizes=f.resizeCalls.length;
+        let latest;
+        f.find(name,()=>{
+            const scheduled=captureMapView(f.map);
+            f.pan(1);
+            latest=captureMapView(f.map);
+            assert.ok(scheduled&&latest&&!sameHandoffCamera(scheduled,latest));
+        });
+        assert.deepEqual(captureMapView(f.map),latest);
+        assert.equal(f.fitCalls.length,fits);assert.equal(f.resizeCalls.length,resizes);
+        assert.equal(f.active(),stop.id);assert.equal(f.heading.textContent,name);
+        assert.equal(f.featureState.get(stop.id).selected,true);
+        assert.strictEqual(f.doc.activeElement,f.map.getCanvas());
+    });
+}
+
+test('a missing camera reading is not evidence of a newer pose and preserves an ordinary first Finder fit',()=>{
+    for(const unreadable of ['when scheduled','during callback']){
+        const [city,layout,name,frame]=cases[0],f=fixture(city,layout,frame);
+        const getCenter=f.map.getCenter;
+        const unavailable=()=>{throw new Error('modeled unreadable camera');};
+        if(unreadable==='when scheduled')f.map.getCenter=unavailable;
+        f.find(name,()=>{f.map.getCenter=unreadable==='when scheduled'?getCenter:unavailable;});
+        f.map.getCenter=getCenter;
+        assert.equal(f.fitCalls.length,1);assert.equal(f.resizeCalls.length,1);
+        assert.equal(f.heading.textContent,name);assert.strictEqual(f.doc.activeElement,f.heading);
+    }
+});
+
+
+test('an intervening input returning to the same effective pose does not suppress the Finder fit',()=>{
+    const [city,layout,name,frame]=cases[0],f=fixture(city,layout,frame);
+    f.find(name,()=>{
+        const scheduled=captureMapView(f.map);
+        f.pan(1);
+        assert.ok(!sameHandoffCamera(scheduled,captureMapView(f.map)));
+        f.map.jumpTo(scheduled);
+        assert.ok(sameHandoffCamera(scheduled,captureMapView(f.map)));
+    });
+    assert.equal(f.fitCalls.length,1);assert.equal(f.resizeCalls.length,1);
+    assert.strictEqual(f.doc.activeElement,f.map.getCanvas());
 });
