@@ -13,7 +13,7 @@ const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 const app=read('../index.tsx'),shell=read('../atlas-console.ts'),css=read('../index.css'),compactCss=read('../atlas-appearance.css');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['renderMapActions','setMode','practicePinsAreDecorative','updateDrawingUIState','showPanel','setLeftPanelMode','stationPlacementHint',
-    'ownsCompactRemoveFocus','focusAfterRemoveControl','watchInspector'];
+    'ownsCompactRemoveFocus','focusAfterRemoveControl','watchInspector','formatCurrency'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 const assignment=app.slice(app.indexOf('    deleteBtn.onclick ='),app.indexOf('    constructionTools.appendChild(deleteBtn);'));
 const add=shell.slice(shell.indexOf(' const addTool='),shell.indexOf(" addTool(dock.querySelector('#layers-trigger')"));
@@ -87,7 +87,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
     const layout=protectedArl?arlCorridorLayout():nyc?nycCorridorLayout():blueCorridorLayout();
-    const ctx={practiceMarkers:[],document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
+    const ctx={practiceMarkers:[],STATION_BUILD_COST:25_000_000,document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
         NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:journeySheet,routeDetailsPanel:new Node('service'),

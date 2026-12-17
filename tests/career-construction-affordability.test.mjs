@@ -187,7 +187,7 @@ test('one cent below station price writes a visible map status; exact funds debi
     const f=await screen({progress:{simTime:25992,budget}});
     f.enterStation();
     assert.equal(f.ctx.panelOpen,false);
-    assert.equal(f.ctx.mapHint.textContent,'Tap a location on the map to place a station.');
+    assert.equal(f.ctx.mapHint.textContent,'Tap the map to place a station ($25.0M in-game).');
     const enough=budget===stationCost;
     f.station();
     assert.equal(f.ctx.mode,'place-station');
@@ -207,7 +207,7 @@ test('one cent below station price writes a visible map status; exact funds debi
         f.station();
         assert.equal(f.live.checkpoint().budget,0);
         assert.equal(f.ctx.stations.features.length,1);
-        assert.equal(f.ctx.mapHint.textContent,'Tap a location on the map to place a station.');
+        assert.equal(f.ctx.mapHint.textContent,'Tap the map to place a station ($25.0M in-game).');
         assert.equal(f.ctx.document.activeElement,f.canvas);
         assert.deepEqual(f.nodes,[]);
     }
@@ -310,7 +310,7 @@ function foregroundReplay(f){
 test('an active station refusal survives real low-fund ticks, then clears only once when actual fares make it affordable',async()=>{
     const f=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost-.01}});
     f.ctx.setPlaying(true);f.enterStation();f.station();
-    const replay=foregroundReplay(f),normal='Tap a location on the map to place a station.';
+    const replay=foregroundReplay(f),normal='Tap the map to place a station ($25.0M in-game).';
     assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
     let first,latest;
     for(let i=0;i<300;i++){

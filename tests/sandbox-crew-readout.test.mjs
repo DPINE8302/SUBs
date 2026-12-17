@@ -112,8 +112,8 @@ const functions=['serviceStopIndex','serviceStopPattern','publishServiceRidershi
 const appRenderer=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&functions.includes(s.name?.text))
     .map(s=>s.getText()).join('\n')+'\nrenderRouteDetailsPanel();',{target:ts.ScriptTarget.ES2022});
 function renderCosts(board,tick,id,{
-    career=true,rush=false,arl=false,nyc=false,services=tick.services,isPlaying=true,revision=1,
-    feedback={state:()=> 'current',hasLayoutObservation:()=>true},
+    career=true,rush=false,arl=false,nyc=false,services=tick.services,isPlaying=true,revision=1,confirmedRevision=1,
+    feedback={state:()=> 'current',hasLayoutObservation:()=>true},updates=[],
 }={}){
     const elements=new Map();
     const querySelector=selector=>{
@@ -121,9 +121,9 @@ function renderCosts(board,tick,id,{
         return elements.get(selector);
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
-    vm.runInNewContext(appRenderer,{
+    const context={
         CAREER_MODE:career,RUSH_MODE:rush,rushStarted:false,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
-        lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:1,
+        lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:confirmedRevision,
         indexTrackStops,routePanelSignature:'',renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
         operatingSpend:tick.operatingSpend,stationOverhead:tick.stationOverhead,lineAccounts:tick.lineAccounts,
@@ -133,13 +133,20 @@ function renderCosts(board,tick,id,{
         updateDataSource(){},renderServiceQueues(){},renderLiveInspector(){},renderFareComparison(){},updateFundingDisplay(){},attachLineWorkspaces(){},
         mappedRouteBadge:()=>null,CAREER_RULES,departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR,
         departureTiming,terminalSummary,emptyLineAccount,SANDBOX_SERVICE_PAYMENT,sandboxCrewReadout,FARE_PLANS:[],
-    });
+    };
+    vm.runInNewContext(appRenderer,context);
     const text=selector=>querySelector(selector).textContent;
+    const patterns=[text('[data-service-pattern]')],unchangedMarkup=panel.innerHTML;
+    for(const state of updates){
+        Object.assign(context,state);context.renderRouteDetailsPanel();
+        patterns.push(text('[data-service-pattern]'));
+        assert.equal(panel.innerHTML,unchangedMarkup,'Run/Pause updates the existing help without remounting the control');
+    }
     const match=panel.innerHTML.match(/<dt([^>]*)>([^<]*)<\/dt><dd data-fleet-cost>/);
     return {label:match?.[2],title:match?.[1].match(/title="([^"]+)"/)?.[1],rate:text('[data-fleet-cost]'),
         expressWarning:panel.innerHTML.match(/id="express-remove-note">([^<]+)/)?.[1],
         expressButton:panel.innerHTML.match(/<button[^>]+data-express-action[^>]*>[^<]+/)?.[0],
-        pattern:text('[data-service-pattern]'),expressHidden:querySelector('button[data-express-action]').hidden,
+        pattern:text('[data-service-pattern]'),patterns,expressHidden:querySelector('button[data-express-action]').hidden,
         expressDisabled:querySelector('button[data-express-action]').disabled,
         intervalDisabled:querySelector('select[aria-label="Departure interval"]').disabled,
         live:text('[data-fleet-live]'),crew:text('[data-line-crew]'),track:text('[data-line-movement]'),
@@ -160,7 +167,7 @@ test('Historical Service describes its fixed route instead of offering express',
     assert.equal(live.live,'6 trains present');
     const ordinary=serviceFixture({localOnly:true}),normal=ordinary.step();
     const editable=renderCosts(ordinary.board,normal,1,{career:false});
-    assert.equal(editable.pattern,'Local · stops everywhere. Adding express pauses and restarts trains.');
+    assert.match(editable.pattern,/Adding express clears any waiting or onboard riders across all lines/);
     assert.equal(editable.expressHidden,false);
     assert.equal(editable.expressDisabled,false);
 });
@@ -374,11 +381,53 @@ test('both Sandbox cities explain what removing an express does before its exist
         assert.equal(express.pattern,'Nonstop · bypasses 1 · shares Line 1 rails');
         assert.equal(express.expressWarning,'Removal clears waiting and onboard riders across all lines. Press Run to restart the remaining trains.');
         const local=renderCosts(service.board,tick,1,options);
-        assert.doesNotMatch(local.expressButton,/aria-describedby/);assert.equal(local.expressWarning,undefined);
+        assert.match(local.expressButton,/aria-describedby="express-add-context">Add express service$/);
+        assert.doesNotMatch(local.pattern,/clears any waiting or onboard riders/);
+        assert.equal(local.expressWarning,undefined);
     }
     for(const options of [{career:true},{career:false,rush:true},{career:false,arl:true}]){
         const controlled=renderCosts(service.board,tick,2,options);
         assert.doesNotMatch(controlled.expressButton,/aria-describedby/);
         assert.equal(controlled.expressWarning,undefined);
     }
+});
+
+
+test('the ordinary Add Express context warns while running or warm-paused, without alarming an unused first setup',async()=>{
+    const live=serviceFixture({packaged:true,localOnly:true});await live.loaded;
+    const before=advance(live,110);
+    assert.equal(before.simTime,26520);
+    assert.ok(before.trains.features.some(({properties})=>properties.loadFactor>0),'genuine mapped riders are already aboard');
+    live.send('PAUSE');
+    const wording='Local · stops everywhere. Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.';
+    for(const nyc of [false,true]){
+        for(const isPlaying of [true,false]){
+            const visible=renderCosts(live.board,before,1,{career:false,nyc,isPlaying});
+            assert.equal(visible.pattern,wording);
+            assert.match(visible.expressButton,/aria-describedby="express-add-context">Add express service$/);
+            assert.equal(visible.expressDisabled,false);
+        }
+        const cold=serviceFixture({localOnly:true});assert.equal(cold.latestTick(),undefined);
+        const idle=renderCosts(cold.board,{...before,dailyLineRidership:{}},1,
+            {career:false,nyc,isPlaying:false,services:cold.latestService(),confirmedRevision:-1});
+        assert.equal(idle.pattern,'Local · stops everywhere.');
+        const resumed=renderCosts(cold.board,before,1,{career:false,nyc,isPlaying:false,services:cold.latestService(),confirmedRevision:-1,
+            updates:[{isPlaying:true},{isPlaying:false,confirmedServiceRevision:1,serviceCounts:before.services}]});
+        assert.deepEqual(resumed.patterns,['Local · stops everywhere.',wording,wording]);
+        const unavailable=renderCosts(live.board,before,1,{career:false,nyc,isPlaying:false,revision:2,
+            feedback:{state:()=> 'layout-pending',hasLayoutObservation:()=>false}});
+        assert.equal(unavailable.pattern,'Local · stops everywhere.');
+    }
+    for(const settings of [{career:true},{career:false,rush:true},{career:false,arl:true}]){
+        const protectedMode=renderCosts(live.board,before,1,settings);
+        assert.doesNotMatch(protectedMode.pattern,/clears any waiting or onboard riders/);
+        assert.doesNotMatch(protectedMode.expressButton,/express-add-context/);
+    }
+    const maxed=structuredClone(live.board);
+    while(maxed.stations.length+maxed.lines.length<1000){
+        const id=10000+maxed.stations.length;
+        maxed.stations.push({id,properties:{id,name:'Unrelated'},geometry:{coordinates:[100.67,13.87]}});
+    }
+    const atLimit=renderCosts(maxed,before,1,{career:false,isPlaying:true});
+    assert.equal(atLimit.pattern,'Local · stops everywhere.');
 });

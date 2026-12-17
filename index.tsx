@@ -1098,7 +1098,14 @@ function rushStationRestartHint(){
 function stationPlacementHint(includeRushRestart=true){
     if(includeRushRestart&&RUSH_MODE&&rushStarted&&!rushState.done&&simulationWorker&&map?.getLayer('lines-main')&&
         simulationProgress.budget>=STATION_BUILD_COST&&lines.features.length+stations.features.length<1000)return rushStationRestartHint();
-    return stations.features.length>=2&&!lines.features.length
+    const readyToConnect=stations.features.length>=2&&!lines.features.length;
+    if(!RUSH_MODE&&!ARL_MODE){
+        const price=formatCurrency(STATION_BUILD_COST);
+        return readyToConnect
+            ? `Two stops are ready. Choose Track to connect them, or add a stop for ${price}.`
+            : `Tap the map to place a station (${price} in-game).`;
+    }
+    return readyToConnect
         ? 'Two stops are ready. Choose Track to connect them, or keep adding stops.'
         : 'Tap a location on the map to place a station.';
 }
@@ -3208,6 +3215,7 @@ function renderRouteDetailsPanel() {
     const line = lines.features.find(f => f.id === selectedLineId);
     const stopPattern=line?serviceStopPattern(line):null;
     const returnStop=stationServiceStop();
+    const ordinarySandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     // Imports can replace every feature without changing IDs or vertex counts.
     const lineSignature = JSON.stringify([simulationRevision, selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length]),returnStop?.id,returnStop?.properties.name]);
     let restoreSelector:string|undefined;
@@ -3229,7 +3237,8 @@ function renderRouteDetailsPanel() {
         ].find(selector=>focused.matches(selector))??'select[aria-label="Choose a line"]';
         const historyWasOpen=renderedServiceId===selectedLineId&&container.querySelector<HTMLDetailsElement>('.departure-log')?.open;
         renderedServiceId=selectedLineId;
-        const warnExpressRemoval=Boolean(line?.properties.sharedWith)&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
+        const warnExpressRemoval=Boolean(line?.properties.sharedWith)&&ordinarySandbox;
+        const describeExpressAdd=ordinarySandbox&&!line?.properties.sharedWith;
         const options = lines.features.map(f => `<option value="${Number(f.id)}"${f.id === selectedLineId ? ' selected' : ''}>${escapeHtml(serviceName(f))}</option>`).join('');
         container.innerHTML = `
             <div class="operations-heading"><small>DISPATCH DESK</small><h3 tabindex="-1">Service control</h3></div>
@@ -3275,8 +3284,8 @@ function renderRouteDetailsPanel() {
               </details></div>`}
             <div class="list-item"><span title="Completed rail trips that made at least one transfer.">Trips with transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${line ? `<div class="fleet-card">
-                <p class="mode-hint" data-service-pattern></p>
-                <button type="button" class="express-control" data-express-action${warnExpressRemoval?' aria-describedby="express-remove-note"':''}>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
+                <p class="mode-hint" data-service-pattern${describeExpressAdd?' id="express-add-context"':''}></p>
+                <button type="button" class="express-control" data-express-action${warnExpressRemoval?' aria-describedby="express-remove-note"':describeExpressAdd?' aria-describedby="express-add-context"':''}>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
                 ${warnExpressRemoval?'<p class="mode-hint" id="express-remove-note">Removal clears waiting and onboard riders across all lines. Press Run to restart the remaining trains.</p>':''}
                 <div class="fleet-heading"><div><div class="mission-kicker">ASSIGNED TRAINS</div><strong data-fleet-target></strong></div>
                 <div class="fleet-controls"><button type="button" data-fleet="-1" aria-label="Remove one train">−</button>
@@ -3443,7 +3452,7 @@ function renderRouteDetailsPanel() {
     const count = fleetSize(line.properties.fleet);
     const observedService=serviceCounts[String(line.id)];
     const running=observedService??{active:0,retiring:0};
-    const sandboxCrew=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE
+    const sandboxCrew=ordinarySandbox
         ? sandboxCrewReadout(simulationRevision,confirmedServiceRevision,observedService,formatNumber) : null;
     const activeLine = stationsOnLine.length >= 2;
     const setText = (selector: string, text: string) => {
@@ -3454,10 +3463,16 @@ function renderRouteDetailsPanel() {
     const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]')!;
     expressAction.hidden=ARL_MODE;
     expressAction.disabled=!line.properties.sharedWith&&(localStops.length<3||lines.features.some(f=>f.properties.sharedWith===line.id));
+    const warnExpressAdd=ordinarySandbox&&!line.properties.sharedWith&&!expressAction.disabled&&
+        lines.features.length+stations.features.length<1000&&
+        (isPlaying||(confirmedServiceRevision>=0&&serviceScheduleFeedback.hasLayoutObservation(simulationRevision)&&
+            Object.values(serviceCounts).some(service=>service.active>0)));
+    const addContext=warnExpressAdd?' Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.':
+        ordinarySandbox?'':' Adding express pauses and restarts trains.';
     setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
         : 'Shared rails · no intermediate stops remain')
-        : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere. Adding express pauses and restarts trains.');
+        : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere.'+addContext);
     setText('[data-fleet-target]', activeLine ? String(count) : '—');
     const present=serviceScheduleFeedback.hasLayoutObservation(simulationRevision)?observedService:undefined;
     setText('[data-fleet-live]', !activeLine ? 'Connect two stations to dispatch.' : !present?'—':
