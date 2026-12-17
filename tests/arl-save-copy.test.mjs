@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {ARL_START,emptyArlScore} from '../arl-cohort.ts';
+import {ARL_START,ARL_END,ARL_DRAIN_END,emptyArlScore} from '../arl-cohort.ts';
 import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
 import {fleetSize,departureInterval} from '../service-fleet.ts';
 import {manualSaveMessage} from '../save-shortcut.ts';
 import {rushOpeningProgress} from '../rush-hour.ts';
+import {gameMinutesPerRealSecond} from '../simulation-clock.ts';
 
 const prior=globalThis.location;
 globalThis.location={search:'?city=bangkok&challenge=arl2018'};
@@ -26,16 +27,18 @@ const compiled=ts.transpile(workerTs.replaceAll('import.meta.url',JSON.stringify
 });
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['main','prepareArl','loadScenario','storeLayout','runManualSave'];
+const names=['main','prepareArl','loadScenario','storeLayout','runManualSave','updateProgressDisplay','formatCurrency','formatLedger','formatBudget','formatCashflow'];
 const exactFns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 const description=app.split('\n').find(s=>s.includes('Your layout, balance, and clock save on this device. Trains start fresh after reload.'));
 const fromTick=app.split('\n').find(s=>s.includes('simulationProgress = normalizeProgress({ simTime, budget, funding:payload.funding'));
+const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
+const cashflowTick=app.split('\n').find(s=>s.includes('cashflowDisplay.textContent = formatCashflow(cashflowPerHour,'));
 const boot=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='initSimulationWorker').body.statements
     .map(s=>s.getText()).filter(s=>s.includes('simulationWorker.postMessage('));
-assert.ok(description&&fromTick&&boot.length>0);
+assert.ok(description&&fromTick&&tickGuard&&cashflowTick&&boot.length>0);
 const source=ts.transpile([...exactFns,
     'function renderUI(){'+description+'}',
-    'function applyTick(payload){const {simTime,budget}=payload;'+fromTick+'}',
+    'function applyTick(payload){'+tickGuard+'const {simTime,budget,cashflowPerHour}=payload;'+fromTick+'updateProgressDisplay();'+cashflowTick+'}',
     'function initSimulationWorker(){'+boot.join('\n')+'}',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
@@ -53,17 +56,20 @@ function tab(localStorage,{arl=true,rush=false,career=false}={}){
         localStorage,createDraftWriteGuard:saves.createDraftWriteGuard,normalizeProgress:saves.normalizeProgress,
         ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,arlState:null,
         rushOpeningProgress,rushCapitalBudget:72000000,completedSessionTrips:0,playBtn:{disabled:false},
-        lines:{features:[]},stations:{features:[]},simulationProgress:{simTime:0,budget:5e9},
+        lines:{features:[]},stations:{features:[]},simulationProgress:{simTime:0,budget:5e9},simulationRevision:0,
         simulationWorker:{postMessage:m=>send(m.type,m.payload)},draftWriteGuard:undefined,draftStatus:{},
         nextLineId:1,nextStationId:1,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,suppressSave:false,isPlaying:false,
         drawingLinePoints:[],blueprintMemory:{},hoveredStationId:null,selectedStationId:null,leftPanelMode:'construction',
-        manualSaveMessage,updateProgressDisplay:noop,updateDataSource:noop,clearStationService:()=>false,
+        manualSaveMessage,updateDataSource:noop,clearStationService:()=>false,mode:'none',
+        playbackPace:1,gameMinutesPerRealSecond,timeDisplay:{},budgetDisplay:{},cashflowDisplay:{},
+        document:{querySelector:()=>null,querySelectorAll:()=>[]},updateFundingDisplay:noop,
+        fareCents:()=>120,clearResolvedStationBudgetHint:noop,
         setLeftPanelMode:noop,renderArl:noop,addProgressReset:noop,offerEditionMigration:noop,
         window:{addEventListener:noop},URLSearchParams,location:{search:'?challenge=arl2018&map=simple'},
         initMap:noop,startSchematic:noop,showBanner:text=>banners.push(text),
         setPlaying(playing){context.isPlaying=playing;send(playing?'START':'PAUSE');},
         updateSimulationNetwork(persist){
-            send('UPDATE_NETWORK',{lines:context.lines.features,stations:context.stations.features,revision:1,persist});
+            send('UPDATE_NETWORK',{lines:context.lines.features,stations:context.stations.features,revision:++context.simulationRevision,persist});
         },
     };
     vm.createContext(context);vm.runInContext(source,context);
@@ -124,4 +130,48 @@ test('ordinary Save captions, Rush restart captions, and failed ARL saves stay u
     arl.runManualSave();
     assert.match(arl.draftStatus.textContent,/Save stopped/);
     assert.doesNotMatch(arl.draftStatus.textContent,/setup saved/);
+});
+
+test('a true Historical replay starts an empty hour; the real attempt ledger and Pause/Resume remain comparable',async()=>{
+    const store=storage();saves.saveDraft(store,arlCorridorLayout(2,600),{simTime:ARL_START,budget:ARL_BASE_BUDGET},1000);
+    const game=tab(store),view=game.context;
+    const hour=view.cashflowDisplay,stepSeconds=12;
+    const toClose=(ARL_END-ARL_START)/stepSeconds,tail=(ARL_DRAIN_END-ARL_END)/stepSeconds;
+    const exactAttempt=p=>({arl:p.arl,queues:p.stationQueues,arrived:p.totalRidership,
+        ledger:[p.budget,p.fareReceipts,p.operatingSpend,p.stationOverhead,p.lineAccounts],services:p.services});
+    await view.main();
+    assert.equal(view.timeDisplay.textContent,'07:00');
+    assert.equal(hour.textContent,'+$0/hr');
+    view.setPlaying(true);
+    const beforeClose=game.step(toClose-1);view.applyTick(beforeClose);
+    assert.equal(beforeClose.simTime,ARL_END-stepSeconds);
+    view.setPlaying(false);assert.equal(hour.textContent,'+$0/hr');
+    view.setPlaying(true);
+    const firstClose=game.step(1);view.applyTick(firstClose);
+    assert.equal(view.timeDisplay.textContent,'08:00');
+    assert.equal(firstClose.arl.released,5647);assert.equal(firstClose.arl.arrived,1430);
+    assert.equal(hour.textContent,'+$634/hr');
+    assert.equal(firstClose.cashflowPerHour,firstClose.fareReceipts-firstClose.operatingSpend);
+    const firstEnd=game.step(tail);view.applyTick(firstEnd);
+    assert.equal(firstEnd.simTime,ARL_DRAIN_END);assert.equal(firstEnd.arl.done,true);assert.equal(firstEnd.arl.arrived,3025);
+    assert.equal(hour.textContent,'+$634/hr');
+    assert.ok(firstEnd.fareReceipts-firstEnd.operatingSpend-firstClose.cashflowPerHour>1000,'prior attempt had a material unclosed tail');
+    view.setPlaying(false);
+    view.prepareArl(); // Existing Replay control performs this before sending START.
+    assert.equal(view.timeDisplay.textContent,'07:00');
+    assert.equal(view.simulationProgress.budget,ARL_BASE_BUDGET);
+    assert.equal(hour.textContent,'+$0/hr','clear the previous close before a new tick can arrive');
+    assert.notEqual(firstEnd.revision,view.simulationRevision);
+    view.applyTick(firstEnd);assert.equal(hour.textContent,'+$0/hr');assert.equal(view.timeDisplay.textContent,'07:00');
+    view.setPlaying(true);
+    view.applyTick(firstClose);assert.equal(hour.textContent,'+$0/hr','queued old 08:00 packet is discarded even after START');
+    const early=game.step(1);view.applyTick(early);
+    assert.equal(early.cashflowPerHour,0);assert.equal(view.timeDisplay.textContent,'07:00');
+    const repeatClose=game.step(toClose-1);view.applyTick(repeatClose);
+    assert.equal(repeatClose.cashflowPerHour,firstClose.cashflowPerHour);
+    assert.equal(hour.textContent,'+$634/hr');
+    assert.deepEqual(exactAttempt(repeatClose),exactAttempt(firstClose));
+    const repeatEnd=game.step(tail);view.applyTick(repeatEnd);
+    assert.equal(hour.textContent,'+$634/hr');
+    assert.deepEqual(exactAttempt(repeatEnd),exactAttempt(firstEnd));
 });

@@ -1139,11 +1139,22 @@ function renderStationDetails(){
           <div data-observed-station class="ai-observed"></div><section class="ai-nearby"><h4>Nearby stations</h4>
           ${nearby.length?nearby.map(({x,m},i)=>`<button type="button" data-nearby-station="${i}"><span>${escapeHtml(x.properties.name)}<small>${walking.some(t=>t.to===x.id)?'MTA platform link · '+Math.round(walking.find(t=>t.to===x.id)!.seconds/60)+' min':Math.round(m)+' m straight-line'}</small></span><span aria-hidden="true">›</span></button>`).join(''):'<p class="mode-hint">No other station within 900 m.</p>'}</section>
           <button type="button" class="sf-plan">Plan a trip from here</button>`;
-        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=()=>{
+        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=event=>{
             const near=nearby[Number(btn.dataset.nearbyStation)]?.x;
             if(near?.id===undefined||!map?.getSource('stations'))return;
+            const ownsFocus=event.isTrusted&&event.detail===0&&event.currentTarget===btn&&
+                panelOpen&&leftPanelMode==='station-details'&&selectedStationId===station.id&&
+                document.activeElement===btn&&visibleLayerControl(btn)&&getComputedStyle(btn).visibility==='visible';
             selectStationForInspection(near.id);
             watchInspector();renderStationDetails();stationDetailsPanel.scrollTop=0;
+            const active=document.activeElement;
+            // The old Nearby button was destroyed by the station change. Do
+            // not override any focus the user or another workspace now owns.
+            if(!ownsFocus||btn.isConnected||(active!==document.body&&active!==null)||
+                !panelOpen||leftPanelMode!=='station-details'||selectedStationId!==near.id)return;
+            const heading=stationDetailsPanel.querySelector<HTMLElement>('[data-station-heading]');
+            if(heading&&visibleLayerControl(heading)&&getComputedStyle(heading).visibility==='visible')
+                heading.focus({preventScroll:true});
         });
         stationDetailsPanel.querySelector<HTMLButtonElement>('.sf-plan')!.onclick=()=>{
             clearJourney();
@@ -2535,6 +2546,7 @@ function prepareArl(){
     if(playBtn)playBtn.disabled=false;
     simulationProgress={simTime:ARL_START,budget:ARL_BASE_BUDGET};
     updateProgressDisplay();
+    if(cashflowDisplay)cashflowDisplay.textContent=formatCashflow(0,true);
     simulationWorker.postMessage({type:'SET_ARL',payload:{enabled:true}});
     simulationWorker.postMessage({type:'RESTORE_PROGRESS',payload:simulationProgress});
     loadScenario(arlCorridorLayout(fleet,interval),true);

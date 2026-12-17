@@ -435,6 +435,8 @@ self.onmessage = (e) => {
                 arlReplay=makeArlReplay(arlSource);arlScore=emptyArlScore();
                 totalRidership=0;transfersDelivered=0;fareReceipts=0;servicePayments=0;operatingSpend=0;
                 stationOverhead=0;lineAccounts=Object.create(null);dailyStationRidership={};dailyLineRidership={};
+                // A new historical morning also starts a fresh hourly HUD sample.
+                totalRevenue=0;totalOpex=0;cashflowPerHour=0;
                 totalPassengerWaitTime=0;completedTrips=0;clearJourneyCache();
             }
             break;
