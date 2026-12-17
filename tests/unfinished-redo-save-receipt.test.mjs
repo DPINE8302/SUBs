@@ -51,7 +51,7 @@ function exercise(layout){
         showPanel(open){ctx.panelOpen=open;},
         buildTrackBtn:new Element(),buildStationBtn:new Element(),deleteBtn:new Element(),
         manualSaveKey,manualSaveMessage,draftWriteGuard,draftStatus:{},lastProgressSave:0,lastSavedTimestamp:0,savedMinute:0,
-        simulationProgress:{simTime:25200,budget:5e9,fareCents:60},suppressSave:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
+        simulationProgress:{simTime:25200,budget:5e9,fareCents:60},suppressSave:false,ordinaryResetComplete:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
         simulationRevision:1,pendingSandboxFare:undefined,showBanner:(message,id,kind,duration)=>messages.push({message,id,kind,duration}),
     };
     vm.createContext(ctx);vm.runInContext(code,ctx);

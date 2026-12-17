@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import {gunzipSync} from 'node:zlib';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {serviceLive} from '../atlas-inspector-views.ts';
 import {arlCorridorLayout} from '../arl-corridor.ts';
 import {connectedStopCount} from '../shared-service.ts';
 import {manualSaveMessage} from '../save-shortcut.ts';
@@ -28,8 +29,12 @@ assert.equal(rushStorage.DRAFT_KEY,'bangkok-transit.rush.v1');
 const src=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const part=(start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return src.slice(a,b);};
 const serviceBranch=part("        } else if (type === 'SERVICE_STATE') {","        } else if (type === 'TICK') {").split('\n').slice(1).join('\n');
+const pairScope=part('    type ServiceRenderScope=', '    simulationWorker.onmessage =');
+const pairLead=part('        const previousServiceTick=pairedServiceTick;', "        if (type === 'CHECKPOINT')");
+const pairReceive=part("        } else if(type==='INSPECTOR_TELEMETRY'){","        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){").split('\n').slice(1).join('\n');
+const pairTickTail=part('            stationRidership = dailyStationRidership;', "        } else if (type === 'INCIDENT_EVENT')");
 const state=[
- 'let simulationRevision=1,confirmedServiceRevision=-1,selectedLineId=1,routePanelSignature="",renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
+ 'let simulationRevision=1,confirmedServiceRevision=-1,selectedLineId=1,routePanelSignature="",servicePanelRender=0,renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
  'let lines,stations,nextLineId,nextStationId,lastProgressSave,lastSavedTimestamp,savedMinute;',
  'let suppressSave=false,panelOpen=true,leftPanelMode="route-details",estimateFare={},fareFleetRequest=0,pendingFareReset;',
  'let stationQueueObservation=null,stationService=null,selectedStationId=null;',
@@ -50,8 +55,12 @@ const output=ts.transpile([state,
  part('function renderRush(', 'function prepareRush('),
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
+ part('function renderLiveInspector(', 'function draftOptionsOpen('),pairScope,
+ `function pairPacket(type,payload){${pairLead}if(type==='TICK'){
+ if(payload.revision!==simulationRevision)return;const {simTime,budget,stationQueues,dailyStationRidership,dailyLineRidership}=payload;
+ simulationProgress={...simulationProgress,simTime,budget};${pairTickTail}}else if(type==='INSPECTOR_TELEMETRY'){${pairReceive}}}`,
  `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
- 'globalThis.probe={handleImportScenario,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -76,13 +85,14 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
   return setupNodes.get(key);
  };
  const routeDetailsPanel={
-  ownerDocument:document,markup:'',rebuilds:0,nodes:new Map(),
-  set innerHTML(html){this.markup=html;this.rebuilds++;document.activeElement=null;this.nodes.clear();},
+  ownerDocument:document,markup:'',rebuilds:0,nodes:new Map(),isConnected:true,missingReadout:false,
+  set innerHTML(html){this.markup=html;this.rebuilds++;document.activeElement=null;for(const node of this.nodes.values())node.isConnected=false;this.nodes.clear();},
   contains(node){return [...this.nodes.values()].includes(node);},
   querySelector(key){
+   if(key==='[data-observed-route]'&&(this.missingReadout||!this.markup.includes('data-observed-route')))return null;
    if(key==='button[data-station-return]')key='[data-station-return]';
    if(key==='[data-station-return]'&&!this.markup.includes('data-station-return'))return null;
-   if(!this.nodes.has(key))this.nodes.set(key,{hidden:false,disabled:false,open:false,dataset:{fleet:key===plus?'1':'-1'},style:{},
+   if(!this.nodes.has(key))this.nodes.set(key,{isConnected:true,hidden:false,disabled:false,open:false,dataset:{fleet:key===plus?'1':'-1'},style:{},
     textContent:'',value:'',getAttribute(k){return this[k];},setAttribute(k,v){this[k]=v;},
     after:noop,focus(options){this.focusOptions=options;document.activeElement=this;},
     matches(selector){return selector===':disabled,[hidden]'?(this.disabled||this.hidden):selector===key||(key==='[data-station-return]'&&selector==='button[data-station-return]');}});
@@ -93,7 +103,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
  const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,MAX_IMPORT_BYTES,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
   simulationWorker:{postMessage:m=>{const packet=JSON.parse(JSON.stringify(m));messages.push(packet);onPost?.(packet);}},
   stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:expressControls?{getLayer:()=>true,getSource:()=>true,setFeatureState:noop}:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
-  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,mode:'none',
+  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,serviceLive,atlasLabels:{station:String},mode:'none',stationRidership:null,
   pendingRetainedFare:undefined,pendingImportedLineRidership:undefined,pendingFittedService:null,
   document,FileReader:class{readAsText(blob){reads.push(()=>this.onload({target:{result:blob.text}}));}},
   updateDataSource(id,data){if(id==="station-ridership-labels")ridership=data;},refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
@@ -525,3 +535,81 @@ test('Service pattern, queues and ridership use the same exact Blue stop as the 
  const express={...line,id:2,properties:{...line.properties,id:2,sharedWith:line.id,fleet:2,interval:0,cost:0,color:'#C44E25'}};
  await run({...stock,lines:[express,...stock.lines],stations:[...stock.stations,terminal]},2);
 });
+
+async function oneLiveService(city,layout){
+ let timer,ready,seed=627;const frames=[];
+ const loaded=new Promise(done=>ready=done),math=Object.create(Math);
+ math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+ const self={setInterval(fn){timer=fn;return 1;},clearInterval(){timer=undefined;},
+    postMessage(message){
+        if(message.type==='PLACEMAP_DATA'||message.type==='NYC_DATA_STATE'&&message.payload.state==='ready')ready();
+        if(message.type==='TICK'||message.type==='INSPECTOR_TELEMETRY')frames.push(structuredClone(message));
+    },
+    async fetch(url){assert.equal(url.protocol,'file:');return new Response(gunzipSync(readFileSync(url)));}};
+ vm.runInNewContext(workerCode,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>workerDeps.get(n)});
+ const send=(type,payload)=>self.onmessage({data:{type,payload:structuredClone(payload)}});
+ send('SET_CITY',{city});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+ send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');await loaded;
+ send('WATCH_INSPECTOR',{lineId:1});send('START');for(let i=0;i<67;i++)timer();
+ const initial=frames.at(-1).payload;frames.length=0;
+ for(let i=0;i<4;i++)timer();
+ send('PAUSE');
+ assert.deepEqual(frames.map(m=>m.type),Array.from({length:4},()=>['TICK','INSPECTOR_TELEMETRY']).flat());
+ return {initial,frames,send};
+}
+for(const [city,mappedLayout] of [['bangkok',blueCorridorLayout],['new-york',nycCorridorLayout]]){
+ test(city+' only an already painted, still-owned Service TICK can pair with its actual next telemetry', {timeout:12000},async()=>{
+  const layout=mappedLayout(),live=await oneLiveService(city,layout);
+  const start=()=>{
+   const f=fixture();f.adopt(structuredClone(layout));f.pairScene();f.pairBegin();
+   const button=f.node(plus);button.focus();
+   const before=f.pairRender();f.pairPacket('INSPECTOR_TELEMETRY',live.initial);
+   assert.equal(f.pairRender(),before+1,'no already-rendered TICK for first observation');
+   return {f,button};
+  };
+  const active=start(), pairedImages=[];
+  const oracle=start();oracle.f.pairPacket('UNRELATED',null);
+  for(let i=0;i<live.frames.length;i+=2){
+   const [tick,inspector]=live.frames.slice(i,i+2).map(m=>m.payload);
+   const node='[data-observed-route]';
+   active.f.pairPacket('TICK',tick);
+   const current=active.f.pairRender();
+   active.f.pairPacket('INSPECTOR_TELEMETRY',inspector);
+   assert.equal(active.f.pairRender(),current,'only the live readout updated');
+   oracle.f.pairPacket('TICK',tick);oracle.f.pairPacket('UNRELATED',null);oracle.f.pairPacket('INSPECTOR_TELEMETRY',inspector);
+   for(const label of [node,'[data-queues]','[data-departures]','[data-headway]','[data-slot-summary]','[data-fleet-target]']){
+    assert.equal(active.f.node(label).innerHTML,oracle.f.node(label).innerHTML,label);
+    assert.equal(active.f.node(label).textContent,oracle.f.node(label).textContent,label);
+   }
+   assert.equal(active.f.document.activeElement,active.button);
+   pairedImages.push(active.f.node(node).innerHTML);
+  }
+  assert.ok(new Set(pairedImages).size>1,'real changing train activity remains live');
+
+  const [tick,obs]=live.frames.slice(0,2).map(m=>m.payload);
+  const ordinary=(interrupt,reply=obs)=>{
+   const {f}=start();f.pairPacket('TICK',tick);interrupt(f);
+   const before=f.pairRender();f.pairPacket('INSPECTOR_TELEMETRY',reply);
+   assert.equal(f.pairRender(),before+1);
+   return f;
+  };
+  const edited=ordinary(f=>{const n=f.node(interval);n.focus();n.value='0';n.onchange();});
+  assert.match(edited.node('[data-headway]').textContent,/^Auto/);
+  assert.equal(edited.node('[data-slot-summary]').textContent,'Updating timetable…');
+  assert.equal(edited.document.activeElement,edited.node(interval));
+  ordinary(f=>f.node(plus).onclick()); // actual rapid fleet edit, same game clock
+  ordinary(f=>f.pairScene()); // retired renderer and line source
+  ordinary(f=>f.pairRewatch()); // foreground reopened or a different watch
+  ordinary(f=>f.pairPause());
+  ordinary(f=>{f.routeDetailsPanel.missingReadout=true;}); // target detached
+  ordinary(f=>f.node('[data-map-ridership]').onclick());
+  ordinary(()=>{}, {...obs,at:obs.at+12});
+  ordinary(()=>{}, {...obs,line:{...obs.line,id:999}});
+  const failed=start().f;failed.routeDetailsPanel.missingReadout=true;failed.pairPacket('TICK',tick);
+  failed.routeDetailsPanel.missingReadout=false;const known=failed.pairRender();
+  failed.pairPacket('INSPECTOR_TELEMETRY',obs);assert.equal(failed.pairRender(),known+1,'failed TICK readout cannot authorize skipping');
+  const stale=start().f;stale.pairPacket('TICK',tick);const rev=stale.pairRender();
+  stale.pairPacket('INSPECTOR_TELEMETRY',{...obs,revision:0});assert.equal(stale.pairRender(),rev);
+  stale.pairPacket('INSPECTOR_TELEMETRY',obs);assert.equal(stale.pairRender(),rev+1,'first unmatched reply consumed the one-shot');
+ });
+}

@@ -113,7 +113,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         if(parkedTool)blueprintMemory.suspend({points:layout.stations.slice(0,2).map(stop=>stop.geometry.coordinates),
             undo:[[]],redo:[],moveHandle:0});
     }
-    const ctx={practiceMarkers:[],stationsToggle:{checked:true},STATION_BUILD_COST:25_000_000,document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
+    const ctx={practiceMarkers:[],stationsToggle:{checked:true},STATION_BUILD_COST:25_000_000,document:doc,Element:Node,manualSaveKey,suppressSave:false,ordinaryResetComplete:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
         NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:journeySheet,routeDetailsPanel:new Node('service'),

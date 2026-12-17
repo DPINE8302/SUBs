@@ -15,7 +15,7 @@ const resetBindings=['addProgressReset','openRushReset'].map(name=>
     appAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(appAst)).join('\n');
 const compiled=ts.transpile(finder+'\n'+resetBindings+'\n'+consoleApp.slice(from,end)+`\nglobalThis.cityDialog=dialog;createStationFinder({host,stations:()=>[],canOpen:${canOpen},select:pick});`,{target:ts.ScriptTarget.ES2022});
 
-function fixture({styleModalOpen=false,rushMode=false}={}){
+function fixture({styleModalOpen=false,rushMode=false,ordinaryResetComplete=false}={}){
     let active;const keys=[],modals=[],menu=[],store=[];
     class Element{
         constructor(tag){this.tag=tag;this.children=[];this.nodes=new Map;this.dataset={};this.attrs={};}
@@ -35,7 +35,7 @@ function fixture({styleModalOpen=false,rushMode=false}={}){
             if(selector==='dialog.sandbox-save-dialog[open]')return modals.find(d=>d.open&&d.className==='sandbox-save-dialog')??null;
             return styleModalOpen?{}:null;
         }};
-    const ctx={document:doc,URL,location:{href:'http://127.0.0.1/?map=simple'},RUSH_MODE:rushMode,
+    const ctx={document:doc,URL,location:{href:'http://127.0.0.1/?map=simple'},RUSH_MODE:rushMode,ordinaryResetComplete,
         DRAFT_KEY:rushMode?'fixture-rush':'fixture-ordinary',RUSH_DRAFT_KEY:'fixture-rush',suppressSave:false,rushResetErased:false,
         rushBaselineObserved:null,draftWriteGuard:undefined,RUSH_BUDGET:72e6,formatCurrency:()=>'$72.0M',draftStatus:new Element('status'),
         title:{append:n=>menu.push(n)},navigator:{platform:'Fixture'},host:new Element('header'),icon:()=>'',
@@ -91,5 +91,15 @@ test('both existing Reset confirmations retain Cancel focus on Ctrl/Cmd+K withou
             assert.equal(f.finder.open,true);assert.equal(f.active,f.finder.querySelector('input'));
             assert.deepEqual(f.store,[]);
         }
+    }
+});
+
+
+test('the terminal ordinary reset owner leaves Ctrl/Cmd+K native and cannot open Finder even after the dialog is closed',()=>{
+    for(const flags of [{},{ctrlKey:false,metaKey:true}]){
+        const f=fixture({ordinaryResetComplete:true});
+        assert.equal(f.press(flags).defaultPrevented,false);
+        assert.equal(Boolean(f.finder.open),false);
+        assert.deepEqual(f.store,[]);
     }
 });

@@ -113,7 +113,7 @@ async function play(city,{condition='fatal',career=false,protectedMode='',mapped
         RUSH_MODE:protectedMode==='rush',ARL_MODE:protectedMode==='arl',CAREER_MODE:career,
         document:{body:root,get activeElement(){return focus;},querySelector:q=>q==='#map'?host:null,
             getElementById:id=>root.byId(id),createElement:tag=>new Node(tag),addEventListener:(e,fn)=>{if(e==='keydown')key=fn;}},
-        Element:Node,manualSaveKey,leftPanelContainer:pane,leftPanelMode:'construction',panelOpen:false,constructionBtn:null,suppressSave:false,isPlaying:false,
+        Element:Node,manualSaveKey,leftPanelContainer:pane,leftPanelMode:'construction',panelOpen:false,constructionBtn:null,suppressSave:false,ordinaryResetComplete:false,isPlaying:false,
         mapModeButton:{},lines:{features:layout.lines},stations:{features:layout.stations},connectedTrackCount,
         playBtn:run,pauseBtn:paused,mode:'none',matchMedia:()=>({matches:false}),location:{reload:()=>assert.fail('neither startup nor pause navigates')},
         window:{addEventListener:noop},removePracticeSites:noop,rememberRendererView:noop,rememberRetiringCanvasFocus:noop,

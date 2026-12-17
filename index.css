@@ -492,6 +492,11 @@ button,input,select { font-family: var(--font-text); }
 #map-unavailable h1{font-size:clamp(1.95rem,8vw,2.6rem);letter-spacing:-.055em;line-height:1.02;margin:12px 0}
 #map-unavailable p:not(.map-error-kicker){color:#c3d3dc;line-height:1.55}
 #map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}
+#ordinary-reset-recovery:not([hidden]){position:fixed;inset:0;z-index:80;display:grid;place-items:center;overflow:auto;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:#0b1d2d;color:#f3f8fa}
+#ordinary-reset-recovery>div{width:min(100%,390px);padding:clamp(16px,5vw,30px);border:1px solid #425966;border-radius:16px;background:#13242e;line-height:1.5}
+#ordinary-reset-recovery h2{margin:0;color:inherit}
+#ordinary-reset-recovery button{min-height:44px;padding:8px 14px;border:0;border-radius:9px;background:#b3e4d8;color:#0e3027;font:inherit;font-weight:700;cursor:pointer}
+#ordinary-reset-recovery button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 
 .local-draft-note { font-size:.77rem; line-height:1.45; margin:8px 0 0; color:#b5c9c9; }
 #layout-export-notice:empty { margin:0; }

@@ -26,7 +26,7 @@ const {NYC_OPENING_HOUR}=await import('../../nyc-corridor.ts');
 const {CAREER_RULES}=await import('../../career-finance.ts');
 const openingProgress=saves.CAREER_MODE?{simTime:CAREER_RULES.openingTime,budget:CAREER_RULES.openingDollars}:
     ACTIVE_CITY==='new-york'?{...saves.INITIAL_PROGRESS,simTime:NYC_OPENING_HOUR}:{...saves.INITIAL_PROGRESS};
-const {manual,js,helper:helperJs}=spec.ui;
+const {manual,js,input:inputJs,helper:helperJs}=spec.ui;
 const helper={exports:{}};
 if(helperJs)vm.runInNewContext(helperJs,helper);
 const {RUSH_START,finishedRun}=await import('../../rush-hour.ts');
@@ -34,9 +34,11 @@ const {RUSH_START,finishedRun}=await import('../../rush-hour.ts');
 const toJson=o=>JSON.parse(JSON.stringify(o));
 let focused=null,focusedNode=null;
 class Element {
-    constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.query=new Map();this.hidden=false;this.open=false;this.textContent='';}
+    constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.query=new Map();this.hidden=false;this.open=false;this.inert=false;this.textContent='';}
     setAttribute(key,value){this[key]=value;}
-    append(...kids){this.children.push(...kids);}
+    append(...kids){for(const child of kids)child.parent=this;this.children.push(...kids);}
+    contains(node){return node===this||this.children.some(child=>child.contains(node));}
+    closest(){return null;}
     before(el){this.predecessor=el;}
     after(el){this.successor=el;}
     querySelector(key){
@@ -44,16 +46,17 @@ class Element {
         return this.query.get(key);
     }
     showModal(){this.open=true;}
-    close(){this.open=false;}
-    focus(){focused=this.tag;focusedNode=this;}
+    close(){this.open=false;closeTarget?.focus();this.onclose?.();}
+    focus(options){focused=this.tag;focusedNode=this;this.focusOptions=options;}
 }
-const body=new Element('body'),draftStatus=new Element('status'),importer=new Element('importer');
-const phases=[],banners=[],worker=[],fits=[];
+const body=new Element('body'),draftStatus=new Element('status'),importer=new Element('importer'),uiContainer=new Element('UI'),mapHost=new Element('map'),external=new Element('external');
+let closeTarget=body;body.append(uiContainer,mapHost,external);uiContainer.append(draftStatus);
+const phases=[],banners=[],worker=[],fits=[],inputWrites=[],shortcuts=[],mapListeners=[];
 let sourceFeatures={lines:[],stations:[]};
 const maps={
     fitBounds(b,opts){fits.push({points:b.points,options:opts});},
     resize(){phases.push('resize');}, getSource(){return true;},
-    getPitch(){return 35;}
+    getPitch(){return 35;},on(_type,fn){mapListeners.push(fn);}
 };
 class SchematicMap {
     getSource(name){return maps.getSource(name);}
@@ -64,11 +67,14 @@ const vars={
     ...saves,URL,URLSearchParams,location,window:globalThis.window,localStorage:store,Error,AggregateError,
     history:{state:null,replaceState(_state,_title,next){location.href=String(next);}},
     ACTIVE_CITY,RUSH_START,
-    document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer,get activeElement(){return focusedNode;}},
+    document:{body,createElement:tag=>new Element(tag),getElementById:id=>id==='map'?mapHost:importer,get activeElement(){return focusedNode;},
+        addEventListener(_type,fn){shortcuts.push(fn);},querySelector(){return body.children.find(el=>el.tag==='dialog'&&el.open);}},
     formatCurrency:v=>'$'+v,
     finishedRun,rushResetErased:false,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
-    draftStatus,suppressSave:false,draftWriteGuard:undefined,pendingSandboxFare:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
-    map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
+    draftStatus,uiContainer,suppressSave:false,ordinaryResetComplete:false,pendingDemandTap:null,draftWriteGuard:undefined,pendingSandboxFare:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
+    map:spec.schematic?new SchematicMap():maps,instance:maps,SchematicMap,journeyPlannerPanel:planner,Element,
+    manualSaveKey:()=>false,draftOptionsOpen:()=>false,onMapClick:()=>inputWrites.push('canvas'),
+    setMode(next){vars.mode=next;inputWrites.push(next);},dismissInspector:()=>inputWrites.push('dismiss'),handleFinishLineClick:()=>inputWrites.push('finish'),
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
     maplibregl:{LngLatBounds:class{constructor(){this.points=[];}extend(p){this.points.push(p);}}},
     matchMedia:q=>({matches:q.includes('min-width')?!spec.phone:!!spec.phone}),panelOpen:true,
@@ -89,7 +95,7 @@ const vars={
     initMap:async()=>phases.push('map'),startSchematic:()=>phases.push('map'),
     showErrorBanner:message=>banners.push({message,kind:'error-banner'}),
     showBanner:(message,id,kind,timeout)=>banners.push({message,id,kind,timeout}),
-    setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');}
+    setPlaying:value=>{vars.isPlaying=value;phases.push(value?'playing':'paused');if(value)inputWrites.push('run');}
 };
 vm.createContext(vars);
 vm.runInContext(js,vars);
@@ -145,6 +151,22 @@ if(spec.operation==='fit'){
             confirm.onclick();
         }
     }
+    if(spec.closeTerminal){
+        const closedBy=spec.closeTerminal;
+        if(closedBy==='external')closeTarget=external;
+        if(closedBy==='escape')dialog?.close();else dialog?.querySelector('[data-reset-cancel]').onclick();
+        const terminal=body.children.find(el=>el.id==='ordinary-reset-recovery');
+        if(spec.keyboard&&inputJs){
+            vm.runInContext(inputJs,vars);
+            for(const key of ['s','b','r','Enter','Escape','Tab']){
+                const event={key,target:body,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+                for(const fn of shortcuts)fn(event);
+                if(event.defaultPrevented)inputWrites.push('intercept:'+key);
+            }
+            for(const fn of mapListeners)fn({lngLat:{lng:100.5,lat:13.7}});
+        }
+        if(spec.retryReload)terminal?.children[0]?.children[2]?.onclick();
+    }
     if(spec.pagehide)listeners.pagehide?.();
 }else if(spec.operation==='rush-compare'){
     if(spec.baselineAttach!==undefined)data.set(saves.RUSH_BASELINE_KEY,spec.baselineAttach);
@@ -170,12 +192,17 @@ if(spec.operation==='fit'){
     }
     if(spec.pagehide)listeners.pagehide?.();
 }
+const terminalNotice=body.children.find(el=>el.id==='ordinary-reset-recovery');
+const terminalNodes=terminalNotice?.children[0]?.children;
 console.log(JSON.stringify({
     key:saves.DRAFT_KEY,city:ACTIVE_CITY,career:saves.CAREER_MODE,phases,manual,
     state:vars.simulationProgress,installed:vars.stations.features.map(s=>s.properties.name),status:draftStatus.textContent,
     prior:fixtureBefore,after:Object.fromEntries(data),startupAccess,access,worker,banners,fits,reloads,focused,search:location.search,
     migration:card?{open:card.open,hidden:button.hidden,button:button.textContent,info:card.querySelector('p').textContent}:null,
     reset:dialog?{open:dialog.open,error:dialog.querySelector('[data-reset-error]').textContent,hidden:dialog.querySelector('[data-reset-error]').hidden,disabled:!!dialog.querySelector('[data-reset-confirm]').disabled}:null,
-    suppress:vars.suppressSave,importerDisabled:!!importer.disabled,
+    terminal:terminalNotice?{hidden:terminalNotice.hidden,title:terminalNodes?.[0].textContent,subtitle:terminalNodes?.[1].textContent,
+        reloadLabel:terminalNodes?.[2].textContent,focus:focusedNode===terminalNodes?.[2],noticeOutside:terminalNotice.parent===body,
+        dialogOutside:dialog?.parent===body,uiInert:uiContainer.inert,mapInert:mapHost.inert}:null,
+    inputWrites,registeredMapInputs:mapListeners.length,suppress:vars.suppressSave,importerDisabled:!!importer.disabled,
     journeyFitStatus:planner.querySelector('[data-journey-fit-state]').textContent
 }));

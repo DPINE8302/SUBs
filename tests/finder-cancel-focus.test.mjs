@@ -89,7 +89,7 @@ function replay({purpose='destination',reply=true,station=false,cancel='input',e
     if(station)journey.hidden=true;else stationPanel.hidden=true;
     const doc={body,createElement:tag=>new E(tag),querySelector:s=>body.querySelector(s),getElementById:id=>body.querySelector('#'+id),
         addEventListener(){},get activeElement(){return active;}};
-    const ctx={document:doc,navigator:{platform:'Linux'},HTMLButtonElement:E,HTMLElement:E,getComputedStyle:e=>({visibility:e.visibility}),
+    const ctx={document:doc,ordinaryResetComplete:false,navigator:{platform:'Linux'},HTMLButtonElement:E,HTMLElement:E,getComputedStyle:e=>({visibility:e.visibility}),
         visibleLayerControl:e=>e.isConnected&&!!e.getClientRects().length&&!e.disabled&&!e.closest('[hidden],[inert]'),
         masthead,journeyPlannerPanel:journey,hasVisibleJourneyAlternative:()=>false,focusedJourneyComparison:()=>undefined,stationDetailsPanel:stationPanel,finder:null,map:{getSource:()=>({})},mode:'none',
         stations:{features:network.stations},journeyOrigin:station?null:network.stations[0].geometry,

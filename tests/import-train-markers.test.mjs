@@ -17,13 +17,14 @@ const ast=ts.createSourceFile('index.tsx',index,ts.ScriptTarget.Latest,true,ts.S
 const node=name=>{const n=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name);assert.ok(n,name);return n;};
 const seed=node('setupMapLayers').body.statements.find(s=>s.getText(ast).startsWith("map.addSource('trains',"));
 assert.ok(seed);
+const scope=index.slice(index.indexOf('    type ServiceRenderScope='),index.indexOf('    simulationWorker.onmessage ='));
 const start=index.indexOf("        } else if (type === 'SERVICE_STATE') {");
 const ridershipRow=index.match(/setText\('\[data-line-riders\]'[^\n]+/)?.[0];
 assert.ok(ridershipRow);
 const end=index.indexOf("        } else if (type === 'INCIDENT_EVENT') {",start);
 assert.ok(start>0&&end>start);
 const appCode=new vm.Script(ts.transpile([
-    'let latestImportSelection=0;',
+    'let latestImportSelection=0;',scope,
     ...['handleImportScenario','loadScenario','updateSimulationNetwork','updateDataSource',
         'clearTrainsFromCurrentServiceSnapshot','onMapClick','removableMapHit','setPlaying'].map(name=>node(name).getText(ast)),
     'function seedTrains(){'+seed.getText(ast)+'}',
@@ -94,7 +95,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
             if(fail)this.onerror?.({target:this});else this.onload?.({target:{result:blob.text}});
         });}},
         serviceScheduleFeedback:createServiceScheduleFeedback(),formatNumber:String,formatLedger:String,formatCashflow:String,formatTime:String,
-        stationServiceStop:()=>null,renderRouteDetailsPanel:noop,renderStationDetails:noop,setSelectedLine:noop,
+        inspectorTelemetry:null,mapRidership:false,stationServiceStop:()=>null,renderRouteDetailsPanel:noop,renderStationDetails:noop,setSelectedLine:noop,
         refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,renderRush:noop,
         watchInspector:noop,replaceStationQueueObservation:noop,updateProgressDisplay:noop,updateJourneyAge:noop,invalidateTrip:noop,
         storeLayout(){stores.push(store);return store;},

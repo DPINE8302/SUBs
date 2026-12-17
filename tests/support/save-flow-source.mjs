@@ -17,11 +17,18 @@ export function captureUi(root=new URL('../..',import.meta.url).pathname){
     const functions=pick(file,['storeLayout','runManualSave','addProgressReset','offerEditionMigration','fitCityCorridor','fitJourney','hasVisibleJourneyAlternative','canFitSchematicJourney','initializeRushBaseline','resetRushChallenge','recordRushResult','rushBaselineLabel','main']);
     const manual=functions.some(fn=>fn.startsWith('function runManualSave('));
     const rushSetupOnly=functions.some(fn=>fn.includes('RUSH_MODE?rushOpeningProgress'));
+    const keyboardStart=text.lastIndexOf("    document.addEventListener('keydown', event => {");
+    const keyboardEnd=text.indexOf('\n}\n\nfunction setupMapLayers',keyboardStart);
+    const pointer=text.split('\n').filter(line=>line.includes(".on('click',event=>{if(!ordinaryResetComplete)onMapClick(event);});"))
+        .map(line=>line.replaceAll(";map.on('mousemove',onMapMouseMove);",';').replaceAll(";instance.on('mousemove',onMapMouseMove);",';'));
+    const input=keyboardStart>=0&&keyboardEnd>keyboardStart&&pointer.length===2
+        ? text.slice(keyboardStart,keyboardEnd)+'\n'+pointer.join('\n') :'';
     const cold=join(root,'rush-hour.ts'),helper=join(root,'save-shortcut.ts');
     const extras=rushSetupOnly?pick(cold,['rushOpeningProgress']).map(fn=>fn.replace(/^export /,'')):[];
     return Object.freeze({
         manual,rushSetupOnly,journeyFit:functions.some(fn=>fn.startsWith('function fitJourney(')),
         js:ts.transpile(modes.concat(functions,extras).join('\n'),{target:ts.ScriptTarget.ES2022}),
+        input:ts.transpile(input,{target:ts.ScriptTarget.ES2022}),
         helper:manual&&existsSync(helper)?ts.transpile(readFileSync(helper,'utf8'),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}):null
     });
 }
