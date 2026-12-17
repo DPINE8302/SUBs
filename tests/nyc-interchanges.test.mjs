@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {nycInterchanges,NYC_PLATFORM as p} from '../nyc-interchanges.ts';
+import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM as p} from '../nyc-interchanges.ts';
+import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
+import {servedStops} from '../shared-service.ts';
 const station=(id,coords,served=true)=>({id,coords,served});
 test('Published L/6/Q transfer times require distinct served platform anchors',()=>{
  const network=[station(1,p.L03),station(2,p[635]),station(3,p.R20),station(4,p[639]),station(5,p.Q01),station(6,[-73.990568,40.735735])];
@@ -16,6 +18,24 @@ test('Published L/6/Q transfer times require distinct served platform anchors',(
  const ambiguous=nycInterchanges([...network,station(7,p.L03)]);
  assert.deepEqual(ambiguous.transfers(1),[]);
  assert.equal(ambiguous.hasOriginalPair,false);
+});
+
+
+test('mapped platform viability uses actual ordered unique calls, including terminal-only express',()=>{
+ const near=[p.L03[0]+0.00005,p.L03[1]],first=[p.L03[0]-.01,p.L03[1]],last=[p.L03[0]+.01,p.L03[1]];
+ const stations=[{id:1,coords:first},{id:3,coords:p.L03},{id:4,coords:near},{id:5,coords:last}];
+ const anchors=indexTrackStops(stations);
+ const calls=(points,express=false)=>{
+   const out=walkTrackChainage(points,anchors,(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*84000);
+   return {length:out.distance,stationDistances:servedStops(out.stops,express)};
+ };
+ const local=calls([first,[...p.L03],last]),express=calls([first,[...p.L03],last],true);
+ assert.deepEqual([...nycInterchangeServedIds([express])],[1,5]);
+ assert.deepEqual([...nycInterchangeServedIds([local,express])],[1,3,5]);
+ const loop=[...p.L03],nonStop=[loop[0]-.03,loop[1]-.02];
+ assert.deepEqual([...nycInterchangeServedIds([calls([loop,nonStop,loop]),calls([loop,loop])])],[]);
+ assert.deepEqual([...nycInterchangeServedIds([calls([loop,near,loop])])],[3,4]);
+ assert.deepEqual([...nycInterchangeServedIds([calls([first,last],true)])],[1,5]);
 });
 
 import {readFileSync} from 'node:fs';

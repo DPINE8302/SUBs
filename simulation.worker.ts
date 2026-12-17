@@ -1,6 +1,6 @@
 import {createRailTransferBound} from './rail-transfer-bound';
 import {indexTrackStops,nextTrackStopIndex,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
-import {nycInterchanges} from './nyc-interchanges';
+import {nycInterchanges,nycInterchangeServedIds} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
 import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
@@ -274,7 +274,8 @@ let withinTransferBudget=createRailTransferBound([]);
 function setStationTransfers(){
     stationTransfers=()=>[];
     if(!nycEnabled)return;
-    const graph=nycInterchanges(Object.values(simStations).map(s=>({id:s.id,coords:s.coords,served:s.lines.size>0})));
+    const served=nycInterchangeServedIds(Object.values(simLines));
+    const graph=nycInterchanges(Object.values(simStations).map(s=>({id:s.id,coords:s.coords,served:served.has(s.id)})));
     stationTransfers=graph.transfers;
     nycExpansionWanted=graph.hasOriginalPair;
     if(nycExpansionWanted&&typeof self.fetch==='function')void loadNycExtension();

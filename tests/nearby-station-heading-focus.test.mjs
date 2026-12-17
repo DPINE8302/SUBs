@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
-import {nycInterchanges,NYC_PLATFORM} from '../nyc-interchanges.ts';
+import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM} from '../nyc-interchanges.ts';
+import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
+import {servedStops} from '../shared-service.ts';
 import {NYC_Q_HEADER} from '../nyc-q-corridor.ts';
 import {stationQueueHeadline,stationLive} from '../atlas-inspector-views.ts';
 
@@ -70,7 +72,7 @@ function fixture({ny=false,nullBlur=false,sourceInvisible=false,resultInvisible=
         }};
     const ctx={document,HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
         selectedStationId:3,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
-        NYC_MODE:ny,ARL_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,stationQueueHeadline,stationLive,
+        NYC_MODE:ny,ARL_MODE:false,stations,lines,NYC_PLATFORM,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,walkTrackChainage,servedStops,stationQueueHeadline,stationLive,
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
         map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
