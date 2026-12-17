@@ -33,7 +33,7 @@ function startMode(flags={}){
         lines:{features:[{id:1}]},stations:{features:[{id:1},{id:2}]},stationPlacementHint:()=> 'Tap a location on the map to place a station.',
         uiContainer:{dataset:{mapReady:'true'},querySelectorAll:()=>[]},mapActions:null,
         missionMarkup:{},demoButton:undefined,expressDemoButton:undefined,isPlaying:false,completedSessionTrips:0,
-        catchmentDemand:{source:'ready'},nycDemandState:'ready',serviceObjective:()=>goal,firstDispatchStep:()=>({}),
+        simulationRevision:1,catchmentDemand:{source:'ready'},nycDemandState:'ready',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,serviceObjective:()=>goal,firstDispatchStep:()=>({}),
         missionSignature:JSON.stringify([goal,false,'true',false]),...flags,
     };
     vm.createContext(scope);vm.runInContext(draw,scope);

@@ -74,6 +74,7 @@ const vars={
     matchMedia:q=>({matches:q.includes('min-width')?!spec.phone:!!spec.phone}),panelOpen:true,
     leftPanelContainer:{offsetWidth:290,getBoundingClientRect:()=>({right:290})},
     lines:{features:[]},stations:{features:[]},
+    mode:spec.unfinished?'draw-track':'none',draftUndo:[],draftRedo:[],
     drawingLinePoints:spec.unfinished?[[-74,40.73]]:[],manualSaveMessage:helper.exports.manualSaveMessage,
     blueprintMemory:{summary:spec.suspendedDraft?{pointCount:2}:null},
     currentLayout:()=>sourceFeatures,
