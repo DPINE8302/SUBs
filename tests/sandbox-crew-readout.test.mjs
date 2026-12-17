@@ -10,6 +10,8 @@ import {RUSH_BUDGET,TRAIN_PURCHASE} from '../rush-hour.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {CAREER_RULES} from '../career-finance.ts';
+import {ARL_START} from '../arl-cohort.ts';
+import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
 import {departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
 import {departureTiming,terminalSummary} from '../dispatch-summary.ts';
 import {emptyLineAccount,SANDBOX_SERVICE_PAYMENT} from '../line-accounts.ts';
@@ -24,7 +26,7 @@ const code=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(worke
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
 });
 
-function serviceFixture({career=false,packaged=false,coldRush=false}={}){
+function serviceFixture({career=false,packaged=false,coldRush=false,arl=false,localOnly=false}={}){
     let seed=627,timer,last,service,inspector,confirmPack;
     const loaded=packaged?new Promise(resolve=>confirmPack=resolve):null;
     const math=Object.create(Math);
@@ -41,21 +43,26 @@ function serviceFixture({career=false,packaged=false,coldRush=false}={}){
     };
     vm.runInNewContext(code,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
-    const board=rushStarterLayout(),base=board.lines[0];
+    const board=arl?arlCorridorLayout(6,300):rushStarterLayout(),base=board.lines[0];
     if(packaged){
         const mappedCorridor=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]];
         board.stations.forEach((s,i)=>s.geometry.coordinates=mappedCorridor[i]);
         base.geometry.coordinates=mappedCorridor;
     }
     if(coldRush)Object.assign(base.properties,{fleet:8,interval:360});
-    else {
+    else if(!arl){
         Object.assign(base.properties,{fleet:2,interval:240});
-        const express=structuredClone(base);express.id=express.properties.id=2;
-        Object.assign(express.properties,{fleet:4,interval:180,sharedWith:1});
-        board.lines.push(express);
+        if(!localOnly){
+            const express=structuredClone(base);express.id=express.properties.id=2;
+            Object.assign(express.properties,{fleet:4,interval:180,sharedWith:1});
+            board.lines.push(express);
+        }
     }
     send('SET_CITY',{city:'bangkok'});
-    if(career)send('SET_CAREER');
+    if(arl){
+        send('SET_ARL',{enabled:true});
+        send('RESTORE_PROGRESS',{simTime:ARL_START,budget:ARL_BASE_BUDGET});
+    }else if(career)send('SET_CAREER');
     else{
         if(coldRush)send('SET_RUSH',{enabled:true});
         send('RESTORE_PROGRESS',{simTime:25200,budget:coldRush?RUSH_BUDGET:5e9});
@@ -128,11 +135,31 @@ function renderCosts(board,tick,id,{
     const text=selector=>querySelector(selector).textContent;
     const match=panel.innerHTML.match(/<dt([^>]*)>([^<]*)<\/dt><dd data-fleet-cost>/);
     return {label:match?.[2],title:match?.[1].match(/title="([^"]+)"/)?.[1],rate:text('[data-fleet-cost]'),
+        pattern:text('[data-service-pattern]'),expressHidden:querySelector('button[data-express-action]').hidden,
+        expressDisabled:querySelector('button[data-express-action]').disabled,
+        intervalDisabled:querySelector('select[aria-label="Departure interval"]').disabled,
         live:text('[data-fleet-live]'),crew:text('[data-line-crew]'),track:text('[data-line-movement]'),
         stations:text('[data-station-overhead]'),network:panel.innerHTML.match(/<strong data-running-cost>([^<]+)/)?.[1]};
 }
 const cents=n=>Math.round(n*100);
 function advance(sim,steps){let last;for(let i=0;i<steps;i++)last=sim.step();return last;}
+test('Historical Service describes its fixed route instead of offering express',()=>{
+    const historical=serviceFixture({arl:true});
+    const morning=advance(historical,150);
+    assert.equal(morning.simTime,27000);
+    assert.equal(morning.arl.arrived,566);
+    assert.equal(historical.board.stations.length,8);
+    const live=renderCosts(historical.board,morning,1,{career:false,arl:true});
+    assert.equal(live.pattern,'Fixed historical route · trains stop at every station.');
+    assert.equal(live.expressHidden,true);
+    assert.equal(live.intervalDisabled,false);
+    assert.equal(live.live,'6 trains present');
+    const ordinary=serviceFixture({localOnly:true}),normal=ordinary.step();
+    const editable=renderCosts(ordinary.board,normal,1,{career:false});
+    assert.equal(editable.pattern,'Local · stops everywhere. Adding express pauses and restarts trains.');
+    assert.equal(editable.expressHidden,false);
+    assert.equal(editable.expressDisabled,false);
+});
 async function readyCareer(){
     const op=serviceFixture({career:true,packaged:true});
     assert.equal(await Promise.race([op.loaded,new Promise((_,reject)=>setTimeout(()=>reject(Error('Packaged mapped demand did not load')),10000).unref())]),6177);
