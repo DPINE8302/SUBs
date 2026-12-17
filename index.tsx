@@ -2807,7 +2807,7 @@ function renderRouteDetailsPanel() {
                   <tbody>${FARE_PLANS.map(({cents})=>`<tr data-fare-option="${cents}"><th scope="row">${formatLedger(cents/100)}</th><td>—</td><td>—</td></tr>`).join('')}</tbody>
                 </table><p class="mode-hint" data-fare-samples></p>
               </details></div>`}
-            <div class="list-item"><span>Completed transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
+            <div class="list-item"><span title="Completed rail trips that made at least one transfer.">Trips with transfers</span><strong data-transfers-delivered>${formatNumber(transfersDelivered)}</strong></div>
             ${line ? `<div class="fleet-card">
                 <p class="mode-hint" data-service-pattern></p>
                 <button type="button" class="express-control" data-express-action>${line.properties.sharedWith?'Remove express service':(RUSH_MODE?'Add express · $36M':'Add express service')}</button>
@@ -3835,8 +3835,16 @@ function renderUI() {
         if (event.key === 'Escape' && mode !== 'none') {
             event.preventDefault();
             const restore=mode==='draw-track'&&mapActions.contains(target);
+            let returnToJourney=false;
+            if(event.isTrusted&&!RUSH_MODE&&!ARL_MODE&&!panelOpen&&leftPanelMode==='journey-planner'&&
+                (mode==='set-origin'||mode==='set-destination')&&target===document.activeElement){
+                const canvas=map.getCanvas(),done=mapActions?.querySelector<HTMLButtonElement>('[data-map-cancel]');
+                const owner=target===canvas?canvas:target===done?done:null;
+                returnToJourney=target===document.body||!!owner&&visibleLayerControl(owner)&&getComputedStyle(owner).visibility==='visible';
+            }
             setMode('none');
-            if(restore)map.getCanvas()?.focus({preventScroll:true});
+            if(returnToJourney)showPanel(true); // Same cancellation destination as the map's Done action.
+            else if(restore)map.getCanvas()?.focus({preventScroll:true});
             return;
         }
         if(event.key==='Escape'&&panelOpen){dismissInspector();return;}

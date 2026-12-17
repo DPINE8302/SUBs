@@ -21,7 +21,7 @@ const code=ts.transpile([
 part(renderer,'const MAP_LABEL_TOP=', 'type Feature'),
 part(renderer,'function segment(','export class SchematicMap'),
 'class SchematicMap{camera=new CityCamera();center=[...HOME];scale=CITY.scale;scaleMin=1700;scaleMax=370000;pitch=0;bearing=0;removed=false;',
-'host={dataset:{},append(){}};cityVolumeVisibility=true;draw(){};layers=new Map();sources=sources;states=new Map();routeFitTerminals=null;headingIndex=new Map();speedParents=new Map();getLayer(id){return this.layers.get(id);}getSource(id){return sources.get(id);}',
+'host={dataset:{},append(){},ownerDocument:document};cityVolumeVisibility=true;draw(){};layers=new Map();sources=sources;states=new Map();routeFitTerminals=null;headingIndex=new Map();speedParents=new Map();getLayer(id){return this.layers.get(id);}getSource(id){return sources.get(id);}',
 'constructor(){const host=this.host;this.canvas=canvas;',
 part(renderer,"        this.credit=document.createElement('a');","        if(ACTIVE_CITY==='new-york'){\n            parkLoad"),
 part(renderer,"        this.canvas.addEventListener('wheel'","        this.canvas.addEventListener('pointerdown'"),
@@ -91,4 +91,102 @@ for(const city of ['bangkok','new-york'])test(`${city}: exact selected route fit
  ctx.tracksToggle.checked=true;handleLayerToggle();
  assert.match(status.textContent,/Not enough map space/);
  assert.deepEqual([map.getCenter(),map.getZoom(),map.getBearing(),map.getPitch()],before);
+});
+
+const box=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
+const css=read('atlas-appearance.css').toString();
+assert.match(css,/--atlas-flow-sheet:min\(clamp\(190px,40dvh,340px\),var\(--atlas-sheet-cap\)\)/);
+assert.match(css,/--atlas-short-panel:clamp\(246px,44vw,306px\)/);
+assert.match(css,/grid-template-columns:repeat\(2,44px\);row-gap:2px/);
+function serviceSurface(w,h){
+ const side=w>=540&&h<=500;
+ const ph=Math.min(h<=500?Math.min(250,Math.max(166,h*.58)):Math.min(340,Math.max(190,h*.4)),h-160);
+ const pw=side?Math.min(306,Math.max(246,w*.44)):w-16;
+ const map=side?box(pw+15,0,w,h-102):box(0,0,w,h-107-ph);
+ const panel=box(8,h-107-ph,8+pw,h-107);
+ const two=h<=500||(w<=539&&h<=590), right=w-7, y=h>500&&two?52:57, gap=h>500&&two?2:4;
+ const camera=box(right-(two?92:44),y,right,y+(two?2:4)*44+(two?1:3)*gap);
+ return {map,panel,camera};
+}
+async function cameraFitPeer(city,layout,w,h){
+ const {map:frame,panel,camera}=serviceSurface(w,h),events=new Map(),line=layout.lines[0];
+ const status={textContent:'',dataset:{}},settings={visible:true,rect:camera,wide:false};
+ const credit={getBoundingClientRect:()=>box(frame.left+7,57,frame.left+74.8,73.4)};
+ const ctx={canvas:{clientWidth:frame.width,clientHeight:frame.height,getBoundingClientRect:()=>frame,addEventListener(n,f){events.set(n,f);}},
+ ACTIVE_CITY:city,CITY:CITY_PROFILES[city],layout,CityCamera,fitGroundPoints,DEG_M,schematicScaleForZoom,streetZoomForScale,serviceFitGeometry,serviceFitInsets,trackPath,corridorMetrics,corridorHitRadius,speedPath,
+ document:{createElement:()=>credit,defaultView:{matchMedia:()=>({matches:!settings.wide}),getComputedStyle:()=>({visibility:settings.visible?'visible':'hidden'})},
+ getElementById:()=>({querySelector:()=>settings.rect&&{getBoundingClientRect:()=>settings.rect}})},localAtlas:async()=>atlasFor(city),
+ routeDetailsPanel:{querySelector:()=>status},leftPanelContainer:{getBoundingClientRect:()=>panel},
+ tracksToggle:{checked:true},depthToggle:{checked:false},speedToggle:{checked:false},stationsToggle:{checked:true},trainsToggle:{checked:true},demandToggle:{checked:false},buildingsToggle:{checked:true},
+ cohortOverlayActive:false,trackLegend:{removeAttribute:noop,setAttribute:noop},performance:{now:()=>0},updateDataSource:noop,
+ sources:new Map([['lines',{data:{features:layout.lines}}],['stations',{data:{features:layout.stations}}],['lines-speed',{data:{features:[{geometry:line.geometry,properties:{lineId:line.id}}]}}]]),
+ window:{setTimeout:()=>0,clearTimeout:()=>0}};
+ vm.runInNewContext(code,ctx);await Promise.resolve();
+ const {map,fitServiceOnMap}=ctx.probe;
+ const position=raw=>{const p=map.project(raw);return {x:frame.left+p.x,y:frame.top+p.y};};
+ const snap=()=>[...map.center,map.scale,map.pitch,map.bearing];
+ const reset=(turns,tilts=0)=>{
+  map.jumpTo({center:line.geometry.coordinates[0],zoom:15.8,pitch:0,bearing:21});
+  const key=(key,shiftKey=false)=>events.get('keydown')({key,shiftKey,preventDefault(){}});
+  key('Home');for(let i=0;i<turns;i++)key('ArrowRight',true);for(let i=0;i<tilts;i++)key('ArrowUp',true);
+  key('ArrowRight');key('ArrowRight');
+ };
+ const plot=()=>line.geometry.coordinates.map(position);
+ const names=()=>layout.stations.map(s=>({name:s.properties.name,...position(s.geometry.coordinates)}));
+ return {map,fitServiceOnMap,frame,panel,camera,status,settings,snap,reset,plot,names,ctx,line};
+}
+const inside=(p,r)=>p.x>=r.left&&p.x<=r.right&&p.y>=r.top&&p.y<=r.bottom;
+const compactFitCases=[
+ ['NYC Q','new-york',()=>buildQProposal(pack,17,3).layout,320,550,5,'Atlantic Av-Barclays Ctr'],
+ ['Bangkok Blue','bangkok',blueCorridorLayout,667,320,0,'BL28 Hua Lamphong'],
+];
+for(const [label,city,makeLayout,w,h,turns,terminal] of compactFitCases)
+ test(label+' compact Service Fit keeps real fitted stops and rails out of the camera controls',async()=>{
+   const f=await cameraFitPeer(city,makeLayout(),w,h);
+   if(w===320)assert.equal(f.frame.height,223,'historically measured short NYC review canvas');
+   f.settings.rect=null;f.reset(turns);f.fitServiceOnMap();assert.equal(f.status.textContent,'');
+   const old=f.snap(),oldPlot=f.plot(),a=f.names().find(p=>p.name===terminal);
+   assert.ok(inside(a,f.camera),'visible terminal in ordinary Fit actually falls behind the measured camera');
+   const oldHits=oldPlot.filter(p=>inside(p,f.camera)).length;
+   assert.ok(oldHits>=3,'packaged geometry under the camera');
+   f.settings.rect=f.camera;f.reset(turns);f.fitServiceOnMap();
+   assert.equal(f.status.textContent,'');assert.notDeepEqual(f.snap(),old);
+   const moved=f.names().find(p=>p.name===terminal);
+   assert.notEqual(inside(moved,f.camera),true);
+   assert.ok(f.plot().every(p=>!inside(p,f.camera)&&inside(p,f.frame)));
+   assert.equal(f.map.getBearing(),turns*15);assert.equal(f.map.getPitch(),0);
+   assert.equal(f.map.fittedTerminalPoints(f.line.id)?.length,2);
+   console.info(label,{w,h,a,moved,oldHits},f.camera);
+   const expected=f.snap();
+   f.reset(turns);f.fitServiceOnMap();assert.deepEqual(f.snap(),expected,'repeat chooses the same safe fit');
+   for(const mode of ['hidden','wide','outside','zero','nonfinite']){
+    f.settings.rect=mode==='outside'?box(f.frame.right,f.frame.top,f.frame.right+92,f.frame.top+92):
+      mode==='zero'?box(f.camera.left,f.camera.top,f.camera.left,f.camera.top):mode==='nonfinite'?{...f.camera,left:NaN}:f.camera;
+    f.settings.visible=mode!=='hidden';f.settings.wide=mode==='wide';
+    f.reset(turns);f.fitServiceOnMap();assert.deepEqual(f.snap(),old,mode+' preserves original fit exactly');
+    assert.equal(f.status.textContent,'');
+   }
+   f.settings.visible=true;f.settings.wide=false;f.settings.rect=f.frame;
+   f.reset(turns);const current=f.snap();f.fitServiceOnMap();
+   assert.match(f.status.textContent,/Not enough map space/);
+   assert.deepEqual(f.snap(),current,'verified unsolvable overlap does not move the pre-fit camera');
+   f.settings.rect=f.camera;
+   for(const active of ['lines-depth','lines-speed']){
+      for(const n of ['lines-main','lines-glow','lines-depth','lines-speed'])f.map.getLayer(n).layout.visibility=n===active?'visible':'none';
+      f.reset(turns);f.fitServiceOnMap();
+      assert.equal(f.status.textContent,'');assert.ok(!inside(f.names().find(p=>p.name===terminal),f.camera));
+   }
+   for(const n of ['lines-main','lines-glow','lines-depth','lines-speed','stations-points'])f.map.getLayer(n).layout.visibility='none';
+   f.ctx.tracksToggle.checked=false;f.settings.rect=null;
+   f.reset(turns);f.fitServiceOnMap();const hidden=f.snap();
+   f.settings.rect=f.camera;f.reset(turns);f.fitServiceOnMap();
+   assert.deepEqual(f.snap(),hidden,'no visible target under the blocker does not change fit');
+   assert.match(f.status.textContent,/Track lines are hidden/);
+ });
+test('stock already-clear fit is bit-identical on the same short viewport',async()=>{
+ const f=await cameraFitPeer('new-york',buildQProposal(pack,17,3).layout,320,550);
+ f.settings.rect=null;f.reset(1);f.fitServiceOnMap();const prior=f.snap();
+ assert.ok(f.plot().every(p=>!inside(p,f.camera)));
+ f.settings.rect=f.camera;f.reset(1);f.fitServiceOnMap();assert.deepEqual(f.snap(),prior);
+ assert.equal(f.status.textContent,'');
 });

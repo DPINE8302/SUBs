@@ -5,12 +5,13 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {visibleLayerControl} from '../layers-focus.ts';
+import {manualSaveKey} from '../save-shortcut.ts';
 
 const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 const app=read('../index.tsx'),shell=read('../atlas-console.ts'),css=read('../index.css'),compactCss=read('../atlas-appearance.css');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['renderMapActions','setMode','updateDrawingUIState','showPanel','setLeftPanelMode','stationPlacementHint',
-    'ownsCompactRemoveFocus','focusAfterRemoveControl'];
+    'ownsCompactRemoveFocus','focusAfterRemoveControl','watchInspector'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 const assignment=app.slice(app.indexOf('    deleteBtn.onclick ='),app.indexOf('    constructionTools.appendChild(deleteBtn);'));
 const add=shell.slice(shell.indexOf(' const addTool='),shell.indexOf(" addTool(dock.querySelector('#layers-trigger')"));
@@ -21,10 +22,15 @@ assert.match(css,/\[data-tool="delete"\] \[data-exit-tools\]/);
 assert.match(css,/\.map-action-row\s*\{\s*display:none/);
 assert.match(css,/\.map-actions button\s*\{[^}]*min-height:44px/);
 assert.match(compactCss,/\.transit-dock :is\(button,#layers-trigger\)\{min-height:46px/);
-const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+add+'\nrenderMapActions();',{target:ts.ScriptTarget.ES2022});
+const keyBegin=app.indexOf("    document.addEventListener('keydown', event => {",app.indexOf("renderJourneyPlannerPanel(); // Initial render"));
+const keyEnd=app.indexOf('\n    });',keyBegin);
+assert.ok(keyBegin>0&&keyEnd>keyBegin);
+const keyHandler=app.slice(keyBegin,keyEnd+'\n    });'.length);
+const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
 
-function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,protectedArl=false,journey=false}={}){
-    const work=[],focusCalls=[],noop=()=>{};
+function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,
+    protectedArl=false,protectedRush=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false}={}){
+    const work=[],focusCalls=[],worker=[],keyEvents=new Map(),noop=()=>{};
     const doc={activeElement:null,body:null};
     let ui,phase='begin';
     class Node{
@@ -51,7 +57,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         setAttribute(key,value){this.attrs[key]=value;}
         getAttribute(key){return this.attrs[key]??null;}
         scrollTo(){}
-        closest(){return this.visible?null:this;}
+        closest(selector){return selector==='[hidden],[inert]'&&!this.visible?this:null;}
         getClientRects(){return this.visible?[{width:44,height:44}]:[];}
         focus(options){if(this.visible&&!this.disabled){doc.activeElement=this;focusCalls.push([this.name,options?.preventScroll??false]);}}
     }
@@ -63,16 +69,19 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     panel.append(construction,'.panel-content.active');construction.append(remove);construction.append(options);
     panel.hidden=true;panel.inert=true;
     doc.getElementById=()=>options;
-    doc.querySelector=()=>null;
+    doc.querySelector=key=>modal&&key==='dialog.station-finder[open]'?panel:null;
+    doc.addEventListener=(type,listener)=>keyEvents.set(type,listener);
     doc.createElement=tag=>new Node(tag==='section'?'map actions':tag);
     const layout=blueCorridorLayout();
-    const ctx={document:doc,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
+    const ctx={document:doc,Element:Node,manualSaveKey,suppressSave:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
-        NYC_MODE:false,RUSH_MODE:false,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
+        NYC_MODE:false,RUSH_MODE:protectedRush,CAREER_MODE:false,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:new Node('journey'),routeDetailsPanel:new Node('service'),
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,
-        map:{getSource:()=>true,getLayer:()=>true,getCanvas:()=>canvas},watchInspector:noop,updateRidershipVisibility:noop,closeMapLayers:noop,
+        map:{getSource:()=>true,getLayer:()=>true,getCanvas:()=>canvas},
+        simulationWorker:{postMessage:message=>worker.push(message)},inspectorWatch:'',inspectorTelemetry:null,
+        updateRidershipVisibility:noop,closeMapLayers:noop,
         eraseCohortOverlay:noop,clearStationService:()=>false,selectStationForInspection:noop,setSelectedLine:noop,resumeTripView:noop,
         hideTripMap:noop,renderRouteDetailsPanel:noop,renderStationDetails:noop,updateDraftOptionsToggle:noop,draftOptionsOpen:()=>false,
         clearStationHover:noop,startNycConstructionSurvey:noop,setPlaying:noop,modeHint:new Node('inspector status'),
@@ -91,11 +100,26 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         const activate=(node,settings={})=>node.onclick({currentTarget:node,detail:settings.detail??detail,isTrusted:settings.trusted??trusted});
         const seen=()=>({mode:ctx.mode,sheetHidden:panel.hidden,sheetInert:panel.inert,doneVisible:done.visible,
             focus:doc.activeElement?.visible?doc.activeElement.name:null,directFocusCalls:focusCalls.slice()});
-        if(journey){
-            ctx.setLeftPanelMode('journey-planner');ctx.setMode('set-origin');
-            done.focus();focusCalls.length=0;
-            phase='exit';activate(done);
-            return {journey:seen()};
+        if(journey||escapeTarget){
+            const source=journey==='destination'?'set-destination':journey?'set-origin':'delete';
+            ctx.journeyOrigin=layout.stations[0].geometry;ctx.journeyDestination=layout.stations.at(-1).geometry;
+            const pins=JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination]),layoutBefore=JSON.stringify([ctx.lines,ctx.stations]);
+            ctx.setLeftPanelMode(journey?'journey-planner':'construction');ctx.setMode(source);
+            let prevented=false;
+            const messages=worker.length;
+            phase='exit';
+            if(escapeTarget){
+                const target=escapeTarget==='done'?done:escapeTarget==='outside'?external:escapeTarget==='body'?doc.body:canvas;
+                target.focus();
+                if(escapeTarget==='hidden')target.hidden=true;
+                if(escapeTarget==='editing')target.closest=selector=>selector.startsWith('input,')?target:null;
+                doc.activeElement=target;
+                focusCalls.length=0;
+                keyEvents.get('keydown')({target,key:'Escape',isTrusted:trusted,defaultPrevented:alreadyHandled,
+                    preventDefault(){prevented=true;}});
+            }else{done.focus();focusCalls.length=0;activate(done);}
+            return {journey:seen(),prevented,unchanged:JSON.stringify([ctx.journeyOrigin,ctx.journeyDestination])===pins&&
+                JSON.stringify([ctx.lines,ctx.stations])===layoutBefore&&ctx.simulationProgress.budget===5e9,worker:worker.slice(messages)};
         }
         build.focus();activate(build);
         const opened=seen();focusCalls.length=0;
@@ -149,4 +173,41 @@ test('historical protection and non-Remove map Done retain the original path',()
     const {journey}=exercise({journey:true});
     assert.equal(journey.mode,'none'); assert.equal(journey.sheetHidden,false);
     assert.equal(journey.doneVisible,false);assert.deepEqual(journey.directFocusCalls,[]);
+});
+
+
+test('Escape from an owned active Journey map pick returns to that same sheet like Done, without guessing focus',()=>{
+    for(const journey of ['origin','destination']){
+        for(const width of [320,1120]){
+            const done=exercise({journey,width});
+            for(const escapeTarget of ['canvas','body','done']){
+                const f=exercise({journey,width,escapeTarget});
+                assert.equal(f.journey.mode,'none');assert.equal(f.journey.sheetHidden,done.journey.sheetHidden);
+                assert.equal(f.journey.sheetInert,false);assert.equal(f.journey.doneVisible,false);
+                assert.equal(f.unchanged,true);assert.deepEqual(f.worker,[]);assert.equal(f.prevented,true);
+                assert.deepEqual(f.journey.directFocusCalls,[]);
+                if(escapeTarget!=='done')assert.equal(f.journey.focus,escapeTarget==='body'?'BODY':'canvas');
+            }
+        }
+    }
+});
+
+test('Journey cancel does not reopen through unrelated, hidden, synthetic, modal or protected actions',()=>{
+    const outside=exercise({journey:'origin',escapeTarget:'outside'});
+    assert.equal(outside.journey.focus,'Map Layers');
+    assert.equal(outside.journey.sheetHidden,true);assert.equal(outside.journey.mode,'none');
+    for(const extra of [{escapeTarget:'hidden'},{escapeTarget:'body',trusted:false},
+                        {escapeTarget:'canvas',protectedArl:true},{escapeTarget:'canvas',protectedRush:true}]){
+        const f=exercise({journey:'destination',...extra});
+        assert.equal(f.journey.sheetHidden,true);assert.equal(f.journey.mode,'none');
+        assert.equal(f.unchanged,true);assert.deepEqual(f.worker,[]);assert.deepEqual(f.journey.directFocusCalls,[]);
+    }
+    for(const extra of [{modal:true},{alreadyHandled:true},{escapeTarget:'editing'}]){
+        const f=exercise({journey:'origin',escapeTarget:'canvas',...extra});
+        assert.equal(f.journey.sheetHidden,true);assert.equal(f.journey.mode,'set-origin');assert.equal(f.prevented,false);
+    }
+    const ordinary=exercise({escapeTarget:'canvas'});
+    assert.equal(ordinary.journey.mode,'none');assert.equal(ordinary.journey.sheetHidden,true);
+    assert.equal(ordinary.journey.focus,'canvas');assert.equal(ordinary.unchanged,true);
+    assert.deepEqual(ordinary.worker,[]);
 });

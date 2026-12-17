@@ -356,6 +356,64 @@ export class SchematicMap {
         return maxZoom!==undefined&&Number.isFinite(maxZoom)?
             clamp(schematicScaleForZoom(maxZoom,latitude),this.scaleMin,this.scaleMax):125000;
     }
+    private compactServiceCameraBlocker():GroundRect|null{
+        const doc=this.host?.ownerDocument,win=doc?.defaultView;
+        if(!win?.matchMedia('(max-width:700px)').matches)return null;
+        const controls=doc.getElementById('ui-container')?.querySelector<HTMLElement>('[aria-label="Map camera"]');
+        if(!controls||win.getComputedStyle(controls).visibility!=='visible')return null;
+        const c=controls.getBoundingClientRect(),m=this.canvas.getBoundingClientRect();
+        if(![c.left,c.top,c.right,c.bottom,m.left,m.top,m.right,m.bottom].every(Number.isFinite)||
+            c.width<=0||c.height<=0||c.right<=m.left||c.left>=m.right||c.bottom<=m.top||c.top>=m.bottom)return null;
+        return {left:c.left-m.left,top:c.top-m.top,right:c.right-m.left,bottom:c.bottom-m.top};
+    }
+    private serviceFitTouchesCamera(view:NonNullable<ReturnType<typeof fitGroundPoints>>,points:readonly LonLat[],
+            lineId:number|string|null,box:GroundRect):boolean{
+        const camera=new CityCamera();
+        camera.update(view.center,view.zoomScale,CITY.longitudeScale,this.pitch,this.bearing,this.canvas.clientWidth,this.canvas.clientHeight);
+        const distance=(p:XY)=>Math.hypot(Math.max(box.left-p.x,0,p.x-box.right),Math.max(box.top-p.y,0,p.y-box.bottom));
+        const corners=[{x:box.left,y:box.top},{x:box.right,y:box.top},{x:box.left,y:box.bottom},{x:box.right,y:box.bottom}];
+        const overlapsStroke=(path:XY[],radius:number)=>path.some((b,i)=>{
+            if(distance(b)<=radius)return true;
+            if(!i)return false;
+            const a=path[i-1];
+            if(Math.max(a.x,b.x)+radius<box.left||Math.min(a.x,b.x)-radius>box.right||
+               Math.max(a.y,b.y)+radius<box.top||Math.min(a.y,b.y)-radius>box.bottom)return false;
+            // A segment can cross a control while both vertices are clear.
+            const crossesSide=(from:number,to:number,alongFrom:number,alongTo:number,side:number,min:number,max:number)=>{
+                if(from===to)return false;
+                const t=(side-from)/(to-from),along=alongFrom+t*(alongTo-alongFrom);
+                return t>=0&&t<=1&&along>=min&&along<=max;
+            };
+            if([box.left,box.right].some(x=>crossesSide(a.x,b.x,a.y,b.y,x,box.top,box.bottom))||
+               [box.top,box.bottom].some(y=>crossesSide(a.y,b.y,a.x,b.x,y,box.left,box.right)))return true;
+            return corners.some(c=>segment(c,a,b)<=radius);
+        });
+        const layer=this.getLayer('stations-points');
+        if(layer&&layer.layout?.visibility!=='none'){
+            const anchors=new Set(points.map(p=>p[0]+','+p[1]));
+            if(this.features(layer).some(f=>f.geometry.type==='Point'&&anchors.has(f.geometry.coordinates.join(','))&&
+                distance(camera.project(f.geometry.coordinates))<=5.6))return true;
+        }
+        for(const id of ['lines-main','lines-depth','lines-glow','lines-speed']){
+            const layer=this.getLayer(id);
+            if(!layer||layer.layout?.visibility==='none')continue;
+            for(const f of this.features(layer)){
+                const speed=id==='lines-speed',parent=speed?f.properties?.lineId:f.id;
+                if(f.geometry.type!=='LineString'||(lineId!==null&&parent!==lineId))continue;
+                const path=f.geometry.coordinates,selected=this.states.get('lines:'+parent)?.selected;
+                if(speed){
+                    const source=this.speedParents.get(String(parent));
+                    if(overlapsStroke(speedPath(camera,path,source),selected?4.2:source?.shared?2.2:1.5))return true;
+                }else if(id==='lines-glow'){
+                    if(selected&&overlapsStroke(path.map((p:LonLat)=>camera.project(p)),6))return true;
+                }else{
+                    const {center,halfWidth}=corridorMetrics(camera.s,f.properties?.trackCount??2,!!f.properties?.sharedWith);
+                    if(overlapsStroke(trackPath(camera,path,center),halfWidth+(selected?3.2:0)))return true;
+                }
+            }
+        }
+        return false;
+    }
     /** Exact rendered track, not a geographic box with four imaginary corners. */
     fitRoutePath(points:readonly LonLat[],padding:Partial<GroundRect>,maxZoom:number,latitude:number,lineId:number|string|null=null):boolean{
         const rect=this.paddedFitRect(padding);
@@ -371,8 +429,28 @@ export class SchematicMap {
             const captionTop=Math.max(MAP_LABEL_TOP+11,nearTop?Math.ceil(credit.bottom-frame.top)+12:0);
             if(captionTop>rect.top)captionFit=fitGroundPoints(this.camera,points,{...rect,top:captionTop},this.scaleMin,max);
         }
-        const result=captionFit??fitGroundPoints(this.camera,points,rect,this.scaleMin,max);
+        let result=captionFit??fitGroundPoints(this.camera,points,rect,this.scaleMin,max);
         if(!result)return false;
+        const blocker=this.compactServiceCameraBlocker();
+        if(blocker&&this.serviceFitTouchesCamera(result,points,lineId,blocker)){
+            // Use the existing fit in the four clear regions. Keep the current
+            // camera if none can contain the selected route at an allowed scale.
+            const gutter=8;
+            const candidates=[
+                {...rect,right:Math.min(rect.right,blocker.left-gutter)},
+                {...rect,left:Math.max(rect.left,blocker.right+gutter)},
+                {...rect,bottom:Math.min(rect.bottom,blocker.top-gutter)},
+                {...rect,top:Math.max(rect.top,blocker.bottom+gutter)}
+            ];
+            let clear:typeof result|null=null;
+            for(const r of candidates){
+                if(r.right-r.left<64||r.bottom-r.top<64)continue;
+                const fit=fitGroundPoints(this.camera,points,r,this.scaleMin,max);
+                if(fit&&(!clear||fit.zoomScale>clear.zoomScale)&&!this.serviceFitTouchesCamera(fit,points,lineId,blocker))clear=fit;
+            }
+            if(!clear)return false;
+            result=clear;
+        }
         this.setSceneView(result);
         this.routeFitTerminals=lineId!==null&&points.length>1?
             {lineId,points:[points[0],points[points.length-1]],camera:this.fittedCameraStamp()}:null;
