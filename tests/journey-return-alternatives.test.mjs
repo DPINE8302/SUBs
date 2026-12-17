@@ -42,10 +42,10 @@ const lifecycle=ts.transpile([
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
     part('function hasDrawableJourneyPath(', 'function renderJourneyPlannerPanel('),
     'function renderJourneyPlannerPanel(){let resultHtml="";const hasBoth=!!journeyOrigin&&!!journeyDestination;',
-    part('    const retryFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
+    part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    if(hasBoth&&journeyResult&&!RUSH_MODE){', '    const example=demoCoordinates'),
     'witness.render(resultHtml);',
-    part('        const active=document.activeElement;\n        if(retryFocus', '        if(tripChecking&&tripRefreshFocus'),
+    part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(tripChecking&&tripRefreshFocus'),
     '}',
     'function receive(type,payload){if(false){',
     part("        } else if(type==='FULL_WALK_RESULT'){","        } else if(type==='NYC_COHORT_RESULT'){"),'}}',
@@ -65,8 +65,8 @@ function view({city,journey,drive,walk,origin,destination,lines=[]}){
         for(const key of ['#set-origin-btn','#set-dest-btn']){
             controls.set(key,{isConnected:true,label:key,focus(){focus.push(key);document.activeElement=this;}});
         }
-        for(const match of html.matchAll(/<button ([^>]+)>([^<]*)<\/button>/g)){
-            const [_,attrs,label]=match,node={isConnected:true,label,attrs,focus(){focus.push(label);document.activeElement=this;}};
+        for(const match of html.matchAll(/<(button|p) ([^>]+)>([^<]*)<\/(?:button|p)>/g)){
+            const [_,tag,attrs,label]=match,node={isConnected:true,tag,label,attrs,focus(){focus.push(label);document.activeElement=this;}};
             for(const key of attrs.matchAll(/(data-[\w-]+)(?:="([^"]+)")?/g)){
                 controls.set('['+key[1]+(key[2]?'="'+key[2]+'"':'')+']',node);
             }
@@ -153,7 +153,7 @@ const rendererLifecycle=ts.transpile([
     part('function resumeTripView(', 'type JourneyFocusMap'),
     part('type JourneyFocusMap', 'function fitJourney()'),
     part('function showJourneyOnMap(', 'function nearestBuildStation('),
-    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null,retryFocus=undefined;',
+    'function renderJourneyPlannerPanel(){const container=journeyPlannerPanel,recheck=null,comparisonFocus=undefined;',
     app.slice(app.lastIndexOf("    if(leftPanelMode==='journey-planner')",app.indexOf('function renderUI()')),app.indexOf('function renderUI()')),
     part('function setupMapLayers()', 'function initSimulationWorker()'),
     'initializeLayers();',
@@ -393,4 +393,126 @@ test('same-node mapped comparisons keep real estimates without claiming a drawab
     const shown=view(farther);shown.resumeTripView();
     assert.match(shown.witness.html,/Hide car route/);assert.match(shown.witness.html,/Hide walking route/);
     assert.deepEqual(shown.counts(),{road:1,walk:1,rail:0});
+});
+
+test('first focused Compare stays keyboard reachable through 503 and hands to its own Retry, never to another pane',{timeout:15000},async()=>{
+    const network=nycCorridorLayout(),origin=network.stations[0].geometry.coordinates,destination=network.stations.at(-1).geometry.coordinates;
+    const p=await options('new-york',origin,destination,network);
+    assert.ok(p.journey.route);
+    for(const mode of ['drive','walk']){
+        const isRoad=mode==='drive',compare=isRoad?'[data-compare-driving]':'[data-compare-walk]',retry='[data-graph-retry="'+mode+'"]';
+        const sibling=isRoad?'[data-compare-walk]':'[data-compare-driving]';
+        const post=isRoad?'requestDrive':'requestFullWalk',reply=isRoad?'DRIVE_PLAN_RESULT':'FULL_WALK_RESULT',key=isRoad?'road':'walk';
+        let online=false, fetches=0;
+        const actual=engine('new-york',network,(url,packaged)=>{
+            if(!/nyc-(walk|drive)\./.test(url.pathname))return packaged();
+            fetches++;return online?packaged():new Response(null,{status:503});
+        });
+        const input={origin,destination,request:5},workerCall=retryGraph=>actual(
+            isRoad?'PLAN_DRIVE':'PLAN_FULL_WALK',reply,{...input,retryGraph});
+        const failure=await workerCall(undefined);
+        assert.equal(failure[key],null);
+        for(const focused of ['originating','external','sibling','body','closed','new pins']){
+            const f=view({...p,drive:undefined,walk:undefined});
+            f.resumeTripView();
+            const before=f.controls.get(compare);
+            before.focus();f[post]();f[post]();
+            assert.equal(before.isConnected,false);
+            const waiting=f.controls.get(compare);
+            assert.equal(waiting,f.document.activeElement);
+            assert.match(waiting.attrs,/aria-disabled="true"/);
+            assert.equal(f.requests.length,1);assert.notEqual(f.requests[0].payload.retryGraph,true);
+            const outside={isConnected:true,label:'Map layers'};
+            if(focused==='external'||focused==='closed')f.document.activeElement=outside;
+            if(focused==='closed')f.ctx.panelOpen=false;
+            if(focused==='sibling')f.controls.get(sibling).focus();
+            if(focused==='body')f.document.activeElement=f.document.body;
+            if(focused==='new pins'){
+                f.ctx.journeyDestination={coordinates:[destination[0]+.001,destination[1]]};
+                f.planJourney();f.resumeTripView();
+            }
+            f.receive(reply,failure);
+            if(focused==='new pins'){
+                assert.equal(f.controls.has(retry),false);
+                assert.equal(f.ctx.journeyRequest,6);
+                assert.equal(f.document.activeElement,f.document.body);
+                continue;
+            }
+            assert.ok(f.controls.has(retry));assert.match(f.controls.get(retry).attrs,/aria-disabled="false"/);
+            assert.equal(f.ctx.journeyResult,p.journey);
+            if(focused==='external'||focused==='closed')assert.equal(f.document.activeElement,outside);
+            else if(focused==='sibling')assert.equal(f.document.activeElement,f.controls.get(sibling));
+            else if(focused==='body')assert.equal(f.document.activeElement,f.document.body);
+            else {
+                assert.equal(f.document.activeElement,f.controls.get(retry));f[post]();
+                assert.equal(f.requests.at(-1).payload.retryGraph,true);
+                online=true;
+                const success=await workerCall(true);
+                assert.equal(success[key].state,'routed');
+                f.receive(reply,success);
+                assert.equal(f.document.activeElement,f.controls.get(isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]'));
+            }
+        }
+        const healthy=view({...p,drive:undefined,walk:undefined});
+        healthy.resumeTripView();healthy.controls.get(compare).focus();healthy[post]();
+        const available=await workerCall(undefined);
+        assert.equal(available[key].state,'routed');
+        healthy.receive(reply,available);
+        assert.equal(healthy.document.activeElement,healthy.controls.get(isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]'));
+        assert.equal(healthy.controls.has(retry),false);
+        assert.equal(fetches,2,'one first request and one explicit Retry only');
+    }
+});
+
+test('owned same-node success moves to the current non-tab-stop result note, not a fake toggle or another mode',{timeout:15000},async()=>{
+    const origin=[-74.002578,40.739777],stable=engine('new-york');
+    for(const mode of ['drive','walk']){
+        const isRoad=mode==='drive',destination=isRoad?[-74.002678,40.739977]:[-74.002778,40.739877],result=isRoad?'road':'walk';
+        const msg=isRoad?'PLAN_DRIVE':'PLAN_FULL_WALK',reply=isRoad?'DRIVE_PLAN_RESULT':'FULL_WALK_RESULT',
+            post=isRoad?'requestDrive':'requestFullWalk';
+        const retry='[data-graph-retry="'+mode+'"]',compare=isRoad?'[data-compare-driving]':'[data-compare-walk]';
+        const note='[data-graph-result-note="'+mode+'"]',toggle=isRoad?'[data-toggle-driving]':'[data-toggle-fullwalk]';
+        const journey=await stable('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{origin,destination,request:5});
+        const selected=isRoad?/nyc-drive\./:/nyc-walk\./;
+        let offline=true;const hits=[];
+        const worker=engine('new-york',undefined,(url,packaged)=>{
+            if(!selected.test(url.pathname))return packaged();
+            hits.push(offline?503:200);
+            return offline?new Response(null,{status:503}):packaged();
+        });
+        const first=await worker(msg,reply,{origin,destination,request:5});assert.equal(first[result],null);
+        offline=false;
+        const ready=await worker(msg,reply,{origin,destination,request:5,retryGraph:true});
+        assert.equal(ready[result].state,'routed');assert.equal(ready[result].coords.length,1);
+        assert.deepEqual(hits,[503,200]);
+        for(const phase of ['retry','first','external','body','closed','stale','idle']){
+            const f=view({city:'new-york',journey,origin,destination});f.resumeTripView();
+            f.controls.get(compare).focus();
+            if(phase!=='idle')f[post]();
+            if(!['first','idle'].includes(phase)){
+                f.receive(reply,first);
+                assert.equal(f.document.activeElement,f.controls.get(retry));
+                f[post]();
+                assert.equal(f.requests.at(-1).payload.retryGraph,true);
+            }
+            const foreign={label:'Map layers',isConnected:true};
+            if(phase==='external'||phase==='closed')f.document.activeElement=foreign;
+            if(phase==='body')f.document.activeElement=f.document.body;
+            if(phase==='closed')f.ctx.panelOpen=false;
+            if(phase==='stale'){
+                f.ctx.journeyDestination={coordinates:[destination[0]+.001,destination[1]]};f.planJourney();f.resumeTripView();
+            }
+            f.receive(reply,ready);
+            if(phase==='stale'){
+                assert.equal(f.ctx.journeyRequest,6);assert.equal(f.controls.has(note),false);continue;
+            }
+            const output=f.controls.get(note);
+            assert.equal(output.tag,'p');assert.match(output.attrs,/tabindex="-1"/);
+            assert.match(output.label,isRoad?/no mapped road segment/:/no mapped walking segment/);
+            assert.equal(f.controls.has(toggle),false);assert.equal(f.controls.has(retry),false);
+            assert.deepEqual(f.counts(),{road:0,walk:0,rail:0});
+            assert.equal(f.document.activeElement,phase==='first'||phase==='retry'?output:
+                phase==='external'||phase==='closed'?foreign:f.document.body);
+        }
+    }
 });

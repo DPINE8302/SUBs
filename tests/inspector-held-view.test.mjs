@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stationLive} from '../atlas-inspector-views.ts';
+import {stationLive,serviceLive} from '../atlas-inspector-views.ts';
 
 const dom=()=>({innerHTML:'',dataset:{},querySelector(){return null;},ownerDocument:{activeElement:null}});
 const labels={station:id=>({3:'Uptown',9:'Terminus'}[id]),route:id=>({badge:id,name:'Route <'+id+'>',color:'#007b6b'})};
@@ -43,4 +43,22 @@ test('a telemetry update keeps an expanded departure-history summary and its foc
    set innerHTML(_s){first=false;}};
  stationLive(el,{...sample,recent:[{kind:'departure',at:100,toward:9}]},120,labels);
  assert.equal(newDetails.open,true);assert.equal(nextSummary.calls,1);
+});
+
+
+test('route inspector distinguishes pending train data, a confirmed empty route, and trains at platforms',()=>{
+ const el=dom();
+ serviceLive(el,null,labels);
+ assert.match(el.innerHTML,/Waiting for train data\./);
+ assert.doesNotMatch(el.innerHTML,/No trains present|No trains dispatched/);
+ serviceLive(el,{id:'L',byStation:{},trains:[]},labels);
+ assert.match(el.innerHTML,/No trains present\./);
+ assert.doesNotMatch(el.innerHTML,/Waiting for train data|No trains dispatched/);
+ serviceLive(el,{id:'L',byStation:{},trains:[
+  {id:1,toward:9,load:0,capacity:200,state:'dwelling',speedKmh:0},
+  {id:2,toward:3,load:23,capacity:200,state:'moving',speedKmh:28},
+ ]},labels);
+ assert.match(el.innerHTML,/Train 1.*Toward Terminus · At platform/s);
+ assert.match(el.innerHTML,/Train 2.*Toward Uptown · 28 km\/h.*23 \/ 200/s);
+ assert.doesNotMatch(el.innerHTML,/Waiting for train data|No trains present/);
 });
