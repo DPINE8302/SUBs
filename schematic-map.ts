@@ -845,7 +845,8 @@ export class SchematicMap {
                         line(f.geometry.coordinates,prop.cohort?(night?'#e96655':'#b94036'):(night?'#edb677':'#935522'),prop.cohort?3:4,prop.cohort?[]:[7,5]);
                     }
                     else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
-                    else if(l.id==='drawing-layer-main')line(f.geometry.coordinates,night?'#70e7c9':'#00766b',4);
+                    else if(l.id==='drawing-layer-main'){if(prop.editOnly!==true)line(f.geometry.coordinates,night?'#70e7c9':'#00766b',4);}
+                    else if(l.id==='drawing-layer-edit-guide'){if(prop.editOnly===true)line(f.geometry.coordinates,night?'#efb998':'#9a4d39',2,[5,4]);}
                     else if(l.id==='drawing-guide-layer')line(f.geometry.coordinates,'#5396a0',2,[3,5]);
                     else line(f.geometry.coordinates,'#6ad0ff',3,[4,4]);
                     continue;

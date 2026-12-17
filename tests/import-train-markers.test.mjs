@@ -64,7 +64,7 @@ async function fixture({store='saved',rush=false}={}){
     const fc=features=>({type:'FeatureCollection',features:structuredClone(features)});
     const stop=stock.stations[1];
     const ctx={lines:fc(stock.lines),stations:fc(stock.stations),trains:fc([]),simulationRevision:1,map:null,
-        stationService:null,selectedLineId:1,selectedStationId:stop.id,hoveredStationId:stop.id,leftPanelMode:'station-details',panelOpen:true,
+        stationService:null,selectedLineId:1,selectedStationId:stop.id,hoveredStationId:stop.id,leftPanelMode:'station-details',panelOpen:true,mode:'none',
         nextStationId:7,nextLineId:2,simulationProgress:{simTime:25200,budget:5e9,fareCents:60},draftStatus:{},
         CAREER_MODE:false,ARL_MODE:false,NYC_MODE:false,RUSH_MODE:rush,isPlaying:false,rushStarted:false,rushState:{done:false},
         Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,

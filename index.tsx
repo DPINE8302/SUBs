@@ -384,9 +384,10 @@ function placedQuote(alignment=seekAlignment()){
     return reviewTrackBlueprint(alignment,{method:buildMethod,elevation,tracks:trackCount},constructionSurvey.get(),waterResult,simulationProgress.budget);
 }
 function paintDraftOverlays(review:ReturnType<typeof placedQuote>,alignment=seekAlignment()){
-    const coordinates=alignment.coordinates;
+    const coordinates=alignment.coordinates,editGuide=mode==='draw-track'?alignment.editGuide:undefined;
     updateDataSource('drawing-line',{type:'FeatureCollection',features:coordinates.length>1?
-        [{type:'Feature',geometry:{type:'LineString',coordinates},properties:{}}]:[]});
+        [{type:'Feature',geometry:{type:'LineString',coordinates},properties:{}}]:editGuide?
+        [{type:'Feature',geometry:{type:'LineString',coordinates:editGuide},properties:{editOnly:true}}]:[]});
     updateDataSource('blueprint-conflicts',{type:'FeatureCollection',features:mode==='draw-track'?
         review.conflicts.map(c=>({type:'Feature',geometry:{type:'Polygon',coordinates:[c.ring,...c.holes]},
             properties:{cost:c.fee,blocked:c.blocked,anchor:c.anchor,sourceId:c.id}})):[]});
@@ -429,7 +430,7 @@ function updateCostDisplay() {
     if(finishLineBtn)finishLineBtn.disabled=blockedFinish;
     if(quickFinish)quickFinish.disabled=blockedFinish;
     if(mode==='draw-track'){
-        let instructions=guidance.instructions;
+        let instructions=guidance.instructions+(alignment.editGuide?' Dashed line shows editable handles only.':'');
         if(moveDraftHandle>=0&&moveDraftHandle<drawingLinePoints.length){
             const moveHint=`Tap the new position for handle ${moveDraftHandle+1}.`;
             instructions=guidance.reason==='ready'||guidance.reason==='points'?moveHint:`${instructions} ${moveHint}`;
@@ -2465,6 +2466,9 @@ function handleImportScenario() {
 }
 
 function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'):SaveOutcome {
+    const fileImport=origin==='file-import'&&!restoring&&!RUSH_MODE;
+    const priorDraft=fileImport&&mode==='draw-track'&&costDisplay&&drawingLinePoints.length>=2?
+        {handles:drawingLinePoints,alignment:JSON.stringify(seekAlignment())}:null;
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
     const replacesStop=(id:number|string)=>{
@@ -2494,17 +2498,22 @@ function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'
     // Update map and simulation
     updateDataSource('lines', lines);
     updateDataSource('stations', stations);
-    const importedRevision=origin==='file-import'&&!restoring&&!RUSH_MODE?simulationRevision+1:null;
+    const importedRevision=fileImport?simulationRevision+1:null;
     const saved=updateSimulationNetwork(!restoring);
 
     if(hadStationService&&leftPanelMode==='route-details')renderRouteDetailsPanel();
     if (restoring) draftStatus.textContent = 'Layout, balance, and clock restored. Press Run when ready. Trains start fresh.';
     // A paused imported layout has no current train positions until its first tick.
     // Forget the old positions even if this applied layout could not be saved.
-    if(simulationRevision===importedRevision&&lines.features===scenario.lines&&
-        stations.features===scenario.stations&&trains.features.length){
-        trains.features=[];
-        updateDataSource('trains',trains);
+    if(simulationRevision===importedRevision&&lines.features===scenario.lines&&stations.features===scenario.stations){
+        if(trains.features.length){
+            trains.features=[];
+            updateDataSource('trains',trains);
+        }
+        // Import may change which retained handles are pinned to a station.
+        // Only repaint and let the existing survey client reprice a changed draft.
+        if(priorDraft&&mode==='draw-track'&&drawingLinePoints===priorDraft.handles&&
+            JSON.stringify(seekAlignment())!==priorDraft.alignment)updateCostDisplay();
     }
     return saved;
 }
@@ -4548,9 +4557,12 @@ function setupMapLayers() {
     });
     map.addLayer({
         id: 'drawing-layer-main', type: 'line', source: 'drawing-line',
+        filter:['!=',['get','editOnly'],true],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#00766b', 'line-width': 4 },
     });
+    map.addLayer({id:'drawing-layer-edit-guide',type:'line',source:'drawing-line',filter:['==',['get','editOnly'],true],
+        layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#9a4d39','line-width':2,'line-dasharray':[2.5,2]}});
     map.addLayer({id:'blueprint-armed-handle',type:'circle',source:'blueprint-armed-handle',
         paint:{'circle-radius':7,'circle-color':'#19332e','circle-stroke-color':'#ffe581','circle-stroke-width':2,
             'circle-pitch-alignment':'viewport','circle-pitch-scale':'viewport'}});
