@@ -667,6 +667,7 @@ function fitCityCorridor(){
 function fitServiceOnMap(){
     if(!map?.getCanvas)return;
     const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
+    if(status)delete status.dataset.fitTracksHidden;
     const geometry=serviceFitGeometry(lines.features,selectedLineId);
     const padding=serviceFitInsets(map.getCanvas().getBoundingClientRect(),panelOpen?leftPanelContainer.getBoundingClientRect():null);
     const noSpace='Not enough map space to fit the whole route. Close the inspector to explore, or resize or rotate the map and try again.';
@@ -684,7 +685,11 @@ function fitServiceOnMap(){
         const bounds=new maplibregl.LngLatBounds([region.west,region.south],[region.east,region.north]);
         map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:15,bearing:map.getBearing?.(),pitch:map.getPitch?.()});
     }
-    if(status)status.textContent=tracksToggle?.checked?'':'Track lines are hidden. Enable Tracks in Layers to see them.';
+    if(status){
+        const tracksHidden=!tracksToggle?.checked;
+        if(tracksHidden)status.dataset.fitTracksHidden='';
+        status.textContent=tracksHidden?'Track lines are hidden. Enable Tracks in Layers to see them.':'';
+    }
 }
 function setStarterPreview(show:boolean){
     if(!map?.getLayer('starter-preview-rail'))return;
@@ -1155,10 +1160,7 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
         drawingLinePoints=draft.points;draftUndo=draft.undo;draftRedo=draft.redo;moveDraftHandle=draft.moveHandle;
     }
     
-    if (hoveredStationId) {
-        map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: false });
-        hoveredStationId = null;
-    }
+    clearStationHover();
 
     mode = newMode;
     if(mode==='draw-track')startNycConstructionSurvey();
@@ -1309,6 +1311,11 @@ function handleLayerToggle() {
     refreshTrackSpeeds();renderTrackLegend();
     updateRidershipVisibility();
 
+    if(tracksToggle.checked){
+        const status=routeDetailsPanel?.querySelector<HTMLElement>('[data-fit-service-status][data-fit-tracks-hidden]');
+        if(status){delete status.dataset.fitTracksHidden;status.textContent='';}
+    }
+
     map.setLayoutProperty('trains-layer', 'visibility', trainsToggle.checked ? 'visible' : 'none');
     map.setLayoutProperty('demand-bubbles', 'visibility', demandToggle.checked && !cohortOverlayActive ? 'visible' : 'none');
     map.setLayoutProperty('mapped-buildings','visibility',buildingsToggle.checked?'visible':'none');
@@ -1362,7 +1369,14 @@ function setPlaying(play: boolean) {
     if (play && ((RUSH_MODE&&rushState.done)||(ARL_MODE&&arlState.done))) return;
     if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
         setLeftPanelMode('construction');
-        if (modeHint) modeHint.textContent = 'Connect two stations first, or tap Play demo route to try a working line.';
+        if(modeHint){
+            const instruction=stations.features.length<2?
+                'Use Stop to place two stations, then connect them with Track. Press Run when ready.':
+                'Use Track to connect two stations, then press Run.';
+            const shortcut=!lines.features.length&&!stations.features.length&&demoButton&&!demoButton.disabled&&
+                visibleLayerControl(demoButton)&&getComputedStyle(demoButton).visibility==='visible'?demoButton.textContent?.trim():null;
+            modeHint.textContent=instruction+(shortcut?' Or choose '+shortcut+'.':'');
+        }
         return;
     }
     if(play&&RUSH_MODE&&!rushStarted){
@@ -1494,10 +1508,9 @@ function updateJourneyAge(){
 }
 function resumeTripView(){
     if(tripNeedsRefresh&&!tripChecking)planJourney(false,true);
-    if(journeyResult?.route){
-        showJourneyOnMap(journeyResult.route,journeyResult.walkAccess??[]);
-        mapDrivingRoute();mapFullWalk();
-    }
+    if(journeyResult?.route)showJourneyOnMap(journeyResult.route,journeyResult.walkAccess??[]);
+    // Road and walking comparisons can be valid even if rail was unavailable.
+    mapDrivingRoute();mapFullWalk();
     renderJourneyPlannerPanel();
 }
 
@@ -1535,6 +1548,13 @@ function showJourneyOnMap(route:JourneyRoute,walks:WalkJourney[]){
     updateDataSource('journey-walk',{type:'FeatureCollection',features:walks.filter(w=>w.state==='routed'&&valid(w.coords)).map(w=>line(w.coords,{}))});
 }
 
+function clearStationHover(){
+    if(hoveredStationId===null)return;
+    const id=hoveredStationId;
+    hoveredStationId=null;
+    if(map?.getSource('stations'))map.setFeatureState({source:'stations',id},{hover:false});
+}
+
 function nearestBuildStation(point: {x: number; y: number}) {
     let nearest: Feature<Point> | undefined;
     let distance = (matchMedia('(pointer: coarse)').matches ? 25 : SNAP_THRESHOLD) ** 2;
@@ -1559,10 +1579,7 @@ function onMapMouseMove(e: any) {
     const nearest = nearestBuildStation(e.point);
     let snappedPoint = [e.lngLat.lng, e.lngLat.lat];
     
-    if (hoveredStationId) {
-        map.setFeatureState({ source: 'stations', id: hoveredStationId }, { hover: false });
-        hoveredStationId = null;
-    }
+    clearStationHover();
 
     if (nearest) {
         snappedPoint = nearest.geometry.coordinates.slice();
@@ -1894,13 +1911,15 @@ function handleImportScenario() {
 function loadScenario(scenario: Layout, restoring = false) {
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
-    if(selectedStationId!==null){
-        const prior=stations.features.find(stop=>stop.id===selectedStationId)?.geometry.coordinates;
-        const next=scenario.stations.find(stop=>stop.id===selectedStationId)?.geometry.coordinates;
-        if(!prior||!next||prior[0]!==next[0]||prior[1]!==next[1]){
-            selectStationForInspection(null);
-            if(leftPanelMode==='station-details'&&panelOpen)showPanel(false);
-        }
+    const replacesStop=(id:number|string)=>{
+        const prior=stations.features.find(stop=>stop.id===id)?.geometry.coordinates;
+        const next=scenario.stations.find(stop=>stop.id===id)?.geometry.coordinates;
+        return !prior||!next||prior[0]!==next[0]||prior[1]!==next[1];
+    };
+    if(hoveredStationId!==null&&replacesStop(hoveredStationId))clearStationHover();
+    if(selectedStationId!==null&&replacesStop(selectedStationId)){
+        selectStationForInspection(null);
+        if(leftPanelMode==='station-details'&&panelOpen)showPanel(false);
     }
     // Clear existing network
     lines.features = [];
@@ -2508,7 +2527,7 @@ function renderRouteDetailsPanel() {
                 ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
                 </select></label>
                 <dl class="fleet-metrics"><div><dt>Target headway</dt><dd data-headway></dd></div>
-                <div><dt>${CAREER_MODE?'Operating / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
+                <div><dt${CAREER_MODE?' title="Based on assigned trains only. Track and station upkeep are separate. Withdrawing trains still incur costs until they leave service."':''}>${CAREER_MODE?'Planned train cost / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
                 <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
                 <div><dt>Avg. platform wait</dt><dd data-platform-wait></dd></div></dl>
                 <p class="mode-hint schedule-summary" data-slot-summary></p>
@@ -3589,7 +3608,11 @@ function setupMapLayers() {
         paint: { 'text-color': '#000', 'text-halo-color': '#fff', 'text-halo-width': 1.5 }
     });
     map.addLayer({id:'drawing-guide-layer',type:'line',source:'drawing-guide',paint:{'line-color':'#5396a0','line-width':2,'line-dasharray':[2,3]}});
-    map.getCanvas().addEventListener('pointerleave',()=>{if(mode==='draw-track')updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});});
+    map.getCanvas().addEventListener('pointerleave',()=>{
+        if(mode!=='draw-track')return;
+        clearStationHover();
+        updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
+    });
     map.addLayer({
         id: 'drawing-layer-main', type: 'line', source: 'drawing-line',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
