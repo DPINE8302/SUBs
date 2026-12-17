@@ -7,6 +7,6 @@ export type SaveOutcome='saved'|'updated-elsewhere'|'unavailable'|'skipped';
 export function manualSaveMessage(outcome:SaveOutcome,unbuiltPoints:number,savedMessage='Layout, balance, and clock saved on this device.'){
     if(outcome==='saved')return savedMessage+(unbuiltPoints>0?' Unfinished drawing was not saved.':'');
     if(outcome==='updated-elsewhere')return 'Save stopped: this mode’s save changed in another tab. Keep this tab open. Export layout before reloading; the export includes tracks and stations, not cash or time.';
-    if(outcome==='unavailable')return 'Save failed. Your existing save was not replaced. Use Export layout to keep a copy.';
+    if(outcome==='unavailable')return 'Save failed. Your existing save was not replaced. Keep this tab open. Export layout keeps tracks and stations, not balance or time.';
     return 'Saving is not available right now.';
 }

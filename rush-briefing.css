@@ -86,3 +86,7 @@
 .rush-card .rush-metrics[hidden] { display: none; }
 .rush-card :is([data-rush-interval],[data-rush-add]):focus-visible { outline: 2px solid #39a986; outline-offset: 3px; }
 .rush-card .rush-preflight > small { display: block; font: 560 .67rem/1.3 system-ui,sans-serif; margin-top: 3px; }
+
+.rush-card .rush-coverage { margin-block: 9px 0; }
+.rush-card .rush-coverage small { display: block; font: 620 .67rem/1.35 system-ui, sans-serif; }
+.rush-card .rush-coverage .rush-two-plans div { justify-content: space-between; }

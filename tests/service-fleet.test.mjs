@@ -1361,3 +1361,61 @@ test('paused shared interval edits retire obsolete reservations, and returning t
     t.diagnostic(JSON.stringify({oldSlot:120,noOpRelease:156,otherLineRelease:fixed.services[3].recent[0].at,
         editedFirstDeadline:newRelease.scheduledAt,editedFirstRelease:newRelease.at,editorHistory:state.services[2].dispatchReliability}));
 });
+
+test('a paused fleet withdrawal clears only its live signal hold without consuming the reservation before time advances',t=>{
+    const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+    const steps=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Signal '+(i+1)}}));
+    const localExpress=[1,2,3].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+        properties:{id,interval:120,fleet:2,...(id!==1?{sharedWith:1}:{})}}));
+    w.send('UPDATE_NETWORK',{lines:localExpress,stations:steps,revision:172});
+    w.send('WATCH_INSPECTOR',{stationId:3,lineId:2});w.send('START');
+    for(let i=0;i<11;i++)w.tick();w.send('PAUSE');
+    const stages=[];
+    const capture=(phase,services)=>{
+        const packet=w.last('INSPECTOR_TELEMETRY');
+        stages.push({phase,at:packet.at,routes:[2,3].map(id=>({id,held:services[id].signalHeld,
+            history:services[id].dispatchReliability,completed:services[id].recent.map(d=>[d.stationId,d.at])})),
+            stationHolds:Array.from(packet.station.heldDepartures??[],h=>[h.lineId,h.trainId,h.heldAt])});
+    };
+    const route2Holds=packet=>Array.from(packet.station.heldDepartures??[]).filter(h=>h.lineId===2);
+    const before=w.last('TICK').services[2],both=w.last('INSPECTOR_TELEMETRY');
+    capture('before',w.last('TICK').services);
+    assert.equal(both.at,132);assert.equal(before.signalHeld,2);assert.equal(before.dispatchReliability.pending,2);
+    assert.deepEqual(route2Holds(both).map(h=>h.heldAt),[1,3]);
+    const [west,east]=route2Holds(both).map(h=>h.trainId);
+    w.send('SET_FLEET',{id:2,count:1});
+    const reduced=w.last('SERVICE_STATE')[2],one=w.last('INSPECTOR_TELEMETRY');
+    assert.equal(one.at,132);assert.deepEqual(route2Holds(one).map(h=>h.trainId),[west]);
+    capture('paused withdrawal',w.last('SERVICE_STATE'));
+    assert.equal(reduced.retiring,1);
+    assert.equal(w.last('SERVICE_STATE')[3].signalHeld,2);
+    assert.equal(reduced.signalHeld,1,'line current holds must not count the withdrawn platform visit');
+    assert.equal(reduced.signalSeconds,before.signalSeconds);
+    assert.deepEqual({...reduced.dispatchReliability},{onTime:0,late:0,canceled:0,pending:2,lateSeconds:0},
+        'pending slot outcomes belong to the prior processed tick, not to a paused menu edit');
+    w.send('SET_FLEET',{id:2,count:2});
+    const restored=w.last('SERVICE_STATE')[2],same=w.last('INSPECTOR_TELEMETRY');
+    assert.equal(same.at,132);assert.equal(restored.signalHeld,2);
+    assert.deepEqual(route2Holds(same).map(h=>h.trainId),[west,east],'undo retains the identical physical nominations');
+    assert.deepEqual({...restored.dispatchReliability},{...before.dispatchReliability});
+    capture('paused restore',w.last('SERVICE_STATE'));
+    w.send('SET_FLEET',{id:2,count:2});
+    assert.equal(w.last('SERVICE_STATE')[2].signalHeld,2,'unchanged fleet retains both live nominations');
+    capture('paused no-op',w.last('SERVICE_STATE'));
+    w.send('SET_FLEET',{id:2,count:1});w.send('START');w.tick();
+    const actual=w.last('TICK').services[2];
+    assert.equal(w.last('TICK').simTime,144);assert.equal(actual.signalHeld,1);
+    assert.equal(w.last('TICK').services[3].signalHeld,2);
+    capture('resumed withdrawal',w.last('TICK').services);
+    assert.deepEqual({...actual.dispatchReliability},{onTime:0,late:0,canceled:1,pending:1,lateSeconds:0});
+    w.tick();
+    const released=w.last('TICK').services[2];
+    assert.equal(released.signalHeld,0);assert.equal(released.recent.length,1);
+    assert.deepEqual([released.recent[0].stationId,released.recent[0].scheduledAt,released.recent[0].at],[1,120,156]);
+    assert.deepEqual({...released.dispatchReliability},{onTime:0,late:1,canceled:1,pending:0,lateSeconds:36});
+    const peer=w.last('TICK').services[3];
+    assert.deepEqual([...peer.recent].map(d=>[d.stationId,d.at]),[[3,156]],'the unchanged peer still uses the cleared east terminal');
+    assert.equal(peer.signalHeld,1);assert.equal(peer.dispatchReliability.late,1);assert.equal(peer.dispatchReliability.pending,1);
+    capture('asymmetric physical release',w.last('TICK').services);
+    t.diagnostic(JSON.stringify(stages));
+});

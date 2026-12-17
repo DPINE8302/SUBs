@@ -598,12 +598,17 @@ function serviceSnapshot() {
     for(const line of Object.values(simLines)){
         const s=line.service;
         counts[line.id]={active:0,retiring:0,headway:s.spacingSamples?s.spacingSum/s.spacingSamples:null,
-            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,...terminalDispatcher.stats(line.id),runningLimited:line.runningLimited??0,
+            platformWait:s.waitSamples?s.waitSum/s.waitSamples:null,missed:s.missed,recent:s.recent,signalSeconds:terminalDispatcher.stats(line.id).signalSeconds,signalHeld:0,runningLimited:line.runningLimited??0,
             ...(line.interval>0?{dispatchReliability:s.dispatch.snapshot()}:{})};
     }
     for(const t of trains){
         const count=counts[t.lineId];
-        if(count){count.active++;if(t.retiring)count.retiring++;}
+        if(count){
+            count.active++;if(t.retiring)count.retiring++;
+            // Pending slot outcomes belong to processed ticks. Live holds
+            // describe eligible trains even when setup is edited while paused.
+            if(hasLiveSignalHold(t,simLines[t.lineId]))count.signalHeld++;
+        }
     }
     return counts;
 }
@@ -710,14 +715,17 @@ function simulationTick() {
 }
 
 function toward(line:SimLine,direction:1|-1){return line.stationDistances[direction===1?line.stationDistances.length-1:0].id;}
+function hasLiveSignalHold(t:Train,line:SimLine){
+    if(t.retired||(t.retiring&&!t.passengers.length)||t.state!=='dwelling'||!terminalDispatcher.protected(line.id))return false;
+    const terminal=terminalIndex(t,line);
+    return terminal!==-1&&terminalDispatcher.isHolding(t.id,line.id,terminal,line.interval);
+}
 function upcomingAt(station:SimStation){
     const relevant=trains.filter(t=>station.lines.has(t.lineId)),heldDepartures:HeldDeparture[]=[];
     for(const t of relevant){
-        if(t.retired||t.retiring||t.state!=='dwelling'||!terminalDispatcher.protected(t.lineId))continue;
-        const line=simLines[t.lineId];if(!line)continue;
-        const terminal=terminalIndex(t,line);
-        if(terminal===-1||!terminalDispatcher.isHolding(t.id,line.id,terminal,line.interval))continue;
-        heldDepartures.push({trainId:t.id,lineId:line.id,toward:toward(line,t.direction),heldAt:line.stationDistances[t.currentStationIndex].id});
+        const line=simLines[t.lineId];
+        if(!line||t.retiring||!hasLiveSignalHold(t,line))continue;
+        heldDepartures.push({trainId:t.id,lineId:t.lineId,toward:toward(line,t.direction),heldAt:line.stationDistances[t.currentStationIndex].id});
     }
     // Keep other estimates' slot order, but don't show a numeric next-slot
     // guess for a train already held on a live reservation.
