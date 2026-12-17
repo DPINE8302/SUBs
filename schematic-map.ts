@@ -179,7 +179,9 @@ export class SchematicMap {
         this.canvas.addEventListener('wheel',e=>{
             e.preventDefault();this.moving();
             const pixelsPerUnit=e.deltaMode===1?40:1; // DOM_DELTA_LINE, matching Street wheel units.
+            const scale=this.scale;
             this.changeZoom(Math.exp(-e.deltaY*pixelsPerUnit*.0015),this.relative(e));
+            if(this.scale!==scale)this.onWheelZoom?.();
         },{passive:false});
         this.canvas.addEventListener('pointerdown',e=>{
             if(e.button!==0&&e.button!==2) return;
@@ -276,6 +278,7 @@ export class SchematicMap {
     }
     onKeyboardPan?:()=>void;
     onKeyboardOrbitOrZoom?:()=>void;
+    onWheelZoom?:()=>void;
     stationaryPointerForKeyboard(){
         if(this.gesture.size||!Number.isFinite(this.hoverClientX)||!Number.isFinite(this.hoverClientY))return;
         const rect=this.canvas.getBoundingClientRect(),x=this.hoverClientX-rect.left,y=this.hoverClientY-rect.top;

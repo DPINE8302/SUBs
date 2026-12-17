@@ -195,6 +195,7 @@ let estimateFare=emptyFareComparison();
 let fareFleetRequest=0;
 type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'fleet';count:number}|{kind:'interval';interval:number});
 let pendingFareReset:FareResetReceipt|undefined;
+let pendingRetainedFare:{revision:number;stationId:number}|undefined;
 let mappedBuildings:unknown;
 let catchmentDemand={stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
@@ -991,6 +992,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
     const mappedSource=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?catchmentDemand.source:"loading";
     catchmentDemand={stops:0,attempts:0,rail:0,source:mappedSource};
     simulationRevision++;
+    pendingRetainedFare=removedStation===undefined?undefined:{revision:simulationRevision,stationId:removedStation};
     replaceStationQueueObservation(null);
     simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
@@ -2542,6 +2544,7 @@ function changeFleet(line:Feature<LineString>,delta:number){
     fleetChangeMessage=count<(serviceCounts[String(line.id)]?.active??count)
         ? 'Trains leave service at a terminal after everyone gets off.' : '';
     if(sandbox&&line.id!==undefined){
+        pendingRetainedFare=undefined;
         const edit={id:line.id,count,revision:simulationRevision,request:++fareFleetRequest};
         simulationWorker.postMessage({type:'SET_FLEET',payload:edit});
         pendingFareReset={kind:'fleet',...edit};
@@ -3080,7 +3083,10 @@ function changeInterval(line:Feature<LineString>,value:number){
     line.properties.interval=interval;
     const edit=changed&&line.id!==undefined?serviceScheduleFeedback.begin(simulationRevision,line.id,interval):undefined;
     simulationWorker.postMessage({type:'SET_INTERVAL',payload:edit??{id:line.id,interval}});
-    if(edit&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE)pendingFareReset={kind:'interval',...edit};
+    if(edit&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE){
+        pendingRetainedFare=undefined;
+        pendingFareReset={kind:'interval',...edit};
+    }
     if(changed)invalidateTrip();
     storeLayout();renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
@@ -4838,7 +4844,7 @@ function startSchematic() {
             if(guide&&'geometry' in guide.data)updateDataSource('drawing-guide',{type:'FeatureCollection',features:[]});
         };
         renderer.onKeyboardPan=clearBuildPointerFeedback;
-        renderer.onKeyboardOrbitOrZoom=()=>{
+        const recheckBuildPointerFeedback=()=>{
             if(map!==renderer||mode!=='draw-track')return;
             const guide=renderer.getSource('drawing-guide')?.data;
             if(!guide||!('geometry' in guide)||guide.geometry.type!=='LineString'||guide.geometry.coordinates.length!==2)return;
@@ -4850,6 +4856,8 @@ function startSchematic() {
             if((snapped?.id??null)===hoveredStationId&&turfDistance(guide.geometry.coordinates[1],target)<.001)return;
             clearBuildPointerFeedback();
         };
+        renderer.onKeyboardOrbitOrZoom=recheckBuildPointerFeedback;
+        renderer.onWheelZoom=recheckBuildPointerFeedback;
         uiContainer.dataset.mapMode='simple';
         mapModeButton.disabled=false;
         initializeLayers();
@@ -5059,6 +5067,13 @@ function initSimulationWorker() {
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
             const edit=pendingFareReset;
+            // Only a worker-confirmed, still-owned unused-stop removal can retain these estimates.
+            const retained=e.data.retainedFareComparison;
+            if(retained&&!edit&&pendingRetainedFare?.revision===e.data.revision&&
+                pendingRetainedFare.stationId===retained.stationId){
+                estimateFare=retained.comparison;
+                pendingRetainedFare=undefined;
+            }
             if(edit&&edit.revision===e.data.revision){
                 const ack=edit.kind==='fleet'?e.data.fleetAck:e.data.scheduleAck;
                 if(ack&&ack.id===edit.id&&ack.request===edit.request&&
@@ -5078,7 +5093,10 @@ function initSimulationWorker() {
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             if(payload.catchmentDemand)catchmentDemand=payload.catchmentDemand;
             // Earlier same-revision ticks can still be queued when service is paused.
-            if(payload.fareComparison&&!pendingFareReset)estimateFare=payload.fareComparison;
+            if(payload.fareComparison&&!pendingFareReset){
+                pendingRetainedFare=undefined;
+                estimateFare=payload.fareComparison;
+            }
             const transferText=document.querySelector('[data-transfers-delivered]');
             const fareText=document.querySelector('[data-fare-receipts]');
             if(transferText)transferText.textContent=formatNumber(transfersDelivered);

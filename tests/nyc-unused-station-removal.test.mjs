@@ -4,7 +4,10 @@ import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {emptyFareComparison} from '../fare-policy.ts';
+import {emptyFareComparison,FARE_PLANS} from '../fare-policy.ts';
+import {connectedStopCount} from '../shared-service.ts';
+import {MAX_FLEET,departureInterval,fleetSize} from '../service-fleet.ts';
+import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 
 const previous={location:globalThis.location,window:globalThis.window};
 globalThis.location={search:'?city=new-york&map=simple'};
@@ -28,10 +31,22 @@ const observe=`self.audit=()=>({revision,clock:simTime,budget,plannerEpoch,stamp
     grid:DEMAND_GRID?.features.length??0});`;
 const engine=new vm.Script(ts.transpile(raw.replace(probe,observe+'\n'+probe).replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
-const names=['onMapClick','removableMapHit','updateSimulationNetwork','payForConstruction','storeLayout','turfDistance'];
-const app=ts.createSourceFile('index.tsx',readFileSync(new URL('index.tsx',root),'utf8'),ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
-const controller=new vm.Script(ts.transpile(names.map(n=>app.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(app)).join('\n'),
-    {target:ts.ScriptTarget.ES2022}));
+const names=['onMapClick','removableMapHit','updateSimulationNetwork','payForConstruction','storeLayout','turfDistance',
+    'changeFleet','changeInterval','renderFareComparison'];
+const src=readFileSync(new URL('index.tsx',root),'utf8');
+const app=ts.createSourceFile('index.tsx',src,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
+const branch=(start,end)=>{
+    const lo=src.indexOf(start)+start.length,hi=src.indexOf(end,lo);
+    assert.ok(lo>=start.length&&hi>lo);return src.slice(lo,hi);
+};
+const service=branch("} else if (type === 'SERVICE_STATE') {","} else if (type === 'TICK') {");
+const fareTick=branch('            // Earlier same-revision ticks can still be queued when service is paused.',
+    "            const transferText=");
+const controller=new vm.Script(ts.transpile([
+    ...names.map(n=>app.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(app)),
+    'function observeService(data){const e={data},{payload}=data;'+service+'}',
+    'function observeFareTick(payload){if(payload.revision!==simulationRevision)return;'+fareTick+'}'
+].join('\n'),{target:ts.ScriptTarget.ES2022}));
 const ORPHAN=[-73.92,40.77],ALSO=[-73.89,40.78],noop=()=>{},flush=()=>new Promise(resolve=>setImmediate(resolve));
 function game({shared=false}={}){
     const layout=nycCorridorLayout();
@@ -64,9 +79,13 @@ function game({shared=false}={}){
         map:{getLayer:n=>['lines-main','stations-points'].includes(n),queryRenderedFeatures:()=>[{source:'stations',properties:{id:hit}}]},
         draftWriteGuard:guard,draftStatus:{},lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,
         simulationProgress:{...bank},simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},
-        selectedLineId:null,stationService:null,emptyFareComparison,normalizeProgress,
+        selectedLineId:null,stationService:null,emptyFareComparison,normalizeProgress,FARE_PLANS,
+        nycDemandState:'ready',estimateFare:emptyFareComparison(),pendingRetainedFare:undefined,
+        serviceScheduleFeedback:createServiceScheduleFeedback(),trainsCountDisplay:{},serviceCounts:{},fleetChangeMessage:'',
+        fareFleetRequest:0,rushState:{done:false},connectedStopCount,MAX_FLEET,departureInterval,fleetSize,
+        formatNumber:n=>n.toLocaleString('en-US'),formatLedger:n=>'$'+n.toFixed(2),
         updateProgressDisplay:noop,updateDrawingUIState:noop,updateDataSource:noop,replaceStationQueueObservation:noop,invalidateTrip:noop,
-        refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop};
+        refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop,renderRouteDetailsPanel:noop,renderRush:noop};
     controller.runInNewContext(view);
     send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',bank);send('UPDATE_NETWORK',{...initial,revision:1,persist:false});send('GET_DEMAND_GRID');
     const position=coords=>({point:{x:0,y:0},lngLat:{lng:coords[0],lat:coords[1]}});
@@ -127,6 +146,7 @@ test('changed metadata/order, missing stamp, and genuinely accepted fleet or int
         const g=game({shared:true});await g.load();const id=g.place();g.start();g.tick(20);g.pause();
         assert.ok(g.audit().riders.length>0,name);const payload=g.payload(id);alter(g,payload);g.send('UPDATE_NETWORK',payload);
         assert.equal(g.audit().riders.length,0,name);assert.equal(g.running(),false,name);
+        assert.ok(!Object.hasOwn(g.packet('SERVICE_STATE'),'retainedFareComparison'),name);
     }
 });
 
@@ -156,4 +176,78 @@ test('no raw baseline, a real platform and protected NYC do not get the unused-s
     b.remove(3);assert.equal(b.commands.at(-1).payload.removedStation,3);assert.equal(b.audit().riders.length,0);
     const c=game();await c.load();const reserved=c.place();c.view.CAREER_MODE=true;
     c.remove(reserved);assert.ok(!Object.hasOwn(c.commands.at(-1).payload,'removedStation'),'protected app does not send the hint');
+});
+
+
+function fareTable(view){
+    const caption={};const rows=new Map(FARE_PLANS.map(({cents})=>[cents,[{},{}]]));
+    const panel={querySelector(selector){
+        if(selector==='[data-fare-samples]')return caption;
+        const cells=rows.get(Number(selector.match(/\d+/)?.[0]));assert.ok(cells,selector);
+        return {querySelector:key=>cells[key==='td'?0:1]};
+    }};
+    return ()=>{
+        view.renderFareComparison(panel);
+        return {caption:caption.textContent,rows:[...rows.values()].map(pair=>pair.map(cell=>cell.textContent))};
+    };
+}
+async function pricedOrphan(){
+    const gameWithOrphan=game({shared:true});await gameWithOrphan.load();
+    const id=gameWithOrphan.place();
+    gameWithOrphan.start();const tick=gameWithOrphan.tick(50);gameWithOrphan.pause();
+    gameWithOrphan.view.observeFareTick(tick);
+    const read=fareTable(gameWithOrphan.view),before=read();
+    assert.equal(tick.simTime,25800);assert.equal(tick.fareComparison.samples,2625);
+    assert.match(before.caption,/^2,625 modeled trip attempts/);
+    assert.deepEqual(before.rows,[['15.0%','$9.01'],['13.2%','$15.86'],['10.2%','$24.41']]);
+    return {g:gameWithOrphan,id,tick,read,before};
+}
+test('a genuine preserved NYC comparison returns to Service while paused only on its exact removal receipt',async()=>{
+    const {g,id,tick,read,before}=await pricedOrphan();
+    const oldService=g.packet('SERVICE_STATE'),beforeRemove=g.audit(),packetCount=g.packets.length;
+    g.remove(id);
+    assert.match(read().caption,/^Run trains to compare/,'do not immediately inherit app estimates across a layout edit');
+    assert.deepEqual(g.packets.slice(packetCount).map(({type})=>type),['SERVICE_STATE','CHECKPOINT']);
+    const receipt=g.packet('SERVICE_STATE');
+    assert.deepEqual(receipt.retainedFareComparison,{stationId:id,comparison:tick.fareComparison});
+    assert.equal(g.audit().riders.length,beforeRemove.riders.length);
+    assert.deepEqual(g.audit().fareComparison,tick.fareComparison);
+    for(const frame of [oldService,{...receipt,revision:receipt.revision-1},
+        {...receipt,retainedFareComparison:{...receipt.retainedFareComparison,stationId:id+1}}]){
+        g.view.observeService(frame);assert.match(read().caption,/^Run trains to compare/);
+    }
+    g.view.observeService(receipt);assert.deepEqual(read(),before);
+    assert.equal(g.running(),false);assert.equal(g.audit().clock,25800);assert.equal(g.audit().budget,beforeRemove.budget);
+    g.start();const next=g.tick();g.view.observeFareTick(next);
+    assert.match(read().caption,/^2,678 modeled trip attempts/);
+    g.view.observeService(receipt);assert.match(read().caption,/^2,678 modeled trip attempts/,'an already used receipt cannot rewind the current table');
+});
+test('ordinary active platform removal really starts over without a retained-fare packet',async()=>{
+    const {g,read}=await pricedOrphan();
+    const before=g.audit(),p=g.packets.length;g.remove(3);
+    const after=g.audit();assert.equal(before.riders.length,391);assert.equal(after.riders.length,0);
+    assert.equal(after.clock,before.clock);assert.equal(after.budget,before.budget);assert.equal(after.fareComparison.samples,0);
+    const receipt=g.packet('SERVICE_STATE');assert.ok(!Object.hasOwn(receipt,'retainedFareComparison'));
+    assert.deepEqual(g.packets.slice(p).map(({type})=>type),['DEMAND_GRID_DATA','NYC_DATA_STATE','SERVICE_STATE','CHECKPOINT']);
+    g.view.observeService(receipt);assert.match(read().caption,/^Run trains to compare/);
+    g.start();g.view.observeFareTick(g.tick());assert.match(read().caption,/^20 modeled trip attempts/);
+});
+test('later real fleet, timetable or topology edits cannot rehydrate a comparison from an older removal',async()=>{
+    for(const edit of ['fleet','interval','topology']){
+        const {g,id,read}=await pricedOrphan();
+        g.remove(id);const removal=g.packet('SERVICE_STATE');
+        const owned=g.view.lines.features[0];g.view.selectedLineId=owned.id;
+        if(edit==='fleet')g.view.changeFleet(owned,1);
+        if(edit==='interval')g.view.changeInterval(owned,240);
+        if(edit==='topology')g.remove(3);
+        const later=g.packet('SERVICE_STATE');assert.notEqual(removal,later,edit);
+        if(edit!=='topology')assert.equal(later.revision,removal.revision,edit);
+        assert.ok(!Object.hasOwn(later,'retainedFareComparison'),edit);
+        assert.equal(g.audit().fareComparison.samples,0,edit);
+        g.view.observeService(removal);assert.match(read().caption,/^Run trains to compare/,edit);
+        g.view.observeService(later);assert.match(read().caption,/^Run trains to compare/,edit);
+        assert.equal(g.audit().clock,25800,edit);assert.equal(g.running(),false,edit);
+        g.start();g.view.observeFareTick(g.tick());
+        assert.match(read().caption,edit==='topology'?/^20 modeled trip attempts/:/^53 modeled trip attempts/,edit);
+    }
 });
