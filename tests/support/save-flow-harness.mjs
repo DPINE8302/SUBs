@@ -55,7 +55,7 @@ const vars={
     ACTIVE_CITY,RUSH_START,
     document:{body,createElement:tag=>new Element(tag),getElementById:()=>importer},
     formatCurrency:v=>'$'+v,
-    draftStatus,suppressSave:false,simulationProgress:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
+    draftStatus,suppressSave:false,draftWriteGuard:undefined,simulationProgress:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,SchematicMap,journeyPlannerPanel:planner,
     journeyResult:spec.journey,journeyOrigin:spec.journeyOrigin,journeyDestination:spec.journeyDestination,
     maplibregl:{LngLatBounds:class{constructor(){this.points=[];}extend(p){this.points.push(p);}}},
@@ -93,6 +93,10 @@ if(spec.operation==='fit'){
     if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
     if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
     if(manual)vars.runManualSave();else vars.storeLayout();
+}else if(spec.operation==='pagehide'){
+    if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
+    if(spec.liveProgress)vars.simulationProgress=spec.liveProgress;
+    listeners.pagehide?.();
 }else if(spec.operation==='reset'){
     if(!dialog?.open)draftStatus.successor?.children[0]?.onclick();
     if(spec.choice==='cancel')dialog?.querySelector('[data-reset-cancel]').onclick();
@@ -104,6 +108,7 @@ if(spec.operation==='fit'){
         if(spec.attach!==undefined)data.set(saves.DRAFT_KEY,spec.attach);
         if(!button?.hidden)button?.onclick();
     }
+    if(spec.pagehide)listeners.pagehide?.();
 }
 console.log(JSON.stringify({
     key:saves.DRAFT_KEY,city:ACTIVE_CITY,career:saves.CAREER_MODE,phases,manual,

@@ -127,8 +127,8 @@ test('malformed Career launch never opens an older Sandbox layout when the Caree
 test('manual save preserves bytes and gives an honest outcome on stale, corrupt and quota-blocked data',()=>{
     const newer=record(NYC,1,1250),broken='{synthetic corrupted bytes';
     for(const [name,options,expected] of [
-        ['A newer layout',{attach:newer},newer],
-        ['(could not|failed)',{attach:broken},broken],
+        ['save changed in another tab',{attach:newer},newer],
+        ['save changed in another tab',{attach:broken},broken],
         ['(could not|failed)',{fault:{op:'set',key:NYC}},defaults()[NYC]],
     ]){
         const out=play('?city=new-york','manual',options);
@@ -269,12 +269,49 @@ test('whole trip fit uses all active transport and walking legs and changes no c
 });
 
 
-test('an equal-timestamp foreign write is unmodified by Manual Save once the revision guard is wired',{
-    todo:'Known integrated gap: equal-timestamp guard exists only as an opt-in, not wired to the current UI.'
-},()=>{
+test('an equal-timestamp foreign write is unmodified by the actual Manual Save handler',()=>{
     const remote=record(NYC,92,1000);
     const out=play('?city=new-york','manual',{attach:remote});
     assert.equal(out.after[NYC],remote);
     assert.deepEqual(effects(out),[]);
     assert.doesNotMatch(out.status,/saved on this device/);
+});
+
+
+test('actual pagehide saves unchanged data, never a same-timestamp different network',()=>{
+ const liveProgress={simTime:28800,budget:905.125};
+ const saved=play('?city=new-york','pagehide',{liveProgress});
+ assert.deepEqual(effects(saved),[['set',NYC]]);
+ assert.deepEqual(JSON.parse(saved.after[NYC]).progress,liveProgress);
+ const replaced=record(NYC,49,1000);
+ const conflict=play('?city=new-york','pagehide',{attach:replaced,liveProgress});
+ assert.equal(conflict.after[NYC],replaced);
+ assert.deepEqual(effects(conflict),[]);
+ assert.match(conflict.status,/save changed in another tab/);
+});
+
+test('migration preserves identical-timestamp foreign data before making a backup or reload',()=>{
+ const external=record(BKK,91,1000);
+ const conflict=play('?city=bangkok&continue','migration',{choice:'confirm',attach:external,pagehide:true});
+ assert.equal(conflict.after[BKK],external);
+ assert.deepEqual(effects(conflict),[]);
+ assert.equal(conflict.after[recoveryKey],undefined);
+ assert.equal(conflict.after[MIGRATION_KEY],undefined);
+ assert.deepEqual(conflict.reloads,[]);
+});
+
+test('successful legacy switch suppresses the old tab pagehide and keeps recovery bytes',()=>{
+ const migrated=play('?city=bangkok&continue','migration',{choice:'confirm',pagehide:true});
+ assert.equal(migrated.suppress,true);assert.equal(migrated.reloads.length,1);
+ assert.deepEqual(JSON.parse(migrated.after[BKK]).progress,{simTime:600,budget:-27.25});
+ assert.equal(migrated.after[recoveryKey],migrated.prior[BKK]);
+ assert.equal(migrated.after[SECOND_EDITION_KEY],oldEdition);
+ assert.equal(effects(migrated).filter(([op,k])=>op==='set'&&k===BKK).length,1);
+});
+
+test('Rush conflicted pagehide leaves same-timestamp setup bytes and the first result unchanged',()=>{
+ const external=record(RUSH,95,1000);
+ const conflict=play('?challenge=rush','pagehide',{attach:external,liveProgress:{simTime:25999,budget:700}});
+ assert.equal(conflict.after[RUSH],external);assert.equal(conflict.after[RUSH_BASELINE_KEY],conflict.prior[RUSH_BASELINE_KEY]);
+ assert.deepEqual(effects(conflict),[]);assert.match(conflict.status,/save changed in another tab/);
 });

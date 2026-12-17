@@ -30,7 +30,7 @@ import maplibregl from 'maplibre-gl';
 import { SchematicMap } from './schematic-map';
 import {captureMapView,type MapView} from './map-handoff';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, MIGRATION_KEY, loadDraft, normalizeLayout, saveDraft, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { createDraftWriteGuard, resetGameProgress, RUSH_BASELINE_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
@@ -180,6 +180,7 @@ let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
 let draftStatus: HTMLParagraphElement;
 let lastSavedTimestamp = 0;
+let draftWriteGuard:ReturnType<typeof createDraftWriteGuard>|undefined;
 let lastProgressSave = 0;
 let savedMinute = -1;
 let simulationRevision = 0;
@@ -379,27 +380,31 @@ function updateCostDisplay() {
 
 }
 
-function currentLayout(): Layout {
-    return normalizeLayout({ lines: lines.features, stations: stations.features });
+function currentLayout():Layout{
+    return normalizeLayout({lines:lines.features,stations:stations.features});
 }
 
 function storeLayout():SaveOutcome {
-    if (!draftStatus||suppressSave) return 'skipped';
+    if (!draftStatus||suppressSave)return 'skipped';
+    // Retain the normal autosave throttle even when this tab cannot write.
+    lastProgressSave=Date.now();
     try {
-        const remote = loadDraft(localStorage);
-        if (remote && remote.savedAt > lastSavedTimestamp) {
-            draftStatus.textContent = 'A newer layout was saved in another tab. Export this one before refreshing.';
+        const result=draftWriteGuard?.save(()=>({lines:lines.features,stations:stations.features}),
+            RUSH_MODE?rushOpeningProgress(rushCapitalBudget):simulationProgress);
+        if(result?.kind==='conflict'){
+            draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
             return 'updated-elsewhere';
         }
-        const savedAt = Math.max(lastSavedTimestamp + 1, Date.now());
-        saveDraft(localStorage, currentLayout(), RUSH_MODE?rushOpeningProgress(rushCapitalBudget):simulationProgress, savedAt);
-        lastSavedTimestamp = savedAt;
-        lastProgressSave = Date.now();
-        savedMinute = Math.floor(simulationProgress.simTime / 60);
-        draftStatus.textContent = RUSH_MODE ? 'Rush Hour setup saved. A reload restarts at 07:00.' : 'Layout, balance, and clock saved on this device.';
+        if(result?.kind!=='saved'){
+            draftStatus.textContent=manualSaveMessage('unavailable',0);
+            return 'unavailable';
+        }
+        lastSavedTimestamp=result.savedAt;
+        savedMinute=Math.floor(simulationProgress.simTime/60);
+        draftStatus.textContent=RUSH_MODE?'Rush Hour setup saved. A reload restarts at 07:00.':'Layout, balance, and clock saved on this device.';
         return 'saved';
-    } catch {
-        draftStatus.textContent = 'Could not save to this browser. Use Export to keep a copy.';
+    }catch{
+        draftStatus.textContent=manualSaveMessage('unavailable',0);
         return 'unavailable';
     }
 }
@@ -1809,7 +1814,10 @@ function recordRushResult(score:RushScore){
     rushCompared=!!rushBaseline;
     if(!rushBaseline){
         rushBaseline=run;
-        try{if((loadDraft(localStorage)?.savedAt??0)<=lastSavedTimestamp)localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));}catch{}
+        try{
+            if(draftWriteGuard?.revisionStatus()==='current'&&localStorage.getItem(RUSH_BASELINE_KEY)===null)
+                localStorage.setItem(RUSH_BASELINE_KEY,JSON.stringify(run));
+        }catch{/* A game result can still be shown locally without replacing another revision. */}
     }
 }
 function renderRush(){
@@ -2905,8 +2913,8 @@ function renderUI() {
     if(NYC_MODE){const imp=document.querySelector<HTMLButtonElement>('#import-btn')!;imp.disabled=true;imp.title='Cross-city imports are not supported yet.';}
     document.getElementById('export-btn').onclick = handleExportScenario;
     window.addEventListener('storage', event => {
-        if (event.key === DRAFT_KEY && event.newValue) {
-            draftStatus.textContent = 'Layout changed in another tab. Export this one before refreshing.';
+        if((event.key===DRAFT_KEY||event.key===null)&&draftWriteGuard?.revisionStatus()==='conflict'){
+            draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
         }
     });
 
@@ -3635,26 +3643,33 @@ function offerEditionMigration() {
     const button = card.querySelector('button')!;
     try {
         if (localStorage.getItem(MIGRATION_KEY) === 'yes') return;
-        const prior = readSecondEdition(localStorage);
+        const legacyBytes=localStorage.getItem(SECOND_EDITION_KEY);
+        const prior=readSecondEdition({getItem:()=>legacyBytes});
         if (!prior || (!prior.layout.stations.length && !prior.layout.lines.length && !prior.progress.simTime)) return;
         const current = loadDraft(localStorage);
         info.textContent = `${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
         if (current) info.textContent += ' This switches away from your current network and keeps a recovery copy.';
         button.onclick = () => {
-            if (button.dataset.confirm !== 'yes' && localStorage.getItem(DRAFT_KEY)) {
-                button.dataset.confirm = 'yes';
-                button.textContent = 'Confirm switch';
-                return;
-            }
             try {
-                const existing = localStorage.getItem(DRAFT_KEY);
-                if (existing && loadDraft(localStorage)?.savedAt !== lastSavedTimestamp) throw new Error('Another tab updated your network. Reload before switching.');
-                if (existing && !localStorage.getItem('bangkok-transit.pre-consolidation.v1'))
-                    localStorage.setItem('bangkok-transit.pre-consolidation.v1', existing);
-                saveDraft(localStorage, prior.layout, prior.progress, Math.max(Date.now(), lastSavedTimestamp + 1));
-                try { localStorage.setItem(MIGRATION_KEY, 'yes'); } catch { /* network already saved */ }
-                window.location.reload();
-            } catch (error) { info.textContent = error instanceof Error ? error.message : 'Could not switch networks.'; }
+                const existing=localStorage.getItem(DRAFT_KEY);
+                if(button.dataset.confirm!=='yes'&&existing){
+                    button.dataset.confirm='yes';button.textContent='Confirm switch';return;
+                }
+                const switched=draftWriteGuard?.save(()=>{
+                    // This runs only after the first exact check. Save recovery bytes before any overwrite.
+                    if(localStorage.getItem(DRAFT_KEY)!==existing)throw new Error('Another tab updated your network. No switch was made.');
+                    if(localStorage.getItem(SECOND_EDITION_KEY)!==legacyBytes)throw new Error('The earlier network changed. No switch was made.');
+                    if(existing&&!localStorage.getItem('bangkok-transit.pre-consolidation.v1'))
+                        localStorage.setItem('bangkok-transit.pre-consolidation.v1',existing);
+                    return prior.layout;
+                },prior.progress);
+                if(switched?.kind==='conflict')throw new Error('Another tab updated your network. No switch was made.');
+                if(switched?.kind!=='saved')throw new Error('The current save could not be checked. No switch was made.');
+                // The next page must adopt the migrated layout. The still-open old one must not autosave over it.
+                suppressSave=true;
+                try{localStorage.setItem(MIGRATION_KEY,'yes');}catch{/* Network already migrated. */}
+                try{window.location.reload();}catch{info.textContent='Earlier layout saved. Reload the page to open it; this tab cannot autosave the old layout.';}
+            }catch(error){info.textContent=error instanceof Error?error.message:'Could not switch networks.';}
         };
         card.open = new URLSearchParams(location.search).has('continue');
     } catch {
@@ -3715,7 +3730,8 @@ async function main() {
     renderUI();
     initSimulationWorker();
     try {
-        const draft = loadDraft(localStorage);
+        const candidateGuard=createDraftWriteGuard(localStorage);
+        const draft=candidateGuard.load();
         if (draft) {
             lastSavedTimestamp = draft.savedAt;
             simulationProgress = draft.progress;
@@ -3725,6 +3741,8 @@ async function main() {
             simulationWorker.postMessage({ type: 'RESTORE_PROGRESS', payload: simulationProgress });
             loadScenario(draft.layout, true);
         }
+        // Only the layout actually adopted by the UI becomes writable.
+        draftWriteGuard=candidateGuard;
     } catch {
         draftStatus.textContent = 'The original save was kept but could not be read. Export any new work before restoring from a backup or resetting game progress.';
     }
