@@ -205,6 +205,27 @@ test('reset query opens confirmation only; Cancel writes nothing; failure rolls 
     assert.equal(rollback.suppress,false);assert.deepEqual(rollback.reloads,[]);assert.equal(JSON.parse(rollback.after[NYC]).progress.budget,stats(1).budget);
 });
 
+test('a live reset confirmation has no effect until confirmed and refuses a same-timestamp peer save',()=>{
+    const search='?city=bangkok&rules=career';
+    for(const choice of ['open','cancel']){
+        const out=play(search,'reset',{choice,running:true});
+        assert.equal(out.reset.open,choice==='open');
+        assert.ok(!out.phases.includes('paused'));assert.deepEqual(effects(out),[]);
+        assert.deepEqual(out.after,out.prior);assert.deepEqual(out.reloads,[]);
+    }
+    const peer=record(BKK_C,19,1000);
+    const conflicted=play(search,'reset',{choice:'confirm',running:true,attach:peer});
+    assert.deepEqual(conflicted.after,{...conflicted.prior,[BKK_C]:peer});
+    assert.match(conflicted.reset.error,/Another tab changed this save/);assert.deepEqual(effects(conflicted),[]);
+    assert.ok(!conflicted.phases.includes('paused'));assert.deepEqual(conflicted.reloads,[]);
+    const failed=play(search,'reset',{choice:'confirm',running:true,fault:{op:'set',key:RUSH}});
+    assert.deepEqual(failed.after,failed.prior);assert.ok(!failed.phases.includes('paused'));
+    const confirmed=play(search,'reset',{choice:'confirm',running:true,pagehide:true});
+    assert.equal(confirmed.phases.filter(p=>p==='paused').length,1);
+    assert.equal(confirmed.reloads.length,1);assert.equal(confirmed.suppress,true);
+    assert.deepEqual(JSON.parse(confirmed.after[BKK_C]).layout,{lines:[],stations:[]});
+});
+
 test('confirmed test-only reset clears expected keys and late pagehide cannot recreate old balances',()=>{
     const out=play('?city=new-york','reset',{choice:'confirm',pagehide:true});
     assert.equal(out.reloads.length,1);assert.equal(out.suppress,true);
