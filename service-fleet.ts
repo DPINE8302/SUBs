@@ -24,3 +24,36 @@ export function scheduledSlot(previous:number,current:number,interval:number):nu
     const slot=Math.floor(current/interval);
     return Math.floor(previous/interval)<slot?slot:null;
 }
+
+type TerminalSlot={slot:number;due:number};
+export type DispatchReliabilityStats={onTime:number;late:number;canceled:number;pending:number;lateSeconds:number};
+
+/** What actually happened to scheduled departure slots seen by this runtime.
+ * A signal hold is pending until it releases or can no longer use that slot.
+ * Intervals/clock cadence are already handled by the caller's slot clock. */
+export class DispatchReliability {
+    private totals={onTime:0,late:0,canceled:0,lateSeconds:0};
+    private open:[TerminalSlot|null,TerminalSlot|null]=[null,null];
+
+    update(terminal:0|1,now:number,dueSlot:number|null,releasedSlot:number,heldSlot:number|null){
+        const previous=this.open[terminal];
+        if(previous){
+            if(releasedSlot===previous.slot){
+                this.totals.late++;
+                this.totals.lateSeconds+=now-previous.due;
+                this.open[terminal]=null;
+            }else if(heldSlot!==previous.slot){
+                this.totals.canceled++;
+                this.open[terminal]=null;
+            }
+        }
+        if(dueSlot===null)return;
+        if(releasedSlot===dueSlot)this.totals.onTime++;
+        else if(heldSlot===dueSlot)this.open[terminal]={slot:dueSlot,due:now};
+        else this.totals.canceled++;
+    }
+
+    snapshot():DispatchReliabilityStats {
+        return {...this.totals,pending:Number(this.open[0]!==null)+Number(this.open[1]!==null)};
+    }
+}

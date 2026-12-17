@@ -38,12 +38,13 @@ const a=[100.5304,13.7443],b=[100.5409,13.7502];
 const stations=[a,b].map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Stop '+i}}));
 const lines=[{type:'Feature',id:1,geometry:{type:'LineString',coordinates:[a,b]},properties:{id:1}}];
 const workerSrc=ts.transpile(readFileSync(new URL('../simulation.worker.ts',import.meta.url),'utf8').replaceAll('import.meta.url',JSON.stringify(import.meta.url)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
-function harness(seed=627) {
+function harness(seed=627, onClock=()=>{}) {
     let rng=seed;const math=Object.create(Math);math.random=()=>((rng=(Math.imul(1664525,rng)+1013904223)>>>0)/4294967296);
+    const routeModules={...routing,findClockJourney:(...args)=>{onClock();return routing.findClockJourney(...args);}};
     const messages=[];
     let tick, cadence, count=0;
     const self={postMessage:msg=>messages.push(msg),setInterval:(fn,ms)=>(tick=fn,cadence=ms,++count),clearInterval:()=>{tick=null;cadence=undefined}};
-    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routing:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
+    vm.runInNewContext(workerSrc.replace('function updateNetwork(', 'self.testJourney=(a,b)=>findRoute(a,b); self.testExchange={at:(t)=>{simTime=t}, arrive:(train,line,id)=>handleStationArrival(train,line,line.stationDistances.find(s=>s.id===id)), board:boardPassengers, add:(p)=>{allPassengers[p.id]=p}, fares:()=>fareReceipts}; self.testLines=()=>({lines:simLines,stations:simStations,trains,queues:stationQueues,passengers:allPassengers}); self.testNyc=(pack,costs)=>{nycDemand=pack;nycGround=costs;nycDemandState="ready";}; function updateNetwork('),{self,URL,Math:math,exports:{},require:(name)=>name.includes("rail-stop-index")?stopIndex:name.includes("nyc-interchanges")?nycTransfers:name.includes("rail-speed-zones")?speedZones:name.includes("inspector-telemetry")?inspector:name.includes("nyc-ground-mode")?nycMode:name.includes("nyc-demand")?nyc:name.includes("career-finance")?career:name.includes("timetable-profile")?timetable:name.includes("arl-cohort")?arl:name.includes("arl-2018-02-01")?{default:arlSource}:name.includes("running-signals")?runningSignals:name.includes("terminal-signals")?signals:name.includes("real-places")?places:name.includes("station-catchments")?catchments:name.includes("line-accounts")?accounts:name.includes("fare-policy")?farePolicy:name.includes("walk-routing")?walk:name.includes("bangkok-population")?bma:name.includes("simulation-clock")?simClock:name.includes("city-funding")?funding:name.includes("transit-routing")?routeModules:name.includes("shared-service")?shared:name.includes("rush-hour")?rushService:name.includes("sandbox-demand")?sandbox:service});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     const last=(type)=>messages.findLast(m=>m.type===type)?.payload;
     send('UPDATE_NETWORK',{lines,stations,revision:1});
@@ -89,6 +90,8 @@ test('terminal departures leave on slots, not immediately; inadequate fleet miss
     assert.equal(first.recent.length,1);
     assert.equal(first.recent[0].at,120);
     assert.equal(first.missed,1);
+    assert.deepEqual({...first.dispatchReliability},{onTime:1,late:0,canceled:1,pending:0,lateSeconds:0});
+    assert.deepEqual([first.recent[0].scheduledAt,first.recent[0].scheduleDelaySeconds],[120,0]);
     for(let i=0;i<90;i++)w.tick();
     const actual=w.last('TICK').services[1];
     assert.ok(actual.recent.length>=3);
@@ -177,6 +180,8 @@ test('terminal planner forecast and first simulated departure agree at an off-ti
     for(let i=0;i<10;i++)w.tick();
     const first=w.last('TICK').services[1].recent.find(d=>d.stationId===1);
     assert.equal(first.at,forecast);
+    assert.equal(first.scheduledAt,124);
+    assert.equal(first.scheduleDelaySeconds,0);
 });
 
 test('switching an already moving fleet to a schedule does not promise an empty terminal slot',()=>{
@@ -378,6 +383,8 @@ test('shared terminal worker dispatches one pattern first, then the other after 
   assert.equal(start[1].recent.length,2);assert.equal(start[2].recent.length,0);
   assert.equal(start[2].signalHeld,2);
   assert.equal(start[2].missed,2);
+  assert.deepEqual({...start[1].dispatchReliability},{onTime:2,late:0,canceled:0,pending:0,lateSeconds:0});
+  assert.deepEqual({...start[2].dispatchReliability},{onTime:0,late:0,canceled:0,pending:2,lateSeconds:0});
   let released;
   const movements=[];
   for(let i=0;i<7;i++){
@@ -391,6 +398,8 @@ test('shared terminal worker dispatches one pattern first, then the other after 
   assert.ok(later>120&&later<240);
   assert.equal(released.services[2].signalHeld,0);
   assert.equal(released.services[2].signalSeconds,2*(later-120));
+  assert.deepEqual({...released.services[2].dispatchReliability},{onTime:0,late:2,canceled:0,pending:0,lateSeconds:2*(later-120)});
+  assert.ok(released.services[2].recent.every(d=>d.scheduledAt===120&&d.scheduleDelaySeconds===later-120));
   assert.equal(start[1].recent[0].at,120);
   assert.ok(movements.some(m=>m.held===2),'a reserved train cannot depart while leader remains inside protected distance');
 });
@@ -406,6 +415,8 @@ test('shared automatic local and express start from terminal sidings instead of 
   assert.equal(t.services[2].recent.length,2);
   assert.ok(t.services[2].recent.every(d=>d.at>12));
   assert.equal(t.services[2].missed,0);
+  assert.equal(t.services[2].dispatchReliability,undefined);
+  assert.ok(t.services[2].recent.every(d=>d.scheduledAt===undefined&&d.scheduleDelaySeconds===undefined));
 });
 
 test('an unrelated live construction keeps waiting riders, onboard riders and existing trains',()=>{
@@ -802,4 +813,54 @@ test('accepted duplicate terminal vertices keep staged train markers and bearing
     assert.deepEqual(Array.from(moved.trains.features,f=>f.properties.id),ids);
     assert.ok(moved.trains.features.every(f=>f.geometry.coordinates.every(Number.isFinite)&&Number.isFinite(f.properties.bearing)));
     assert.deepEqual(Array.from(moved.services[1].recent,d=>d.at),[120,120]);
+});
+
+test('all forecast-covered routes skip the nominal route scan; mixed routes still consult it',()=>{
+    let calls=0;
+    const w=harness(627,()=>calls++);
+    const timed={...lines[0],properties:{...lines[0].properties,interval:120,fleet:2}};
+    const c=[100.5509,13.7502];
+    const third={...stations[1],id:3,geometry:{...stations[1].geometry,coordinates:c},properties:{...stations[1].properties,id:3,name:'Stop 3'}};
+    const automatic={...timed,id:2,geometry:{...timed.geometry,coordinates:[b,c]},properties:{id:2}};
+    w.send('UPDATE_NETWORK',{lines:[timed],stations,revision:82});
+    w.send('PLAN_JOURNEY',{origin:a,destination:b,request:82});
+    const forecast=w.last('JOURNEY_PLAN_RESULT').route;
+    assert.equal(forecast.legs[0].forecastBoarding,120);
+    assert.equal(calls,0,'fully modeled schedules do not need a redundant nominal route search');
+
+    w.send('UPDATE_NETWORK',{lines:[timed,automatic],stations:[...stations,third],revision:83});
+    w.send('PLAN_JOURNEY',{origin:a,destination:c,request:83});
+    const mix=w.last('JOURNEY_PLAN_RESULT').route;
+    assert.deepEqual(Array.from(mix.legs,l=>l.lineId),[1,2]);
+    assert.ok(calls>0,'mixed timed and automatic service still uses the connecting fallback');
+});
+
+test('withdrawing a held train cancels only its slot; the opposite terminal retains its hold',()=>{
+  const w=harness(),mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],coords=[a,mid,b];
+  const stops=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},properties:{id:i+1,name:'S'+(i+1)}}));
+  const serviceLines=[1,2].map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:coords},
+    properties:{id,interval:120,fleet:2,...(id===2?{sharedWith:1}:{})}}));
+  w.send('UPDATE_NETWORK',{lines:serviceLines,stations:stops,revision:92});w.send('START');
+  for(let i=0;i<10;i++)w.tick();
+  assert.equal(w.last('TICK').services[2].dispatchReliability.pending,2);
+  w.send('SET_FLEET',{id:2,count:1});w.tick();
+  const next=w.last('TICK').services[2].dispatchReliability;
+  assert.deepEqual({...next},{onTime:0,late:0,canceled:1,pending:1,lateSeconds:0});
+  for(let i=0;i<6;i++)w.tick();
+  const done=w.last('TICK').services[2];
+  assert.deepEqual({...done.dispatchReliability},{onTime:0,late:1,canceled:1,pending:0,lateSeconds:36});
+  assert.equal(done.recent.length,1);
+  assert.equal(done.recent[0].scheduledAt,120);
+  assert.equal(done.recent[0].at,156);
+});
+
+test('a hold surviving to the next slot is accounted once, not a second late dispatch',()=>{
+ const r=new service.DispatchReliability();
+ r.update(0,120,1,-1,1);r.update(0,132,null,-1,1);
+ r.update(1,120,1,1,null);
+ assert.deepEqual(r.snapshot(),{onTime:1,late:0,canceled:0,pending:1,lateSeconds:0});
+ r.update(0,240,2,-1,2);
+ assert.deepEqual(r.snapshot(),{onTime:1,late:0,canceled:1,pending:1,lateSeconds:0});
+ r.update(0,252,null,2,null);r.update(0,264,null,2,null);
+ assert.deepEqual(r.snapshot(),{onTime:1,late:1,canceled:1,pending:0,lateSeconds:12});
 });
