@@ -5,12 +5,12 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
-import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 
 const index=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const renderStart=index.indexOf('function renderFirstService('),renderEnd=index.indexOf('function paintStationQueueHalos(',renderStart);
-const eventStart=index.indexOf("        } else if(type==='NYC_DATA_STATE'){"),eventEnd=index.indexOf("        } else if (type === 'SERVICE_STATE')",eventStart);
+const eventStart=index.indexOf("        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){"),eventEnd=index.indexOf("        } else if (type === 'SERVICE_STATE')",eventStart);
 assert.ok(renderStart>=0&&renderEnd>renderStart&&eventStart>=0&&eventEnd>eventStart);
 const code=ts.transpile(index.slice(renderStart,renderEnd)+'\nfunction receive(type,payload){if(false){'+
     index.slice(eventStart,eventEnd)+'}}\nglobalThis.probe={renderFirstService,receive};',{target:ts.ScriptTarget.ES2022});
@@ -129,4 +129,167 @@ test('Bangkok Sandbox guides players honestly only when mapped passenger data is
     }
     app.ctx.lines={features:[]};app.ctx.stations={features:[]};app.renderFirstService();
     assert.equal(app.key('.mission-title').textContent,'Place two stations');
+});
+
+const basePacks=['nyc-corridor-job-pairs-2024.json.gz','nyc-ground-alternatives.json.gz'];
+const extendedPacks=['nyc-l-6-job-pairs-2024.json.gz','nyc-l-6-ground-alternatives.json.gz'];
+const walkPack='nyc-walk.pack.gz',packBytes=new Map();
+function nycPackRace(){
+    let timer,seed=627;
+    const events=[],fetches=[],pending=new Map();
+    const current=nycCorridorLayout(),six=nycSixLayout(7,2);
+    current.lines.push(...six.lines);current.stations.push(...six.stations);
+    const removed={lines:current.lines,stations:current.stations.filter(s=>s.id!==3)};
+    const restored={...removed,stations:[...removed.stations,{...current.stations.find(s=>s.id===3),id:17,
+        properties:{...current.stations.find(s=>s.id===3).properties,id:17}}]};
+    const math=Object.create(Math);math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+    const self={postMessage(m){events.push(structuredClone(m));},
+        setInterval(f){timer=f;return 1;},clearInterval(){timer=undefined;},
+        fetch(url){
+            const name=url.pathname.split('/').at(-1);
+            assert.ok([...basePacks,...extendedPacks,walkPack].includes(name));
+            fetches.push(name);
+            return new Promise(resolve=>pending.set(name,ok=>{
+                if(!ok){resolve({ok:false});return;}
+                if(!packBytes.has(name))packBytes.set(name,gunzipSync(readFileSync(url)));
+                const bytes=packBytes.get(name);
+                resolve({ok:true,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)});
+            }));
+        }};
+    vm.runInNewContext(workerCode,{self,URL,Math:math,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const send=(type,payload)=>self.onmessage({data:{type,payload}});
+    const network=(board,revision)=>send('UPDATE_NETWORK',{...board,revision,persist:false});
+    const rows=type=>events.filter(m=>m.type===type).map(m=>m.payload),latest=type=>rows(type).at(-1);
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',{simTime:28804,budget:5e9,fareCents:60});
+    network(current,1);send('GET_DEMAND_GRID');
+    return {send,fetches,rows,latest,flush,network,current,removed,restored,
+        async deliver(names,ok=true){
+            for(const name of names){assert.ok(pending.has(name),name);const resolve=pending.get(name);pending.delete(name);resolve(ok);}
+            await flush();
+        },
+        run(n=8){send('START');for(let i=0;i<n;i++)timer();send('PAUSE');return latest('TICK');},
+    };
+}
+const gridSizes=w=>w.rows('DEMAND_GRID_DATA').map(packet=>packet.features.length);
+const states=w=>w.rows('NYC_DATA_STATE').map(p=>p.state==='ready'?p.jobs:p.state);
+const choices=frame=>Object.values(frame.sandboxModes).reduce((a,b)=>a+b,0);
+function lostSample(w,latest,state,before){
+    assert.equal(latest.revision,2);
+    assert.deepEqual(latest.nycDemand,{state,jobs:0,mappedAlternatives:false});
+    assert.equal(choices(latest),choices(before),'a disabled sample cannot create new modeled choices');
+    assert.equal(latest.fareReceipts,before.fareReceipts);
+    assert.equal(latest.totalRidership,before.totalRidership);
+    assert.ok(latest.trains.features.length>0);
+    assert.ok(latest.operatingSpend>before.operatingSpend,'trains continue to incur real operating costs');
+    assert.deepEqual(w.latest('DEMAND_GRID_DATA'),{type:'FeatureCollection',features:[]});
+    w.send('GET_NYC_COHORT',{request:61,coords:w.rows('DEMAND_GRID_DATA')[0].features[0].geometry.coordinates});
+    assert.deepEqual(w.latest('NYC_COHORT_RESULT'),{request:61,cohort:null});
+}
+
+test('NYC replaces an eligible expansion with the ready published base without dropping the sample',async()=>{
+    const w=nycPackRace();await w.deliver(basePacks);await w.deliver(extendedPacks);
+    const ready=w.run();assert.ok(choices(ready)>0);assert.equal(ready.nycDemand.jobs,306779);
+    w.network(w.removed,2);
+    assert.deepEqual(w.latest('NYC_DATA_STATE'),{state:'ready',jobs:124492,extended:false});
+    const local=w.run();
+    assert.deepEqual(local.nycDemand,{state:'ready',jobs:124492,mappedAlternatives:true});
+    assert.equal(choices(local)-choices(ready),220);
+    w.network(w.restored,3);
+    assert.deepEqual(states(w),[124492,306779,124492,306779]);
+    assert.deepEqual(gridSizes(w),[151,215,151,215]);
+    assert.equal(w.fetches.length,4,'reconnect selects the already loaded pack without another fetch');
+});
+
+test('NYC clears a no-longer-eligible expansion while the base is pending, then adopts the actual base',async()=>{
+    const w=nycPackRace();await w.deliver(extendedPacks);
+    const ready=w.run();assert.equal(ready.nycDemand.jobs,306779);
+    w.send('GET_NYC_COHORT',{request:60,coords:w.latest('DEMAND_GRID_DATA').features[0].geometry.coordinates});
+    assert.equal(w.latest('NYC_COHORT_RESULT').cohort.home.id,'36047000100');
+    const origin=w.current.stations.find(s=>s.id===6).geometry.coordinates;
+    const destination=w.current.stations.find(s=>s.id===7).geometry.coordinates;
+    const plan=(request,dispatchRevision)=>w.send('PLAN_JOURNEY',{origin,destination,request,dispatchRevision});
+    plan(90,1);w.network(w.removed,2);
+    await w.deliver([walkPack]);
+    assert.deepEqual(w.latest('JOURNEY_PLAN_RESULT'),{request:90,dispatchRevision:1,stale:true,reason:'The network changed. Plan this trip again.'});
+    plan(91,2);await w.flush();
+    assert.match(w.latest('JOURNEY_PLAN_RESULT').reason,/No connected rail trip/);
+    assert.deepEqual(states(w),[306779,'loading']);
+    lostSample(w,w.run(),'loading',ready);
+    assert.deepEqual(gridSizes(w),[215,0]);
+    const app=view();for(const sample of w.rows('NYC_DATA_STATE'))app.receive('NYC_DATA_STATE',sample);
+    assert.equal(app.key('[data-nyc-jobs]').textContent,'Loading the New York commute sample…');
+    assert.equal(app.ctx.demoButton.disabled,true);
+    w.send('GET_DEMAND_GRID');assert.equal(w.fetches.length,5);
+    await w.deliver(basePacks);
+    assert.equal(w.run().nycDemand.jobs,124492);
+    w.network(w.restored,3);
+    plan(92,3);await w.flush();
+    assert.deepEqual(w.latest('JOURNEY_PLAN_RESULT').route.legs.map(l=>[l.lineId,l.fromStationId,l.toStationId,l.transferTime]),[[1,6,17,0],[2,11,7,180]]);
+    assert.deepEqual(states(w),[306779,'loading',124492,306779]);
+    assert.deepEqual(gridSizes(w),[215,0,151,215]);
+    assert.equal(w.fetches.length,5);
+});
+
+test('NYC base outages do not silently keep an ineligible extension or discard its cached reconnect',async()=>{
+    for(const failWhilePaired of [false,true]){
+        const w=nycPackRace();await w.deliver(extendedPacks);
+        const ready=w.run(failWhilePaired?50:8);
+        if(failWhilePaired){
+            assert.ok(ready.totalRidership>0&&ready.fareReceipts>0,'keep observed receipts from the already completed journeys');
+            await w.deliver(basePacks,false);
+            assert.deepEqual(states(w),[306779],'loss of an unused base is not an outage for a still-eligible expansion');
+        }
+        w.network(w.removed,2);
+        if(!failWhilePaired){
+            lostSample(w,w.run(),'loading',ready);
+            await w.deliver(basePacks,false);
+        }
+        lostSample(w,w.run(12),'unavailable',ready);
+        for(let i=0;i<2;i++)w.send('GET_DEMAND_GRID');
+        await w.flush();
+        assert.deepEqual(states(w),failWhilePaired?[306779,'unavailable']:[306779,'loading','unavailable']);
+        assert.deepEqual(gridSizes(w),[215,0]);
+        assert.equal(w.fetches.length,4);
+        w.network(w.restored,3);
+        const back=w.run();assert.deepEqual(back.nycDemand,{state:'ready',jobs:306779,mappedAlternatives:true});
+        assert.ok(choices(back)>choices(ready));
+        assert.deepEqual(gridSizes(w),[215,0,215]);assert.equal(w.fetches.length,4);
+    }
+});
+
+test('NYC missing packs report only the actually available source in either finish order',async()=>{
+    for(const first of [basePacks,extendedPacks]){
+        const w=nycPackRace();const app=view();
+        app.key('[data-nyc-jobs]').textContent='Loading the New York commute sample…';
+        await w.deliver(first,false);
+        assert.deepEqual(states(w),[],'do not declare an outage while an eligible pack is still loading');
+        if(first===extendedPacks)app.receive('NYC_EXTENDED_UNAVAILABLE');
+        assert.equal(app.key('[data-nyc-jobs]').textContent,'Loading the New York commute sample…');
+        await w.deliver(first===basePacks?extendedPacks:basePacks,false);
+        assert.deepEqual(states(w),['unavailable']);
+        app.receive('NYC_DATA_STATE',w.latest('NYC_DATA_STATE'));
+        app.receive('NYC_EXTENDED_UNAVAILABLE');
+        assert.equal(app.key('[data-nyc-jobs]').textContent,'New York commute sample could not be loaded.');
+        assert.equal(app.ctx.demoButton.disabled,true);
+    }
+    const extension=nycPackRace();await extension.deliver(basePacks,false);await extension.deliver(extendedPacks);
+    assert.deepEqual(states(extension),[306779]);
+    const base=nycPackRace();await base.deliver(basePacks);await base.deliver(extendedPacks,false);
+    assert.deepEqual(states(base),[124492]);
+    const app=view();app.receive('NYC_DATA_STATE',base.latest('NYC_DATA_STATE'));app.receive('NYC_EXTENDED_UNAVAILABLE');
+    assert.match(app.key('[data-nyc-jobs]').textContent,/original demand and both lines still work/);
+});
+
+test('NYC can cache a late expansion response while disconnected without activating it',async()=>{
+    const w=nycPackRace();w.network(w.removed,2);
+    await w.deliver(extendedPacks);
+    assert.deepEqual(states(w),[],'settling an older eligible request must not make its pack eligible now');
+    assert.deepEqual(gridSizes(w),[]);
+    const waiting=w.run();assert.deepEqual(waiting.nycDemand,{state:'loading',jobs:0,mappedAlternatives:false});
+    assert.equal(choices(waiting),0);
+    w.network(w.restored,3);
+    assert.deepEqual(states(w),[306779]);assert.deepEqual(gridSizes(w),[215]);
+    assert.equal(w.fetches.length,4);
+    const restored=w.run();assert.equal(restored.revision,3);assert.ok(choices(restored)>0);
 });
