@@ -46,7 +46,7 @@ import type {DispatchReliability} from './dispatch-summary';
 import {manualSaveKey,manualSaveMessage} from './save-shortcut';
 import type {SaveOutcome} from './save-shortcut';
 import {trackGuidance} from './track-guidance';
-import {serviceBounds,serviceFitInsets} from './service-fit';
+import {serviceFitGeometry,serviceFitInsets} from './service-fit';
 import {elapsedEstimate,planReply,timingExplanation} from './journey-freshness';
 import './journey-refresh.css';
 import type {TimingSource} from './journey-freshness';
@@ -586,6 +586,14 @@ function refreshSix(){
         }))});
     }
 }
+function canExtendNYCSave(){
+    const revision=draftWriteGuard?.revisionStatus();
+    if(revision==='current')return true;
+    showErrorBanner(revision==='conflict'
+        ?'This New York save changed in another tab. Nothing was built or charged. Export any unsaved layout before reloading.'
+        :'Could not check the current New York save. Nothing was built or charged.');
+    return false;
+}
 async function addNewYorkQ(){
     if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
     if(!qPack){
@@ -600,7 +608,6 @@ async function addNewYorkQ(){
     }
     let prepared:ReturnType<typeof buildQProposal>;
     try{
-        if((loadDraft(localStorage)?.savedAt??0)>lastSavedTimestamp){showErrorBanner('A newer New York save exists. Refresh before building.');return;}
         prepared=buildQProposal(qPack,nextStationId,nextLineId);
     }catch{showErrorBanner('The Q plan could not be checked. Nothing was charged.');return;}
     const {layout,cost}=prepared;
@@ -610,6 +617,7 @@ async function addNewYorkQ(){
     if(layout.stations.some(s=>stations.features.some(p=>samePoint(p.geometry.coordinates,s.geometry.coordinates)))){
         showErrorBanner('A station already occupies this alignment. Your existing layout has not changed.');return;
     }
+    if(!canExtendNYCSave())return;
     payForConstruction(cost);
     nextStationId+=layout.stations.length;nextLineId++;
     stations.features.push(...layout.stations);lines.features.push(...layout.lines);
@@ -624,14 +632,12 @@ async function addNewYorkQ(){
 function addNewYorkSix(){
     if(!NYC_MODE||!map?.getSource('lines')||!usesUnion(unionL)||usesUnion(unionSix))return;
     if(stations.features.length+lines.features.length+11>1000){showErrorBanner('This layout is too large to add the 6 corridor.');return;}
-    try{if((loadDraft(localStorage)?.savedAt??0)>lastSavedTimestamp){
-        showErrorBanner('A newer save exists. Refresh before adding the 6.');return;
-    }}catch{showErrorBanner('Could not check the current New York save.');return;}
     if(NYC_SIX_COST>simulationProgress.budget){showErrorBanner('Not enough construction funds to build the 6.');return;}
     const extension=nycSixLayout(nextStationId,nextLineId);
     if(extension.stations.some(s=>stations.features.some(p=>samePoint(p.geometry.coordinates,s.geometry.coordinates)))){
         showErrorBanner('An existing station occupies this corridor. It has not been replaced.');return;
     }
+    if(!canExtendNYCSave())return;
     payForConstruction(NYC_SIX_COST);
     nextStationId+=extension.stations.length;nextLineId++;
     stations.features.push(...extension.stations);lines.features.push(...extension.lines);
@@ -654,14 +660,23 @@ function fitCityCorridor(){
 function fitServiceOnMap(){
     if(!map?.getCanvas)return;
     const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
-    const region=serviceBounds(lines.features,selectedLineId);
+    const geometry=serviceFitGeometry(lines.features,selectedLineId);
     const padding=serviceFitInsets(map.getCanvas().getBoundingClientRect(),panelOpen?leftPanelContainer.getBoundingClientRect():null);
-    if(!region||!padding){
-        if(status)status.textContent=!region?'There is no built track to fit.':'Not enough map space to fit the route with this panel open. Zoom out or close the panel to explore it.';
+    const noSpace='Not enough map space to fit the whole route. Close the inspector to explore, or resize or rotate the map and try again.';
+    if(!geometry||!padding){
+        if(status)status.textContent=!geometry?'There is no built track to fit.':noSpace;
         return;
     }
-    const bounds=new maplibregl.LngLatBounds([region.west,region.south],[region.east,region.north]);
-    map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:15,bearing:map.getBearing?.(),pitch:map.getPitch?.()});
+    const {bounds:region,points}=geometry;
+    if(map instanceof SchematicMap){
+        if(!map.fitRoutePath(points,padding,15,(region.north+region.south)*.5,selectedLineId)){
+            if(status)status.textContent=noSpace;
+            return;
+        }
+    }else{
+        const bounds=new maplibregl.LngLatBounds([region.west,region.south],[region.east,region.north]);
+        map.fitBounds(bounds,{padding,duration:0,retainPadding:false,maxZoom:15,bearing:map.getBearing?.(),pitch:map.getPitch?.()});
+    }
     if(status)status.textContent=tracksToggle?.checked?'':'Track lines are hidden. Enable Tracks in Layers to see them.';
 }
 function setStarterPreview(show:boolean){
@@ -2212,7 +2227,16 @@ function resetRushChallenge(){
 
 function renderRushEntry(){
     if(NYC_MODE){
-        if(!CAREER_MODE){const e=document.createElement('a');e.className='rush-entry';e.href='?city=new-york&rules=career';e.textContent='Play Career · 365× operations';constructionPanel.appendChild(e);}
+        const career=document.createElement('a');
+        career.className='rush-entry';
+        const target=new URL(location.href);
+        target.searchParams.set('city','new-york');
+        target.searchParams.delete('challenge');
+        target.searchParams.delete('reset');
+        if(CAREER_MODE)target.searchParams.delete('rules');else target.searchParams.set('rules','career');
+        career.href=target.href;
+        career.textContent=CAREER_MODE?'Return to Sandbox · original NYC save':'Play Career · separate NYC save';
+        constructionPanel.appendChild(career);
         return;
     }
     if(ARL_MODE){createArlPanel();return;}

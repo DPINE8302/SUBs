@@ -1,4 +1,4 @@
-import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox} from './city-camera';
+import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox,type GroundRect,type LonLat} from './city-camera';
 import {mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView} from './map-handoff';
@@ -11,6 +11,7 @@ import {CITY,ACTIVE_CITY} from './city-profile';
 // drive either renderer. This map needs no WebGL or remote tiles.
 type XY = {x:number;y:number};
 type Geo = [number,number];
+const MAP_LABEL_TOP=62;
 type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; properties?:Record<string,any> };
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
@@ -84,6 +85,7 @@ export class SchematicMap {
     private labelOffsets=new Map<string,number>();
     private labelWidths=new Map<string,number>();
     private stationLabelTargets:StationLabelTarget[]=[];
+    private routeFitTerminals:{lineId:number|string;points:readonly LonLat[]}|null=null;
     private pickingPointer='';
     private frame=0;
     private moveTimer=0;
@@ -266,6 +268,7 @@ export class SchematicMap {
     }
     setCityBuildingsVisible(visible:boolean){this.cityVolumeVisibility=visible;if(!visible){this.host.dataset.visibleFootprints='0';this.host.dataset.extrudedBuildings='0';}this.volumeKey='';this.draw();}
     private rebuildHeadings(){
+        this.routeFitTerminals=null;
         this.headingIndex.clear();this.speedParents.clear();const data=this.getSource('lines')?.data;
         for(const feature of !data?[]:'features' in data?data.features:[data]){
             if(feature.geometry.type!=='LineString')continue;const path=feature.geometry.coordinates as number[][];
@@ -328,18 +331,43 @@ export class SchematicMap {
         }
         return out;
     }
-    fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
-        const value=options.padding;
-        const inset=(edge:string)=>{const n=typeof value==='number'?value:value?.[edge];return Number.isFinite(n)?Math.max(0,n):0;};
+    private paddedFitRect(value?:number|Partial<GroundRect>):GroundRect|null{
+        const inset=(edge:keyof GroundRect)=>{const n=typeof value==='number'?value:value?.[edge];return n!==undefined&&Number.isFinite(n)?Math.max(0,n):0;};
         const w=this.canvas.clientWidth,h=this.canvas.clientHeight;
         const rect={left:inset('left'),top:inset('top'),right:w-inset('right'),bottom:h-inset('bottom')};
-        if(!w||!h||rect.right-rect.left<16||rect.bottom-rect.top<16)return this;
+        return w&&h&&rect.right-rect.left>=16&&rect.bottom-rect.top>=16?rect:null;
+    }
+    private fitScaleLimit(maxZoom:number|undefined,latitude:number){
+        return maxZoom!==undefined&&Number.isFinite(maxZoom)?
+            clamp(schematicScaleForZoom(maxZoom,latitude),this.scaleMin,this.scaleMax):125000;
+    }
+    /** Exact rendered track, not a geographic box with four imaginary corners. */
+    fitRoutePath(points:readonly LonLat[],padding:Partial<GroundRect>,maxZoom:number,latitude:number,lineId:number|string|null=null):boolean{
+        const rect=this.paddedFitRect(padding);
+        if(!rect)return false;
+        this.syncCamera();
+        const max=this.fitScaleLimit(maxZoom,latitude);
+        // Give terminal captions one line of room at a top corner, without losing
+        // a physically possible fit on crowded screens where the margin cannot fit.
+        let captionFit:ReturnType<typeof fitGroundPoints>=null;
+        if(lineId!==null&&this.getLayer('stations-points')?.layout?.visibility!=='none'){
+            const credit=this.credit.getBoundingClientRect(),frame=this.canvas.getBoundingClientRect();
+            const nearTop=credit.width>0&&credit.height>0&&credit.top>=frame.top&&credit.top-frame.top<rect.top+24;
+            const captionTop=Math.max(MAP_LABEL_TOP+11,nearTop?Math.ceil(credit.bottom-frame.top)+12:0);
+            if(captionTop>rect.top)captionFit=fitGroundPoints(this.camera,points,{...rect,top:captionTop},this.scaleMin,max);
+        }
+        const result=captionFit??fitGroundPoints(this.camera,points,rect,this.scaleMin,max);
+        if(!result)return false;
+        this.routeFitTerminals=lineId!==null&&points.length>1?{lineId,points:[points[0],points[points.length-1]]}:null;
+        this.setSceneView(result);return true;
+    }
+    fitBounds(bounds:{getWest:()=>number;getEast:()=>number;getNorth:()=>number;getSouth:()=>number},options:any={}){
+        const rect=this.paddedFitRect(options.padding);
+        if(!rect)return this;
         const west=bounds.getWest(),east=bounds.getEast(),south=bounds.getSouth(),north=bounds.getNorth();
         this.syncCamera();
         // Measure the translated view, not a centred fit followed by a perspective-distorting shift.
-        const min=this.scaleMin,max=Number.isFinite(options.maxZoom)?
-            clamp(schematicScaleForZoom(options.maxZoom,(north+south)*.5),min,this.scaleMax):125000;
-        const result=fitGroundBox(this.camera,[west,south,east,north],rect,min,max);
+        const result=fitGroundBox(this.camera,[west,south,east,north],rect,this.scaleMin,this.fitScaleLimit(options.maxZoom,(north+south)*.5));
         return result?this.setSceneView(result):this;
     }
     addMarker(el:HTMLElement,coords:Geo){
@@ -357,6 +385,7 @@ export class SchematicMap {
         const l=this.getLayer(id); if(l){l.layout={...l.layout,visibility:value};if(id==='mapped-buildings'&&this.cityVolumeVisibility!==(value!=='none'))this.setCityBuildingsVisible(value!=='none');this.draw();}
     }
     setFeatureState(target:{source:string;id:number|string},data:Record<string,any>){
+        if(target.source==='lines'&&data.selected===false&&this.routeFitTerminals?.lineId===target.id)this.routeFitTerminals=null;
         const key=target.source+':'+target.id;this.states.set(key,{...this.states.get(key),...data});this.draw();
     }
     private state(l:Layer,f:Feature){return this.states.get(l.source+':'+f.id)??{};}
@@ -635,7 +664,7 @@ export class SchematicMap {
         this.paintLabels(ctx,w,h,night,annotationRects);
     }
     private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
-        const viewport={left:9,top:62,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
+        const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
         const candidates:MapLabel[]=[];
         const collect=(key:string,text:string,location:number[],kind:MapLabel['kind'],priority:number,station?:Geo)=>{
             if(!text||!Number.isFinite(location[0])||!Number.isFinite(location[1]))return;
@@ -664,8 +693,10 @@ export class SchematicMap {
         const layer=this.getLayer('stations-points');
         if(layer&&layer.layout?.visibility!=='none')for(const f of this.features(layer)){
             if(f.geometry.type!=='Point')continue;
-            const state=this.state(layer,f);
-            collect('station:'+String(f.id),String(f.properties?.name??''),f.geometry.coordinates,'station-label',state.selected?90:state.hover?80:50,f.geometry.coordinates);
+            const state=this.state(layer,f),coords=f.geometry.coordinates;
+            // Protect only actual named stations at the ends of the fitted service.
+            const terminal=this.routeFitTerminals?.points.some(p=>p[0]===coords[0]&&p[1]===coords[1]);
+            collect('station:'+String(f.id),String(f.properties?.name??''),coords,'station-label',state.selected?90:state.hover?80:terminal?70:50,coords);
         }
         // The first-run plan uses the already bundled starter geometry and names.
         // Proposed stops are display-only: they are not part of station picking.
@@ -678,6 +709,14 @@ export class SchematicMap {
         const relativeRect=(r:DOMRect):LabelBounds=>({left:r.left-canvasBox.left,top:r.top-canvasBox.top,right:r.right-canvasBox.left,bottom:r.bottom-canvasBox.top});
         const obstacles:LabelBounds[]=annotationRects.map(([left,top,right,bottom])=>({left,top,right,bottom}));
         if(zoom.width&&zoom.height)obstacles.push(relativeRect(zoom));
+        if(this.routeFitTerminals){
+            const credit=this.credit.getBoundingClientRect();
+            if(credit.width>6&&credit.height>4){
+                const r=relativeRect(credit);
+                // The label solver supplies a 4×3px gap; 1px is enough next to the source credit.
+                obstacles.push({left:r.left+3,right:r.right-3,top:r.top+2,bottom:r.bottom-2});
+            }
+        }
         const ui=this.host.ownerDocument.getElementById('ui-container');
         // Protect only the visible rectangles of the console, leaving the canvas interactive below them.
         obstacles.push(...this.consoleObstacles(ui));
