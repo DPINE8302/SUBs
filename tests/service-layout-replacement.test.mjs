@@ -5,13 +5,16 @@ import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import {gunzipSync} from 'node:zlib';
 import {blueCorridorLayout} from '../blue-corridor.ts';
+import {arlCorridorLayout} from '../arl-corridor.ts';
+import {connectedStopCount} from '../shared-service.ts';
+import {manualSaveMessage} from '../save-shortcut.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import ts from 'typescript';
 import {stationServiceContext,activeStationService} from '../station-service-context.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {terminalSummary,departureTiming} from '../dispatch-summary.ts';
-import {createDraftWriteGuard,loadDraft,normalizeLayout} from '../scenario-storage.ts';
+import {createDraftWriteGuard,loadDraft,normalizeLayout,MAX_IMPORT_BYTES} from '../scenario-storage.ts';
 import {MAX_FLEET,TRAIN_CREW_PER_HOUR,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize} from '../service-fleet.ts';
 import {TRAIN_PURCHASE,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,emptyRush,rushReport,rushShareText,rushChallengeLine,rushNetworkKey,rushOpeningProgress,rushCapitalAfterBuild} from '../rush-hour.ts';
 import {rushStarterLayout,previewRushSetup} from '../rush-advisor.ts';
@@ -39,14 +42,16 @@ const output=ts.transpile([state,
  part('function payForConstruction(', 'function removePracticeSites('),
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
  part('function selectStationForInspection(', 'function focusStationServiceReturn('),
- part('function loadScenario(', '// --- UI RENDERING'),
+ part('let latestImportSelection=', '// --- UI RENDERING'),
+ part('function setSelectedLine(', 'let driveResult').replace('function setSelectedLine(', 'function selectLineOnMap('),
+ part('function createExpress(', 'function removeExpress(').replace('function createExpress(', 'function addExpressFromService('),
  part('function setPlaying(', 'function setPlayingFromHud('),
  part('function changeFleet(', 'function recordRushResult('),
  part('function renderRush(', 'function prepareRush('),
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
  `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
- 'globalThis.probe={observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={handleImportScenario,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -56,8 +61,10 @@ function sample(fleet,depart,tag,ids=[1]){
   lines:ids.map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[coordA,coordB,coordC]},properties:{id,fleet,interval:depart,cost:0}}))
  });
 }
-function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1}={}){
- const document={activeElement:null},writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
+function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false}={}){
+ const chooserInputs=[],reads=[];
+ const document={activeElement:null,createElement(tag){assert.equal(tag,'input');return {click(){chooserInputs.push(this);}};}};
+ const writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
  let ridership;
  const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push([key,raw]);records.set(key,raw);}};
  const draftApi=rush?rushStorage:{createDraftWriteGuard,loadDraft};
@@ -83,31 +90,35 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1}={})
   },
   querySelectorAll(){return [this.querySelector('button[data-fleet="-1"]'),this.querySelector(plus)];},
  };
- const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
+ const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,MAX_IMPORT_BYTES,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
   simulationWorker:{postMessage:m=>{const packet=JSON.parse(JSON.stringify(m));messages.push(packet);onPost?.(packet);}},
-  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
-  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,
+  stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:expressControls?{getLayer:()=>true,getSource:()=>true,setFeatureState:noop}:null,uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
+  inspectorWatch:'',inspectorTelemetry:null,watchInspector:noop,renderLiveInspector:noop,mode:'none',
+  pendingRetainedFare:undefined,pendingImportedLineRidership:undefined,pendingFittedService:null,
+  document,FileReader:class{readAsText(blob){reads.push(()=>this.onload({target:{result:blob.text}}));}},
   updateDataSource(id,data){if(id==="station-ridership-labels")ridership=data;},refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
-  invalidateTrip:noop,setSelectedLine:noop,updateRidershipVisibility:noop,renderFareComparison:noop,updateFundingDisplay:noop,updateProgressDisplay:noop,
+  invalidateTrip:noop,setSelectedLine(id){if(expressControls)ctx.probe.selectLineOnMap(id);},updateRidershipVisibility:noop,renderFareComparison:noop,updateFundingDisplay:noop,updateProgressDisplay:noop,
   attachLineWorkspaces(_p,stops){stopLabels.push(Array.from(stops,s=>s.label));},showErrorBanner:message=>errors.push(message),
-  createExpress() {throw Error('unexpected express edit');},removeExpress(){throw Error('unexpected express removal');},
+  createExpress(line){assert.equal(expressControls,true,'unexpected express edit');ctx.probe.addExpressFromService(line);},removeExpress(){throw Error('unexpected express removal');},
   requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:rush,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,
   rushStarted:false,rushState:emptyRush(),mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
   rushCard:rush?{dataset:{},querySelector:setupNode}:null,playBtn:{style:{}},pauseBtn:{style:{}},rushPlan:undefined,rushPreparedReplay:undefined,
   rushBaseline:null,rushFirstStudy:null,rushOperations:undefined,rushFinalWaiting:null,rushCompared:false,rushCapitalBudget:budget,
   TRAIN_PURCHASE,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,rushReport,rushShareText,rushChallengeLine,rushNetworkKey,rushCapitalAfterBuild,
   previewRushSetup,rushOpeningProgress,renderArl:noop,matchMedia:()=>({matches:false}),showPanel:noop,
-  connectedStopCount:(stations,line)=>stations.filter(s=>line.geometry.coordinates.some(c=>String(c)===String(s.geometry.coordinates))).length,
+  connectedStopCount,
   connectedTrackCount:l=>Number(l.lines.length>0&&l.stations.length>=2),
   operatingSpend:0,servicePayments:0,transfersDelivered:0,stationOverhead:0,lineAccounts:{},lineRidership:{},serviceCounts:{},
   emptyLineAccount:()=>({revenue:0,support:0,movement:0,crew:0,paidTrips:0}),emptyFareComparison:()=>({}),
   sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{source:'loading'},FARE_PLANS:[],fareCents:()=>120,
   SANDBOX_SERVICE_PAYMENT:1.5,TRAIN_CREW_PER_HOUR,MAX_FLEET,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize,
   escapeHtml:String,serviceName:line=>'Line '+line.id,formatJourneyTime:String,
-  turfDistance:distance,terminalSummary,departureTiming,manualSaveMessage:()=>'',
+  turfDistance:distance,terminalSummary,departureTiming,manualSaveMessage,
  };
  vm.runInNewContext(output,ctx);
- return {...ctx.probe,routeDetailsPanel,document,writes,messages,errors,stopLabels,hydrated,setupNode,lastRidership:()=>ridership,stored:()=>draftApi.loadDraft(storage),node:key=>routeDetailsPanel.querySelector(key)};
+ return {...ctx.probe,routeDetailsPanel,document,writes,messages,errors,stopLabels,hydrated,setupNode,
+  chooseFile(layout){const text=JSON.stringify(layout);ctx.probe.handleImportScenario();chooserInputs.at(-1).onchange({target:{files:[{text,size:Buffer.byteLength(text)}]}});reads.at(-1)();},
+  status:()=>ctx.draftStatus.textContent,lastRidership:()=>ridership,stored:()=>draftApi.loadDraft(storage),node:key=>routeDetailsPanel.querySelector(key)};
 }
 test('a same-ID/same-vertex-count import edits the replacement service even before the worker rerenders',()=>{
  const fx=fixture(),before=sample(2,120,'Before'),after=sample(5,360,'Replacement');
@@ -263,6 +274,80 @@ for(const {fileName} of ts.preProcessFile(workerSource).importedFiles){
 }
 const workerCode=ts.transpile(workerSource.replaceAll('import.meta.url',JSON.stringify(mw.href)),{
  target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,
+});
+test('a real imported Line 0 stays playable but cannot add an express that would reopen as local',async()=>{
+ const blue=blueCorridorLayout(),other=arlCorridorLayout();
+ blue.lines[0].id=blue.lines[0].properties.id=0;
+ for(const s of other.stations){s.id+=6;s.properties.id=s.id;}
+ const incoming={lines:[blue.lines[0],other.lines[0]],stations:[...blue.stations,...other.stations]};
+ let timer,ready,seed=627;
+ const packets=new Map(),packaged=new Promise(resolve=>ready=resolve),math=Object.create(Math);
+ math.random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+ const worker={self:{setInterval(f){timer=f;return 1;},clearInterval(){timer=undefined;},
+  postMessage(m){packets.set(m.type,structuredClone(m));if(m.type==='PLACEMAP_DATA')ready();},
+  async fetch(url){assert.equal(url.protocol,'file:');return new Response(gunzipSync(readFileSync(url)));}},
+  Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>workerDeps.get(n)};
+ vm.runInNewContext(workerCode,worker);
+ const send=(type,payload)=>worker.self.onmessage({data:{type,payload:structuredClone(payload)}});
+ send('SET_CITY',{city:'bangkok'});send('RESTORE_PROGRESS',{simTime:25200,budget:5e9});
+ send('GET_DEMAND_GRID');await packaged;
+ const fx=fixture({expressControls:true,onPost:m=>send(m.type,m.payload)});
+ fx.adopt({lines:[],stations:[]});fx.chooseFile(incoming);
+ assert.equal(fx.status(),'Layout, balance, and clock saved on this device.');
+ assert.deepEqual(fx.stored().layout.lines.map(l=>l.id),[0,1]);
+ const read=selector=>fx.node(selector);
+ read(chooser).value='0';read(chooser).onchange();
+ const action='button[data-express-action]',zero=read(action);
+ assert.equal(zero.disabled,true);
+ assert.match(fx.routeDetailsPanel.markup,/data-express-action aria-describedby="express-add-context">Add express service/);
+ assert.match(fx.routeDetailsPanel.markup,/data-service-pattern id="express-add-context"/);
+ assert.equal(read('[data-service-pattern]').textContent,'Local · Express can’t be saved on Line 0.');
+ fx.setPlaying(true);for(let i=0;i<60;i++)timer();
+ const live=packets.get('TICK').payload;
+ assert.equal(live.simTime,25920);assert.equal(live.services[0].active,4);
+ assert.ok(live.totalRidership>0);assert.ok(live.services[0].recent.length>0);
+ const prior={posts:fx.messages.length,writes:fx.writes.length,timer};
+ zero.onclick();fx.tryExpressParent(0);
+ assert.equal(timer,prior.timer,'the disabled action and direct boundary do not Pause active service');
+ assert.equal(fx.messages.length,prior.posts);assert.equal(fx.writes.length,prior.writes);
+ assert.deepEqual(fx.stored().layout.lines.map(l=>l.id),[0,1]);
+
+ fx.setPlaying(false);
+ const progress=packets.get('CHECKPOINT').payload.progress;
+ fx.setProgress(progress);
+ read(chooser).value='1';read(chooser).onchange();
+ zero.onclick();
+ assert.equal(fx.messages.at(-1).type,'PAUSE','a stale zero-line button cannot edit the selected positive service');
+ const valid=read(action);assert.equal(valid.disabled,false);
+ assert.doesNotMatch(read('[data-service-pattern]').textContent,/can’t be saved/);
+ valid.onclick();
+ assert.equal(fx.messages.at(-1).type,'UPDATE_NETWORK');
+ assert.deepEqual(fx.messages.at(-1).payload.lines.map(l=>[l.id,l.properties.sharedWith??null]),[[0,null],[1,null],[2,1]]);
+ const saved=fx.stored();
+ assert.deepEqual(saved.layout.lines.map(l=>[l.id,l.properties.sharedWith??null]),[[0,null],[1,null],[2,1]]);
+ assert.equal(saved.progress.simTime,progress.simTime);assert.equal(saved.progress.budget,progress.budget);
+ assert.deepEqual(Array.from([0,1,2],id=>packets.get('SERVICE_STATE').payload[id].active),[4,4,2]);
+ assert.equal(timer,undefined,'valid paused Add still does not Run');
+ assert.match(fx.routeDetailsPanel.markup,/>Remove express service</);
+ assert.match(read('[data-service-pattern]').textContent,/Nonstop .* shares Line 1 rails/);
+});
+test('paid Rush Add on Line 0 refuses without changing the exact available capital',()=>{
+ const layout=rushStarterLayout();
+ layout.lines[0].id=layout.lines[0].properties.id=0;
+ const budget=2*TRAIN_PURCHASE;
+ const fx=fixture({rush:true,budget,initialLayout:layout,expressControls:true});
+ fx.adopt(fx.hydrated.layout);
+ const picker=fx.node(chooser);
+ picker.value='0';picker.onchange();
+ const button=fx.node('button[data-express-action]');
+ assert.equal(button.disabled,true);
+ assert.match(fx.routeDetailsPanel.markup,/data-express-action aria-describedby="express-add-context">Add express · \$36M/);
+ assert.equal(fx.node('[data-service-pattern]').textContent,'Local · Express can’t be saved on Line 0.');
+ button.onclick();fx.tryExpressParent(0);
+ assert.deepEqual(fx.messages,[],'a disabled paid action never pauses, charges, or replaces Worker data');
+ assert.deepEqual(fx.writes,[]);
+ assert.equal(fx.stored().progress.budget,budget);
+ assert.deepEqual(fx.stored().layout.lines.map(l=>l.id),[0]);
 });
 function fixedRush(budget,target){
  const old=rushStarterLayout();

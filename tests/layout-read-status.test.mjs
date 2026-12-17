@@ -17,7 +17,7 @@ const good={text:exported,size:Buffer.byteLength(exported)};
 
 function fixture(mode='sandbox'){
     const clicks=[],pending=[],notes=[],applied=[],reads=[];
-    const ctx={MAX_IMPORT_BYTES,normalizeLayout,ARL_MODE:mode==='arl',CAREER_MODE:mode==='career',NYC_MODE:mode==='nyc',
+    const ctx={MAX_IMPORT_BYTES,normalizeLayout,ARL_MODE:mode==='arl',CAREER_MODE:mode==='career',NYC_MODE:mode==='nyc',suppressSave:false,
         draftStatus:{set textContent(value){notes.push(value);}},
         document:{createElement(tag){assert.equal(tag,'input');return {click(){clicks.push(this);}};}},
         loadScenario(layout){applied.push(layout);},
