@@ -279,6 +279,10 @@ export class SchematicMap {
         set.add(callback);
     }
     off(event:string,callback:(event:any)=>void){this.listeners.get(event)?.delete(callback);}
+    invalidateCapturedTap(){
+        // Only the old click intent is invalid. Captured pointers still own pan/orbit/pinch.
+        this.tapFrame=undefined;
+    }
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
     private emit(event:string,input:XY){
         const tool=this.host.ownerDocument.getElementById('ui-container')?.dataset.tool;

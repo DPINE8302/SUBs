@@ -11,14 +11,14 @@ const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.Scr
 const names=['renderFareComparison','formatLedger','formatNumber'];
 const render=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).join('\n'),
     {target:ts.ScriptTarget.ES2022}));
-function table(estimateFare){
+function table(estimateFare,NYC_MODE=true){
     const sample={textContent:''},rows=FARE_PLANS.map(({cents})=>({cents,share:{textContent:''},gross:{textContent:''}}));
     const container={querySelector(key){
         if(key==='[data-fare-samples]')return sample;
         const row=rows.find(r=>key===`[data-fare-option="${r.cents}"]`);
         return {querySelector:selector=>selector==='td'?row.share:row.gross};
     }};
-    const view={FARE_PLANS,estimateFare};vm.createContext(view);render.runInContext(view);view.renderFareComparison(container);
+    const view={FARE_PLANS,estimateFare,NYC_MODE};vm.createContext(view);render.runInContext(view);view.renderFareComparison(container);
     return {sample:sample.textContent,rows:rows.map(r=>[r.cents,r.share.textContent,r.gross.textContent])};
 }
 
@@ -30,6 +30,18 @@ test('actual NYC L+6 compares the same modeled trips at every fare while collect
     assert.equal(final.fareComparison.samples,Object.values(final.sandboxModes).reduce((a,b)=>a+b,0));
     assert.deepEqual(final.sandboxModes,{rail:795,car:5844,walk:1205});
     assert.ok(checkpoints[75].fareComparison.samples>0);
+    assert.equal(checkpoints[1].fareComparison.samples,53);
+    assert.equal(checkpoints[1].totalRidership,0);
+    assert.equal(checkpoints[1].fareReceipts,0);
+    const earlyTable=table(checkpoints[1].fareComparison);
+    assert.match(earlyTable.sample,/53 modeled trip attempts.*not actual sales or profit/);
+    assert.deepEqual(earlyTable.rows.map(row=>row[2]),['$5.66','$9.06','$9.06']);
+    const heading=app.match(/<th>Choose rail<\/th><th>\$\{([^}]*)\}<\/th>/)?.[1];
+    assert.ok(heading);
+    assert.equal(vm.runInNewContext(heading,{NYC_MODE:true}),'Est. gross / 100 attempts');
+    assert.equal(vm.runInNewContext(heading,{NYC_MODE:false}),'Gross / 100 trips');
+    assert.equal(table(checkpoints[1].fareComparison,false).sample,
+        '53 modeled trips tested at all three prices. Capacity and running costs are not included here.');
     assert.equal(checkpoints[75].fareCents,60);
     assert.equal(final.fareCents,240);
     assert.equal(final.totalRidership,360);
@@ -38,7 +50,7 @@ test('actual NYC L+6 compares the same modeled trips at every fare while collect
     assert.equal(scoring.scored,expected.samples+scoring.withRail/3*2);
     assert.ok(scoring.withRail/3<expected.samples);
     assert.deepEqual(table(final.fareComparison),{
-        sample:'7,844 modeled trips tested at all three prices. Capacity and running costs are not included here.',
+        sample:'7,844 modeled trip attempts compared at all three fares, including attempts without a rail route. Gross is estimated fare revenue, not actual sales or profit. Capacity limits and running costs are excluded.',
         rows:[[60,'12.4%','$7.46'],[120,'10.6%','$12.77'],[240,'7.9%','$18.91']],
     });
 });
