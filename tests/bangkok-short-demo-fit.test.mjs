@@ -92,7 +92,7 @@ function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experienc
     const ctx={CityCamera,fitGroundBox,fitGroundPoints,schematicScaleForZoom,corridorMetrics,speedPath,trackPath,
         CITY:CITY_PROFILES.bangkok,STARTER_LOCAL_TRAINS,maplibregl:maplibre,document,uiContainer,matchMedia,
         HTMLButtonElement:Button,getComputedStyle:document.defaultView.getComputedStyle,demoButton:null,expressDemoButton:null,
-        pendingCareerStop:undefined,pendingArlOpeningCamera:null,NYC_MODE:false,CAREER_MODE:experience==='career',RUSH_MODE:experience==='rush',ARL_MODE:experience==='arl',
+        pendingCareerStop:undefined,pendingArlOpeningCamera:null,earlyArlRun:null,NYC_MODE:false,CAREER_MODE:experience==='career',RUSH_MODE:experience==='rush',ARL_MODE:experience==='arl',
         rushState:{done:false},arlState:{done:false},rushStarted:experience==='rush',rushCapitalBudget:5e9,
         rushCapitalAfterBuild:(money,cost)=>money-cost,rushOpeningProgress:money=>({...startProgress,budget:money}),prepareRush:noop,
         panelOpen:true,leftPanelMode:'construction',mode:'none',isPlaying:false,simulationRevision:1,

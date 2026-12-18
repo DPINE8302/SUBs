@@ -121,7 +121,8 @@ export function platformFootprint(cam:CityCamera,anchor:Pair,heading:number,sele
     return {top,base,a,b};
 }
 export const STATION_DOT_CORE_RADIUS=4.6;
-export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor:Pair,heading:number,night:boolean,selected:boolean,lengthM=102){
+export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor:Pair,heading:number,night:boolean,selected:boolean,lengthM=102,
+                              paintedTop?:(top:readonly XY[])=>void){
     const footprint=platformFootprint(cam,anchor,heading,selected,lengthM);
     if(!footprint)return false;
     const {top,base,a,b}=footprint;
@@ -129,5 +130,6 @@ export function paintPlatform(ctx:CanvasRenderingContext2D,cam:CityCamera,anchor
     if(cam.sp)for(let i=0;i<4;i++)poly([top[i],top[(i+1)%4],base[(i+1)%4],base[i]],night?'#4976a7bb':'#4976a3b8');
     poly(top,selected?'#8fc9fdcb':night?'#7fa8edab':'#90b8e7bd',night?'#c1d9ff':'#597ba4');
     ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=1;ctx.strokeStyle=night?'#e4eaff':'#eef6ff';ctx.stroke();
+    paintedTop?.(top);
     return true;
 }

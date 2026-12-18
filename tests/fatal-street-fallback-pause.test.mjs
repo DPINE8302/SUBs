@@ -39,7 +39,7 @@ const code=ts.transpile([
     cut(app,'async function reloadMap(', 'function showMapUnavailable('),
     cut(app,'function showMapUnavailable(','async function loadPublicBasemap('),
     cut(app,'async function loadPublicBasemap(', 'function initSimulationWorker('),
-    cut(app,'function setPlaying(play: boolean) {','function handleHudPlaybackKey('),
+    cut(app,'function setPlaying(','function handleHudPlaybackKey('),
     ...app.match(/^    (?:play|pause)Btn\.onclick = .*;$/gm),
     cut(app,'function showPanel(','function selectStationForInspection('),
     cut(app,'function currentLayout(','function showStarterSaveReceipt('),
@@ -131,7 +131,7 @@ async function play(city,{condition='fatal',career=false,protectedMode='',mapped
     root.dataset.mapReady=condition==='unready'||atlas&&condition==='cold'?'false':'true';
     const noop=()=>{},ctx={map:condition==='cold'||toStreet?undefined:street,street,mapGeneration:1,pendingMapView:null,preferredBasemapLoaded:true,
         trackAnchorCue:undefined,streetRendererHost:{remove(){}},uiContainer:root,CITY:CITY_PROFILES[city],NYC_MODE:city==='new-york',
-        RUSH_MODE:protectedMode==='rush',ARL_MODE:protectedMode==='arl',CAREER_MODE:career,
+        RUSH_MODE:protectedMode==='rush',ARL_MODE:protectedMode==='arl',CAREER_MODE:career,earlyArlRun:null,
         document:{body:root,get activeElement(){return focus;},querySelector:q=>q==='#map'?host:(atlas==='modal'||toStreet==='modal')&&q.includes('dialog[open]')?pane:null,
             getElementById:id=>id==='map'?host:id==='style-url-input'?styleInput:id==='access-token-input'?tokenInput:root.byId(id),
             createElement:tag=>new Node(tag),addEventListener:(e,fn)=>{if(e==='keydown')key=fn;}},

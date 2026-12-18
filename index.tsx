@@ -2187,7 +2187,7 @@ function addPlaybackControls(hud:HTMLElement){
     });
 }
 
-function setPlaying(play: boolean) {
+function setPlaying(play: boolean,arlStart?:{event:MouseEvent|KeyboardEvent;control:HTMLButtonElement}) {
     if (play && ((RUSH_MODE&&rushState.done)||(ARL_MODE&&arlState.done))) return;
     if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
         setLeftPanelMode('construction');
@@ -2213,6 +2213,18 @@ function setPlaying(play: boolean) {
     if(arlOpening)pendingArlOpeningCamera=null;
     const ownsArlOpening=arlOpening&&panelOpen&&leftPanelMode==='construction'&&mode==='none'&&
         selectedStationId===null&&selectedLineId===null&&simulationProgress.simTime===ARL_START;
+    if(ARL_MODE&&play&&!isPlaying&&earlyArlRun===undefined){
+        earlyArlRun=null;
+        const route=lines.features[0];
+        if(arlStart?.event.isTrusted&&arlStart.event.currentTarget===arlStart.control&&
+            visibleLayerControl(arlStart.control)&&getComputedStyle(arlStart.control).visibility==='visible'&&
+            !map&&!arlMapOpened&&!ordinaryResetComplete&&uiContainer.dataset.mapReady==='false'&&
+            !pendingMapView&&matchMedia('(max-width:700px)').matches&&panelOpen&&leftPanelMode==='construction'&&mode==='none'&&
+            simulationProgress.simTime===ARL_START&&selectedStationId===null&&selectedLineId===null&&
+            simulationWorker&&route&&lines.features.length===1&&stations.features.length===8&&
+            !document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])'))
+            earlyArlRun={generation:mapGeneration,worker:simulationWorker,revision:simulationRevision,route,stops:stations.features};
+    }else if(ARL_MODE&&!play&&earlyArlRun)earlyArlRun=null;
     if(ARL_MODE&&play)arlHudPauseHandoff=false;
     isPlaying = play;
     const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
@@ -2242,7 +2254,7 @@ function setPlayingFromHud(play:boolean,event:MouseEvent|KeyboardEvent){
     const handoff=event.currentTarget===from&&document.activeElement===from&&
         (RUSH_MODE?rushKeyboard&&visibleLayerControl(from)&&getComputedStyle(from).visibility==='visible':!ARL_MODE||compactReplay);
     const wasPlaying=isPlaying;
-    setPlaying(play);
+    setPlaying(play,ARL_MODE&&play?{event,control:from}:undefined);
     if(!handoff||isPlaying===wasPlaying||from.style.display!=='none')return;
     const active=document.activeElement;
     // The browser may already have blurred the hidden button; respect any other focus.
@@ -3541,16 +3553,21 @@ function prepareRush(replay=false){
 }
 type ArlOpeningCamera={scene:SchematicMap;canvas:HTMLCanvasElement;source:ReturnType<SchematicMap['getSource']>;
     revision:number;view:NonNullable<ReturnType<typeof captureMapView>>;route:Feature<LineString>;stops:Feature<Point>[]};
+type EarlyArlRun={generation:number;worker:Worker;revision:number;route:Feature<LineString>;stops:Feature<Point>[]};
 let arlMapOpened=false,pendingArlOpeningCamera:ArlOpeningCamera|null=null;
+// Undefined before the first Run; null once that opportunity is declined or consumed.
+let earlyArlRun:EarlyArlRun|null|undefined;
 
-function fitArlOpeningMap(scene:typeof map){
+function fitArlOpeningMap(scene:typeof map,early?:EarlyArlRun|null){
     const route=lines.features[0],points=route.geometry.coordinates;
     const bounds=new maplibregl.LngLatBounds();
     for(const point of points)bounds.extend(point as [number,number]);
     const phone=matchMedia('(max-width:700px)').matches;
     const padding=phone?{top:95,bottom:380,left:24,right:28}:{top:95,bottom:110,left:355,right:72};
-    const eligible=!arlMapOpened&&!pendingMapView&&phone&&scene instanceof SchematicMap&&
-        panelOpen&&leftPanelMode==='construction'&&!isPlaying&&simulationProgress.simTime===ARL_START;
+    const firstSimple=!arlMapOpened&&!pendingMapView&&phone&&scene instanceof SchematicMap;
+    const late=firstSimple&&early&&isPlaying&&!arlState.done&&!ordinaryResetComplete&&early.worker===simulationWorker&&
+        early.revision===simulationRevision&&early.route===route&&early.stops===stations.features;
+    const eligible=firstSimple&&(late||panelOpen&&leftPanelMode==='construction'&&!isPlaying&&simulationProgress.simTime===ARL_START);
     arlMapOpened=true;
     if(scene instanceof SchematicMap){
         const source=scene.getSource('lines'),canvas=scene.getCanvas();
@@ -3565,7 +3582,11 @@ function fitArlOpeningMap(scene:typeof map){
         const {x,y}=scene.project(point);
         return x>=padding.left&&x<=canvas.clientWidth-padding.right&&y>=padding.top&&y<=canvas.clientHeight-padding.bottom;
     });
-    if(!alreadyFramed)pendingArlOpeningCamera={scene,canvas,source,revision:simulationRevision,view:openingView,route,stops:stations.features};
+    if(!alreadyFramed){
+        const opening={scene,canvas,source,revision:simulationRevision,view:openingView,route,stops:stations.features};
+        if(late)revealArlOpeningAfterRun(opening);
+        else pendingArlOpeningCamera=opening;
+    }
 }
 
 function revealArlOpeningAfterRun(opening:ArlOpeningCamera){
@@ -3672,8 +3693,9 @@ function createArlPanel(){
     replayButton.onclick=event=>{
         const handoff=event?.isTrusted&&event.detail===0&&event.currentTarget===replayButton&&document.activeElement===replayButton
             &&panelOpen&&leftPanelMode==='construction'&&!isPlaying;
+        const firstStart=!arlState.done&&!isPlaying&&event?{event,control:replayButton}:undefined;
         if(arlState.done)prepareArl();
-        setPlaying(!isPlaying);
+        setPlaying(!isPlaying,firstStart);
         if(!handoff||!isPlaying||panelOpen||!leftPanelContainer.hidden||!leftPanelContainer.inert)return;
         const active=document.activeElement;
         // Compact playback closes this card. Do not reclaim focus moved elsewhere while starting.
@@ -5885,7 +5907,7 @@ function restoreRendererContext(){
         tilt.textContent=enabled?'2D':'3D';tilt.setAttribute('aria-pressed',String(enabled));
     }
 }
-function initializeLayers(keepCapturedJourney=false) {
+function initializeLayers(keepCapturedJourney=false,earlyRun?:EarlyArlRun|null) {
     if (!map || map.getSource('lines')) return;
     const scene=map;
     // Source replacement during a style reload must not recenter the current viewport either.
@@ -5906,7 +5928,7 @@ function initializeLayers(keepCapturedJourney=false) {
     if(saveNow)saveNow.disabled=false;
     renderFirstService();
     if(NYC_MODE&&lines.features.length)fitCityCorridor();
-    if(ARL_MODE&&lines.features.length)fitArlOpeningMap(scene);
+    if(ARL_MODE&&lines.features.length)fitArlOpeningMap(scene,earlyRun);
     if(RUSH_MODE){
         const bounds=new maplibregl.LngLatBounds();
         for(const stop of CORRIDOR)bounds.extend(stop.coords as [number,number]);
@@ -5945,6 +5967,9 @@ function startSchematic(previousStreet?:maplibregl.Map,replacementFailure?:Pendi
     const ownedReplacementLoss=!!replacementFailure&&replacementFailure.generation===mapGeneration&&replacementFailure.renderer===map&&
         replacementFailure.worker===simulationWorker&&!ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE&&
         uiContainer.dataset.mapReady==='false';
+    // An inserted native renderer could already own user camera input; only a direct first Canvas is eligible.
+    const earlyRun=ARL_MODE&&earlyArlRun&&!map&&earlyArlRun.generation===mapGeneration?earlyArlRun:null;
+    if(ARL_MODE&&earlyArlRun)earlyArlRun=null;
     const generation=++mapGeneration;
     if (map instanceof SchematicMap) return;
     const tileWorkerStillOwned=()=>!readyTileWorker||readyTileWorker===simulationWorker&&!ordinaryResetComplete;
@@ -6001,7 +6026,7 @@ function startSchematic(previousStreet?:maplibregl.Map,replacementFailure?:Pendi
             if(control.textContent!==action)control.textContent=action;
             if(control.getAttribute('aria-pressed')!==pressed)control.setAttribute('aria-pressed',pressed);
         });
-        initializeLayers();
+        initializeLayers(false,earlyRun);
         if(!continuingView&&NYC_MODE&&matchMedia('(min-width:901px)').matches&&map.setSceneView){
             map.setSceneView(lines.features.length?{pitch:40,bearing:0}:
                 {center:[-73.9903,40.735],zoomScale:57000,pitch:45,bearing:-19});
