@@ -62,8 +62,7 @@ const lifecycle=ts.transpile([
     part('    const comparisonFocus=panelOpen&&leftPanelMode', '    const at=(point:Point|null)'),
     part('    const currentOrdinaryRoadPins=', '    const example=demoCoordinates'),
     'witness.render(resultHtml+'+JSON.stringify(clearMarkup+endpointFindMarkup)+');',clearBinding,
-    part("    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');", "    const walking=container.querySelector<HTMLButtonElement>('[data-compare-walk]');"),
-    part("    const toggle=container.querySelector<HTMLButtonElement>('[data-toggle-driving]');", '    const alternativeFit='),
+    part("    const compare=container.querySelector<HTMLButtonElement>('[data-compare-driving]');", '    const alternativeFit='),
     part('        const active=document.activeElement;\n        if(comparisonFocus', '        if(refreshFrom?.isConnected'),
     '}',
     'function receive(type,payload){if(false){',
@@ -168,6 +167,152 @@ test('a real positive Manhattan L trip still redraws its rail, road and walk ind
     f.hideTripMap();f.resumeTripView();
     assert.deepEqual(f.counts(),{rail:1,road:1,walk:1});
     assert.equal(f.requests.length,0);
+});
+
+test('Bangkok Sandbox exposes the existing exact walking comparison, independently of road and rail',{timeout:12000},async()=>{
+    const network=blueCorridorLayout(),go=engine('bangkok',network);
+    const pins=[3,4,5].map(i=>network.stations[i].geometry.coordinates);
+    const walkButton='[data-compare-walk]',driveButton='[data-compare-driving]';
+    const showWalk='[data-toggle-fullwalk]',showDrive='[data-toggle-driving]';
+    const ready=(origin,destination)=>go('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{origin,destination,request:20,dispatchRevision:0});
+    const prepare=async(origin,destination)=>{
+        const journey=await ready(origin,destination);
+        const f=view({city:'bangkok',origin,destination,journey,lines:network.lines,stations:network.stations});
+        f.resumeTripView();return f;
+    };
+    for(const reverse of [false,true]){
+        const origin=pins[reverse?1:0],destination=pins[reverse?0:1];
+        const f=await prepare(origin,destination);
+        assert.match(f.witness.html,/WALKING · BANGKOK/);
+        assert.deepEqual(f.requests,[],'mount alone does not start a walking comparison');
+        assert.deepEqual(f.counts(),{rail:1,road:0,walk:0});
+        f.controls.get(walkButton).focus();f.controls.get(walkButton).onclick();
+        assert.match(f.controls.get(walkButton).attrs,/aria-disabled="true"/);
+        assert.equal(f.document.activeElement,f.controls.get(walkButton));
+        f.controls.get(driveButton).focus();f.controls.get(driveButton).onclick();
+        assert.deepEqual(f.requests.map(x=>x.type),['PLAN_FULL_WALK','PLAN_DRIVE']);
+        for(const {payload} of f.requests){
+            assert.deepEqual(JSON.parse(JSON.stringify(payload.origin)),origin);
+            assert.deepEqual(JSON.parse(JSON.stringify(payload.destination)),destination);
+        }
+        const [walk,drive]=await Promise.all([
+            go('PLAN_FULL_WALK','FULL_WALK_RESULT',f.requests[0].payload),
+            go('PLAN_DRIVE','DRIVE_PLAN_RESULT',f.requests[1].payload),
+        ]);
+        assert.equal(walk.walk.state,'routed');
+        assert.equal(walk.walk.coords.length,133);
+        assert.ok(Math.abs(walk.walk.meters-2746.03009)<.001);
+        assert.ok(Math.abs(drive.road.meters-(reverse?3109.07348:3921.10972))<.001);
+        if(reverse){
+            f.receive('DRIVE_PLAN_RESULT',drive);assert.equal(f.document.activeElement,f.controls.get(showDrive));
+            const foreign={isConnected:true,label:'Layers'};f.document.activeElement=foreign;
+            f.receive('FULL_WALK_RESULT',walk);assert.equal(f.document.activeElement,foreign);
+        }else{
+            f.receive('FULL_WALK_RESULT',walk);assert.equal(f.document.activeElement,f.controls.get(driveButton),'walking does not steal the pending road control');
+            f.receive('DRIVE_PLAN_RESULT',drive);assert.equal(f.document.activeElement,f.controls.get(showDrive));
+        }
+        assert.match(f.witness.html,/2\.75 km on mapped paths/);
+        assert.deepEqual(f.counts(),{rail:1,road:0,walk:0},'neither accepted alternative draws until deliberately shown');
+        f.controls.get(showDrive).onclick();f.controls.get(showWalk).onclick();
+        assert.deepEqual(f.counts(),{rail:1,road:1,walk:1});
+        assert.strictEqual(f.layers['journey-full-walk'][0].geometry.coordinates,walk.walk.coords);
+        assert.strictEqual(f.layers['journey-road'][0].geometry.coordinates,drive.road.coords);
+        f.hideTripMap();f.resumeTripView();
+        assert.deepEqual(f.counts(),{rail:1,road:1,walk:1});assert.equal(f.requests.length,2);
+    }
+    const f=await prepare(pins[0],pins[1]);f.controls.get(walkButton).onclick();
+    const old=await go('PLAN_FULL_WALK','FULL_WALK_RESULT',f.requests[0].payload);
+    f.ctx.journeyDestination={coordinates:pins[2]};f.planJourney();f.resumeTripView();
+    f.receive('FULL_WALK_RESULT',old);
+    assert.equal(f.ctx.fullWalk,undefined);assert.equal(f.counts().walk,0);
+    const {type,payload}=f.requests.at(-1);
+    const next=await go(type,'JOURNEY_PLAN_RESULT',payload);
+    f.receive('JOURNEY_PLAN_RESULT',next);f.controls.get(walkButton).onclick();
+    const outside=await go('PLAN_FULL_WALK','FULL_WALK_RESULT',f.requests.at(-1).payload);
+    assert.equal(outside.walk.state,'uncovered');f.receive('FULL_WALK_RESULT',outside);
+    assert.match(f.witness.html,/outside the walk graph or far from a mapped path/);
+    assert.equal(f.controls.has(showWalk),false);assert.equal(f.counts().walk,0);
+    assert.ok(f.ctx.journeyResult.route,'Tha Phra rail stays usable even with no covered full walk');
+
+    for(const flag of ['CAREER_MODE','RUSH_MODE','ARL_MODE']){
+        const controlled=await prepare(pins[0],pins[1]);
+        controlled.ctx[flag]=true;controlled.resumeTripView();
+        assert.equal(controlled.controls.has(walkButton),false,flag);
+        assert.deepEqual(controlled.requests,[]);
+    }
+});
+
+test('an actual sibling graph reply preserves only the equivalent focused walking or driving toggle',{timeout:15000},async()=>{
+    const selector=(kind,type)=>kind==='drive'?
+        (type==='toggle'?'[data-toggle-driving]':'[data-compare-driving]'):
+        (type==='toggle'?'[data-toggle-fullwalk]':'[data-compare-walk]');
+    const command=kind=>kind==='drive'?'PLAN_DRIVE':'PLAN_FULL_WALK';
+    const replyType=kind=>kind==='drive'?'DRIVE_PLAN_RESULT':'FULL_WALK_RESULT';
+    for(const city of ['new-york','bangkok']){
+        const ny=city==='new-york',network=ny?nycCorridorLayout():blueCorridorLayout();
+        const origin=network.stations[ny?0:3].geometry.coordinates,destination=network.stations[ny?2:4].geometry.coordinates;
+        const go=engine(city,network),journey=await go('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{origin,destination,request:20,dispatchRevision:0});
+        assert.ok(journey.route);
+        for(const first of ['drive','walk']){
+            const second=first==='drive'?'walk':'drive',toggle=selector(first,'toggle');
+            const prepare=()=>{
+                const f=view({city,origin,destination,journey,lines:network.lines,stations:network.stations});
+                f.resumeTripView();
+                f.controls.get(selector(second,'compare')).onclick();
+                f.controls.get(selector(first,'compare')).focus();
+                f.controls.get(selector(first,'compare')).onclick();
+                return f;
+            };
+            const source=prepare();
+            const packet=kind=>go(command(kind),replyType(kind),source.requests.find(r=>r.type===command(kind)).payload);
+            const [x,y]=await Promise.all([packet(first),packet(second)]);
+            assert.equal((x.road??x.walk).state,'routed');
+            assert.equal((y.road??y.walk).state,'routed');
+            for(const variant of ['Show','Hide','external','external during draw','body','hidden original','hidden replacement','new pins','closed','other workspace']){
+                const f=prepare(),message=city+' '+first+' '+variant;
+                f.receive(replyType(first),x);
+                let owned=f.controls.get(toggle);
+                assert.equal(f.document.activeElement,owned,message);
+                if(variant==='Hide'){owned.onclick();owned=f.controls.get(toggle);assert.match(owned.label,/^Hide /);}
+                const foreign={isConnected:true,label:'Layers'};
+                if(variant==='external'||variant==='closed'||variant==='other workspace'||variant==='new pins')f.document.activeElement=foreign;
+                if(variant==='external during draw')f.witness.acquireFocus=foreign;
+                if(variant==='body')f.document.activeElement=f.document.body;
+                if(variant==='hidden original')owned.hidden=true;
+                if(variant==='hidden replacement')f.witness.hideEndpoint=toggle;
+                if(variant==='closed')f.ctx.panelOpen=false;
+                if(variant==='other workspace')f.ctx.leftPanelMode='construction';
+                if(variant==='new pins'){
+                    f.ctx.journeyDestination={coordinates:[destination[0]+.001,destination[1]]};
+                    f.planJourney();f.resumeTripView();
+                }
+                const before=f.counts();
+                const beforeRequests=f.requests.map(m=>JSON.stringify(m));
+                const beforeFocusCalls=f.focus.length;
+                f.receive(replyType(second),y);
+                assert.deepEqual(f.counts(),before,message+' overlays');
+                assert.deepEqual(f.requests.map(m=>JSON.stringify(m)),beforeRequests,message+' calls');
+                if(variant==='Show'||variant==='Hide'){
+                    const now=f.controls.get(toggle);
+                    assert.equal(owned.isConnected,false,message);
+                    assert.notStrictEqual(now,owned,message);
+                    assert.equal(now.label,owned.label,message);
+                    assert.strictEqual(f.document.activeElement,now,message);
+                    assert.deepEqual({...now.focusOpts},{preventScroll:true},message);
+                    assert.equal(f.focus.length,beforeFocusCalls+1,message);
+                }else if(variant==='body'){
+                    // Without a sibling owner the original first-result
+                    // handoff still chooses its own newly available toggle.
+                    assert.strictEqual(f.document.activeElement,f.controls.get(selector(second,'toggle')),message);
+                    assert.equal(f.focus.length,beforeFocusCalls+1,message);
+                }else{
+                    const elsewhere=['external','external during draw','closed','new pins','other workspace'].includes(variant);
+                    assert.strictEqual(f.document.activeElement,elsewhere?foreign:f.document.body,message);
+                    assert.equal(f.focus.length,beforeFocusCalls,message+' did not move focus');
+                }
+            }
+        }
+    }
 });
 
 // The real renderer lifecycle creates fresh sources; only its DOM/renderer surfaces are inert.
@@ -1325,7 +1470,7 @@ function mountRefresh(city,network,result,{origin,destination,demoCoordinates=[]
         tripRefreshFocus:null,driveResult:undefined,drivePending:false,driveVisible:false,fullWalk:undefined,fullWalkPending:false,
         fullWalkVisible:false,groundPair:origin&&destination?JSON.stringify([city,origin,destination]):undefined,groundRequest:0,roadRequest:undefined,walkRequest:undefined,
         panelOpen:true,leftPanelMode:'journey-planner',mode:'none',ACTIVE_CITY:city,CITY:CITY_PROFILES[city],demoCoordinates,
-        NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,WALK_SPEED_MPS:1.4,simulationProgress:{simTime:25200},isPlaying:false,
+        NYC_MODE:city==='new-york',CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,WALK_SPEED_MPS:1.4,simulationProgress:{simTime:25200},isPlaying:false,
         elapsedEstimate:()=>'',timingExplanation:()=>null,mappedRouteBadge:()=>null,planReply,fitJourney(){},
         SchematicMap:class {},map:{},getComputedStyle:el=>({visibility:el.hidden?'hidden':'visible'}),
         visibleLayerControl:el=>el.isConnected&&!el.hidden&&!el.disabled,simulationWorker:{postMessage:p=>posts.push(structuredClone(p))},

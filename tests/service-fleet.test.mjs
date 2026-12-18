@@ -51,8 +51,11 @@ function harness(seed=627, onClock=()=>{}, fetch, events={}) {
         const bound=transferBound.createRailTransferBound(...args);
         return (a,b)=>{const possible=bound(a,b);events.bound(a,b,possible);return possible;};
     }}:transferBound;
-    const timetableModules=events.timetable?{...timetable,chooseTimetableJourney:(...args)=>{
-        events.timetable(args);return timetable.chooseTimetableJourney(...args);
+    const timetableModules=events.timetable||events.components?{...timetable,chooseTimetableJourney:(...args)=>{
+        events.timetable?.(args);return timetable.chooseTimetableJourney(...args);
+    },forecastCallComponents:(...args)=>{
+        const result=timetable.forecastCallComponents(...args);events.components?.(result);
+        return result;
     }}:timetable;
     const walkModules=events.walk?{...walk,WalkGraph:class extends walk.WalkGraph{
         plan(...args){events.walk(args);return super.plan(...args);}
@@ -1619,7 +1622,7 @@ function mappedManualScenario(test,n){
 }
 function mappedManualHarness(test,{available=true,hold=false,careerMode=false}={}){
     const body=gunzipSync(readFileSync(new URL('../assets/'+test.asset,import.meta.url))),feed=Promise.withResolvers();
-    const walks=[],searches=[],rail=[],bounds=[],fetches=[],received=new Map();
+    const walks=[],searches=[],rail=[],bounds=[],components=[],fetches=[],received=new Map();
     const w=harness(627,undefined,async url=>{
         const basename=url.pathname.split('/').at(-1);
         if(basename!==test.asset.split('/').at(-1))return new Response('',{status:503});
@@ -1629,7 +1632,7 @@ function mappedManualHarness(test,{available=true,hold=false,careerMode=false}={
     },{walk:args=>walks.push({reverse:args[2],count:args[1].length,limit:args[3]}),
         accessible:args=>searches.push(args.slice(0,2).map(points=>Array.from(points,p=>p.id))),
         timetable:args=>rail.push(args.slice(0,2)),nominal:args=>rail.push(args.slice(0,2)),clock:args=>rail.push(args.slice(0,2)),
-        bound:(a,b,possible)=>bounds.push([a,b,possible]),
+        bound:(a,b,possible)=>bounds.push([a,b,possible]),components:map=>components.push(map),
         message:({type,payload})=>{
             if(type==='JOURNEY_PLAN_RESULT'){const done=received.get(payload.request);received.delete(payload.request);done?.(payload);}
         }});
@@ -1638,7 +1641,7 @@ function mappedManualHarness(test,{available=true,hold=false,careerMode=false}={
     const query=(origin,destination,request,dispatchRevision=1)=>new Promise(resolve=>{
         received.set(request,resolve);w.send('PLAN_JOURNEY',{origin,destination,request,dispatchRevision});
     });
-    return {w,walks,searches,rail,bounds,fetches,query,feed,body};
+    return {w,walks,searches,rail,bounds,components,fetches,query,feed,body};
 }
 const legIds=packet=>Array.from(packet.route?.legs??[],leg=>[leg.lineId,leg.fromStationId,leg.toStationId,leg.transferTime]);
 const walkCounts=(w,reverse)=>w.walks.filter(x=>x.reverse===reverse).map(x=>x.count);
@@ -1786,20 +1789,41 @@ for(const city of mappedManualCases)test(city.city+' ordinary manual widening re
     // game hours. The topology bound therefore cannot itself limit the work.
     const bends=city.city==='new-york'?[[-74.02,40.694],[-73.94,40.76]]:[[100.48,13.725],[100.548,13.759]];
     const joined=[...a,...Array.from({length:100},(_,i)=>bends[i%2]),...b];
-    w.send('UPDATE_NETWORK',{...normalizeLayout({
+    const folded=normalizeLayout({
         lines:[{...manualRail(1,joined),properties:{id:1,interval:600,fleet:1}}],
         stations:[...a.map((p,i)=>mappedManualStation(i+1,p)),...b.map((p,i)=>mappedManualStation(i+30,p))],
-    }),revision:216});
+    });
+    assert.equal(model.components.length,0,'no index was necessary for Auto');
+    w.send('UPDATE_NETWORK',{...folded,revision:216});
+    assert.equal(model.components.length,0,'index is not built at network setup');
     model.walks.length=model.searches.length=model.rail.length=model.bounds.length=0;
     const declined=await model.query(city.origin,destination,727);
     assert.equal(declined.route,undefined);
     assert.equal(declined.reason,'No rail trip found in the limited station search. Try moving a pin closer to a served station.');
     assert.deepEqual(walkCounts(model,false),[4,12]);assert.deepEqual(walkCounts(model,true),[4,12]);
-    assert.equal(model.rail.length,18,'16 initial genuine finite timetable searches plus two new eligible pairs');
-    assert.equal(model.bounds.length,21,'no extra topology scanning after an eligible third pair was skipped');
+    assert.equal(model.rail.length,0,'separate current forecast calls rule out all 18 finite queries without weakening the exact solver');
+    assert.equal(model.bounds.length,21,'physical topology checks and bounded follow-on pair count stay the same');
     assert.ok(model.bounds.every(([, ,possible])=>possible));
+    assert.equal(model.components.length,1);
+    const component=model.components[0];
+    assert.notEqual(component.get(1),component.get(30));
+    const repeat=await model.query(city.origin,destination,728);
+    assert.equal(repeat.reason,declined.reason);assert.equal(model.components.length,1);
+    assert.equal(model.rail.length,0,'repeat query uses the existing exact snapshot and result cache');
+
+    w.send('UPDATE_NETWORK',{...folded,revision:217});
+    model.rail.length=0;
+    const legacy=await model.query(city.origin,destination,-729);
+    assert.equal(legacy.route,undefined);
+    assert.equal(model.rail.length,16,'a Census/legacy request still takes its original finite path');
+    assert.equal(model.components.length,1,'the legacy request did not build a forecast component index');
+    const newer=await model.query(city.origin,destination,730);
+    assert.equal(newer.reason,declined.reason);
+    assert.equal(model.components.length,2,'a current manual query cannot use the retired profile index');
+    assert.notStrictEqual(model.components[1],component);
+    assert.equal(model.rail.length,16,'any two new eligible pairs can skip only their finite calls');
     assert.equal(model.fetches.length,1);
-    t.diagnostic(JSON.stringify({allTopologyPossible:true,walksPerEnd:[4,12],solverCalls:model.rail.length,transferBounds:model.bounds.length}));
+    t.diagnostic(JSON.stringify({allTopologyPossible:true,walksPerEnd:[4,12],manualSolverCalls:0,untouchedLegacyCalls:16}));
 });
 
 test('manual NYC mixed Journey only shows a boarding clock backed by a usable train call after an L fleet edit',async()=>{

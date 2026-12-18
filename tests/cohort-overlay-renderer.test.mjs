@@ -8,6 +8,8 @@ import maplibre from 'maplibre-gl';
 import {DriveGraph} from '../drive-routing.ts';
 import {WalkGraph,decodeWalkBytes} from '../walk-routing.ts';
 import {createNycCohortIndex} from '../nyc-cohort.ts';
+import {buildQProposal} from '../nyc-q-corridor.ts';
+import {renderCohortInspector} from '../atlas-inspector-views.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import * as handoff from '../map-handoff.ts';
@@ -19,7 +21,7 @@ const part=(a,b)=>{const start=src.indexOf(a),end=src.indexOf(b,start+a.length);
 const code=ts.transpile([
     'let map,preferredBasemapLoaded=false,selectedStationId=null,selectedLineId=null,panelOpen=true,leftPanelMode="demand-details",mode="none";',
     'let simulationRevision=1,dispatchRevision=0,nycDemandState="ready",mapRidership=false;',
-    part('function showPanel(open:boolean)','function selectStationForInspection('),
+    part('function showPanel(','function selectStationForInspection('),
     part('function updateDataSource(', '// --- LOGIC ---'),
     part('function updateRidershipVisibility()', 'function addPlaybackControls('),
     part('function showJourneyOnMap(', '\nfunction clearStationHover('),
@@ -39,10 +41,10 @@ assert.equal(road.state,'routed');assert.equal(road.coords.length,420);
 const local=nycCorridorLayout(),six=nycSixLayout(7,2);
 const journeyIds=['journey-points','journey-road','journey-route','journey-walk','journey-full-walk'];
 const bytes=n=>JSON.stringify(n);
-function fixture(){
+function fixture(network={lines:[...local.lines,...six.lines],stations:[...local.stations,...six.stations]}){
     const noop=()=>{},requests=[],fit=[],renderers=[],puts=[],styleCalls=[],notice={textContent:''};
     const empty=()=>({type:'FeatureCollection',features:[]});
-    const lines={...empty(),features:[...local.lines,...six.lines]},stations={...empty(),features:[...local.stations,...six.stations]};
+    const lines={...empty(),features:network.lines},stations={...empty(),features:network.stations};
     const node=()=>({style:{},dataset:{},children:[],append(c){this.children.push(c);},setAttribute(){},removeAttribute(){},
         addEventListener(){},querySelector(){return null;},getContext(){return null;},remove(){}});
     const root=node(),uiContainer=node(),mapModeButton=node(),focus=node();
@@ -179,4 +181,73 @@ test('reverse-direction Census Walk keeps the real Work and Home places in order
     assert.equal(JSON.parse(f.geo()['journey-full-walk']).features[0].geometry.coordinates.length,279);
     assert.equal(f.count('journey-road'),0);assert.equal(f.notice.textContent,'Mapped walking path shown.');
     assert.equal(f.fit.length,1);assert.equal(f.work().length,1);
+});
+
+
+test('the Census transit row is an estimate even when the exact-pin map cannot take the same route',{timeout:10000},async()=>{
+    const q=buildQProposal(read('nyc-brooklyn-broadway-brooklyn.json.gz'),17,3).layout;
+    const network={lines:[...local.lines,...six.lines,...q.lines],stations:[...local.stations,...six.stations,...q.stations]};
+    const url=file('simulation.worker.ts'),raw=readFileSync(url,'utf8'),deps={};
+    for(const {fileName} of ts.preProcessFile(raw).importedFiles)if(fileName.startsWith('.')){
+        const dependency=new URL(fileName.endsWith('.json')?fileName:fileName+'.ts',url);
+        deps[fileName]=await import(dependency.href,dependency.pathname.endsWith('.json')?{with:{type:'json'}}:undefined);
+    }
+    const pending=new Set(),worker={
+        postMessage(message){for(const callback of [...pending])callback(message);},
+        async fetch(url){assert.equal(url.protocol,'file:');return new Response(gunzipSync(readFileSync(url)));},
+    };
+    const compiled=ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(url.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
+    vm.runInNewContext(compiled,{self:worker,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
+    const send=(type,payload)=>worker.onmessage({data:{type,payload}});
+    const wait=(type,check)=>new Promise(resolve=>{
+        const callback=message=>{if(message.type===type&&check(message.payload)){pending.delete(callback);resolve(message.payload);}};
+        pending.add(callback);
+    });
+    const expanded=wait('NYC_DATA_STATE',payload=>payload.state==='ready'&&payload.extended);
+    send('SET_CITY',{city:'new-york'});send('UPDATE_NETWORK',{...network,revision:1,persist:false});send('GET_DEMAND_GRID');
+    assert.equal((await expanded).jobs,306779);
+    const graph=new WalkGraph(decodeWalkBytes(gunzipSync(readFileSync(file('assets/cities/NYC/nyc-walk.pack.gz')))));
+    const qStop=q.stations[0].geometry.coordinates;
+    const makeView=()=>({innerHTML:'',nodes:new Map(),
+        querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,{});return this.nodes.get(key);},
+        querySelectorAll:()=>[]});
+    const inspect=async(input)=>{
+        const c=wait('NYC_COHORT_RESULT',p=>p.request===input.request);send('GET_NYC_COHORT',input);
+        const result=await c,data={...result.cohort,plannedAt:result.plannedAt};
+        const dom=makeView(),f=fixture(network);
+        renderCohortInspector(dom,data,{select(){},overlay(){},plan(){}});
+        f.p.drawCohortOverlay(data,'rail');
+        const message=f.work('PLAN_JOURNEY').at(-1);
+        assert.deepEqual(JSON.parse(JSON.stringify(message.payload.origin)),data.origin);
+        assert.deepEqual(JSON.parse(JSON.stringify(message.payload.destination)),data.destination);
+        const j=wait('JOURNEY_PLAN_RESULT',p=>p.request===message.payload.request);
+        send(message.type,message.payload);
+        const plan=await j;assert.equal(plan.plannedAt,result.plannedAt);
+        f.p.receiveCohortPath('JOURNEY_PLAN_RESULT',plan);
+        assert.equal(f.count('journey-points'),2);
+        assert.equal(f.fit.length,1);
+        assert.equal(f.work().length,1);
+        assert.equal(f.ctx.document.activeElement,f.focus);
+        assert.match(dom.innerHTML,new RegExp('Transit estimate</span><strong>'+Math.round(data.railSeconds/60)+' min · 2 trains'));
+        return {data,plan,dom,f};
+    };
+    for(const reverse of [false,true]){
+        const miss=await inspect({homeId:'36061011700',workId:'36061011300',reverse,request:reverse?2:1});
+        assert.equal(miss.data.jobs,37);
+        assert.equal(Math.round(miss.data.railSeconds/60),reverse?52:49);
+        const home=reverse?miss.data.destination:miss.data.origin;
+        assert.equal(graph.plan(home,[qStop],reverse,1800)[0].state,'disconnected');
+        const outside=graph.plan(home,[qStop],reverse,2400)[0];
+        assert.equal(outside.state,'routed');assert.equal(outside.coords.length,89);
+        assert.ok(Math.abs(outside.meters-2033.557011002327)<1e-6);
+        assert.equal(miss.plan.route,undefined);
+        assert.match(miss.plan.reason,/No connected rail trip within walking range/);
+        assert.equal(miss.f.notice.textContent,'No connected transit path in this network.','this is a label correction, not a result change');
+        assert.equal(miss.f.count('journey-route'),0);
+    }
+    const healthy=await inspect({homeId:'36047051900',workId:'36061008000',request:3});
+    assert.equal(Math.round(healthy.data.railSeconds/60),25);
+    assert.equal(healthy.plan.route.legs[1].transferTime,180);
+    assert.equal(healthy.f.count('journey-route'),2);
+    assert.equal(healthy.f.notice.textContent,'Transit path shown · simulated service.');
 });

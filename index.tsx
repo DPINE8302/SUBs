@@ -1452,7 +1452,7 @@ function updateDraftOptionsToggle(){
     if(remove)remove.hidden=!open||!Number.isInteger(moveDraftHandle)||moveDraftHandle<=0||moveDraftHandle>=drawingLinePoints.length-1;
 }
 
-function showPanel(open:boolean){
+function showPanel(open:boolean,retainedJourney=false){
     const reveal=open&&!panelOpen;panelOpen=open;
     if(!open&&leftPanelMode==='demand-details')eraseCohortOverlay();
     if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
@@ -1465,6 +1465,8 @@ function showPanel(open:boolean){
         uiContainer.dataset.inspector=leftPanelMode;
         uiContainer.querySelector('#service-dock')?.setAttribute('aria-expanded',String(open&&leftPanelMode==='route-details'));
     }
+    // A bare reopen (for example Done after a canceled pin pick) keeps the existing itinerary.
+    if(reveal&&retainedJourney&&leftPanelMode==='journey-planner'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE)updateJourneyAge();
     if(matchMedia('(min-width:1100px)').matches)requestAnimationFrame(()=>map?.resize?.());
     if(constructionBtn){
         constructionBtn.setAttribute('aria-expanded',String(open&&leftPanelMode==='construction'));
@@ -1629,7 +1631,7 @@ function renderMapActions(){
         const ownedJourney=endpoint!==null&&leftPanelMode==='journey-planner'&&!panelOpen&&event.isTrusted&&event.detail===0&&
             event.currentTarget===done&&document.activeElement===done&&visibleLayerControl(done)&&getComputedStyle(done).visibility==='visible';
         setMode('none');
-        if(leftPanelMode==='journey-planner')showPanel(true);
+        if(leftPanelMode==='journey-planner')showPanel(true,endpoint!==null);
         if(owned&&mode==='none'&&!panelOpen)focusAfterRemoveControl(done,uiContainer.querySelector<HTMLElement>('#ac-build'));
         if(ownedJourney&&mode==='none'&&panelOpen&&leftPanelMode==='journey-planner'){
             const active=document.activeElement;
@@ -2172,6 +2174,13 @@ function focusedJourneyComparison(){
 function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:boolean){
     if(leftPanelMode!=='journey-planner')return;
     const before=document.activeElement, ownsComparison=focusedJourneyComparison()===mode;
+    const scope=journeyPlannerPanel;
+    const siblingSelector=mode==='drive'?'[data-toggle-fullwalk]':'[data-toggle-driving]';
+    const currentPair=groundPair;
+    const sibling=panelOpen&&currentPair!==undefined&&currentPair===groundComparisonPair()?
+        scope.querySelector<HTMLButtonElement>(siblingSelector):null;
+    const siblingOwner=sibling&&sibling===before&&visibleLayerControl(sibling)&&getComputedStyle(sibling).visibility==='visible'?
+        {node:sibling,pair:currentPair,result:mode==='drive'?fullWalk:driveResult,shown:mode==='drive'?fullWalkVisible:driveVisible}:null;
     const firstEndpoint=!retrying&&wasPending&&panelOpen&&groundPair!==undefined&&before?[
         '#set-origin-btn','#set-dest-btn','[data-pick-station="origin"]','[data-pick-station="destination"]',
     ].find(key=>{
@@ -2184,6 +2193,17 @@ function renderJourneyGraphReply(mode:JourneyGraph,retrying:boolean,wasPending:b
     const handoff=panelOpen&&(ownsComparison||!retrying&&(!before||before===document.body));
     renderJourneyPlannerPanel();
     const active=document.activeElement;
+    // A sibling result replaced the still-valid toggle, not the player's
+    // selection. Keep that action only if nothing else took focus.
+    if(siblingOwner&&siblingOwner.node.isConnected===false&&(!active||active===document.body)&&
+        panelOpen&&leftPanelMode==='journey-planner'&&scope===journeyPlannerPanel&&
+        groundPair===siblingOwner.pair&&groundComparisonPair()===siblingOwner.pair&&
+        siblingOwner.result===(mode==='drive'?fullWalk:driveResult)&&siblingOwner.shown===(mode==='drive'?fullWalkVisible:driveVisible)){
+        const replacement=scope.querySelector<HTMLButtonElement>(siblingSelector);
+        if(replacement&&visibleLayerControl(replacement)&&getComputedStyle(replacement).visibility==='visible')
+            replacement.focus({preventScroll:true});
+        return;
+    }
     if(firstEndpoint&&pair!==undefined&&before?.isConnected===false&&(!active||active===document.body)&&
         panelOpen&&leftPanelMode==='journey-planner'&&groundPair===pair&&groundComparisonPair()===pair&&dispatchRevision===revision){
         // This first comparison redraw must not take focus from the player's newer endpoint action.
@@ -4294,7 +4314,8 @@ function renderJourneyPlannerPanel() {
         else carInfo=`<button type="button" data-compare-driving aria-disabled="${drivePending}">${drivePending?'Finding mapped car route…':'Compare a car trip'}</button>`;
         resultHtml+=`<section class="car-plan" aria-label="Mapped driving comparison"><small>DRIVING · ${CITY.name.toUpperCase()}</small>${carInfo}</section>`;
     }
-    if(hasBoth&&(journeyResult||fullWalk!==undefined||fullWalkPending)&&NYC_MODE){
+    const supportsWalkingComparison=NYC_MODE||(ACTIVE_CITY==='bangkok'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE);
+    if(hasBoth&&(journeyResult||fullWalk!==undefined||fullWalkPending)&&supportsWalkingComparison){
         let walkInfo='';
         if(fullWalk?.state==='routed'){
             const drawable=hasDrawableJourneyPath(fullWalk.coords);
@@ -4308,7 +4329,7 @@ function renderJourneyPlannerPanel() {
             <button type="button" data-compare-walk data-graph-retry="walk" aria-disabled="${fullWalkPending}">Retry mapped walking</button>`;
         else if(fullWalk!==undefined)walkInfo=`<p role="status">${fullWalk?.state==='uncovered'?'A point is outside the walk graph or far from a mapped path.':fullWalk?.state==='disconnected'?'No connected mapped walk under 8 km was found.':''}</p>`;
         else walkInfo=`<button type="button" data-compare-walk aria-disabled="${fullWalkPending}">${fullWalkPending?'Finding mapped walking route…':'Compare walking'}</button>`;
-        resultHtml+=`<section class="car-plan walk-plan" aria-label="Mapped walking comparison"><small>WALKING · NEW YORK</small>${walkInfo}</section>`;
+        resultHtml+=`<section class="car-plan walk-plan" aria-label="Mapped walking comparison"><small>WALKING · ${CITY.name.toUpperCase()}</small>${walkInfo}</section>`;
     }
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
     container.innerHTML=`
@@ -5084,7 +5105,7 @@ function renderUI() {
                 returnToJourney=target===document.body||!!owner&&visibleLayerControl(owner)&&getComputedStyle(owner).visibility==='visible';
             }
             setMode('none');
-            if(returnToJourney)showPanel(true); // Same cancellation destination as the map's Done action.
+            if(returnToJourney)showPanel(true,true); // Same retained Journey as the map's Done action.
             else if(restore)map.getCanvas()?.focus({preventScroll:true});
             return;
         }

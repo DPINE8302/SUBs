@@ -89,6 +89,52 @@ export function indexTimetable(runs:readonly ForecastRun[]){
     for(const events of byStop.values())events.sort((a,b)=>a.at-b.at||a.run.train-b.run.train);
     return byStop;
 }
+// A finite itinerary cannot cross between separate groups of actual stop
+// calls. Ignore direction, clock and transfer limits here so the test can
+// only rule a pair out, never select a path or add a transfer.
+export function forecastCallComponents(table:ReturnType<typeof indexTimetable>,transfers:TransfersFrom=noTransfers){
+    // The supported saved layout has at most 1,000 features. Decline the
+    // shortcut on larger/unexpected input; never truncate a connected group.
+    const limit=1000;
+    if(table.size>limit)return null;
+    const parents=new Map<StopId,StopId>(),ranks=new Map<StopId,number>();
+    const include=(id:StopId)=>{
+        if(parents.has(id))return true;
+        if(parents.size>=limit)return false;
+        parents.set(id,id);
+        return true;
+    };
+    const root=(id:StopId)=>{
+        let top=id;
+        while(parents.get(top)!==top)top=parents.get(top)!;
+        while(id!==top){
+            const next=parents.get(id)!;parents.set(id,top);id=next;
+        }
+        return top;
+    };
+    const join=(a:StopId,b:StopId)=>{
+        let x=root(a),y=root(b);
+        if(x===y)return;
+        const rx=ranks.get(x)??0,ry=ranks.get(y)??0;
+        if(rx<ry)[x,y]=[y,x];
+        parents.set(y,x);
+        if(rx===ry)ranks.set(x,rx+1);
+    };
+    for(const [from,events] of table){
+        if(!include(from))return null;
+        for(const {run,index} of events){
+            // The final call is not itself indexed for boarding. The
+            // preceding actual boarding event still includes its arrival.
+            const to=run.calls[index+1].stop;
+            if(!include(to))return null;
+            join(from,to);
+        }
+    }
+    for(const from of parents.keys())for(const {to} of transfers(from))
+        if(parents.has(to))join(from,to);
+    for(const id of parents.keys())root(id);
+    return parents;
+}
 type Label={at:number;cost:number;home:number;leg?:Ride;prev?:Label};
 const lowerBound=(events:Event[],at:number)=>{
     let lo=0,hi=events.length;
