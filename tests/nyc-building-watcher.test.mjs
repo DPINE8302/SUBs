@@ -58,7 +58,7 @@ function fixture(){
         removeEventListener(k,fn){listeners.delete(fn);},fire(){for(const fn of [...listeners])fn();}};
     const doc={activeElement:null,createElement:()=>new Node(),querySelector:k=>k==='#map'?root:null,
         getElementById:k=>k==='map'?root:k==='atlas-camera-mode'?tilt:null};
-    const ctx={SchematicMap,maplibregl:{Map:Street},document:doc,uiContainer,mapModeButton,
+    const ctx={SchematicMap,maplibregl:{Map:Street},document:doc,uiContainer,mapModeButton,simulationWorker:{postMessage(){}},
         NYC_MODE:true,ARL_MODE:false,RUSH_MODE:false,isPlaying:false,cityVolumeVisibility:true,ACTIVE_CITY:'new-york',CITY:{center:[-73.9858,40.73]},
         ...camera,buildingsToggle,chooseMapMode:noop,
         showBanner:noop,removePracticeSites:noop,onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,
