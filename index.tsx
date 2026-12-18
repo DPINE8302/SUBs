@@ -4887,7 +4887,7 @@ function renderUI() {
     settingsBtn.onclick = showApiConfigPanel;
     headerButtons.appendChild(settingsBtn);
     mapModeButton=document.createElement('button');mapModeButton.type='button';mapModeButton.id='map-mode';
-    mapModeButton.textContent='City atlas';mapModeButton.onclick=()=>void switchMapRenderer();
+    mapModeButton.textContent='City atlas';mapModeButton.onclick=event=>void switchMapRenderer(event);
     headerButtons.appendChild(mapModeButton);
 
     rightPanelHeader.appendChild(headerButtons);
@@ -5381,10 +5381,17 @@ function syncRendererButton(){
     if(waiting){mapModeButton.setAttribute('aria-busy','true');mapModeButton.setAttribute('aria-disabled','true');}
     else{mapModeButton.removeAttribute('aria-busy');mapModeButton.removeAttribute('aria-disabled');}
 }
-async function switchMapRenderer(){
+async function switchMapRenderer(event?:MouseEvent){
     if(prefetchingStreet||uiContainer.dataset.mapReady!=='true')return;
-    if(!(map instanceof SchematicMap)){startSchematic();return;}
+    const owned=event?.isTrusted&&event.currentTarget===mapModeButton&&!ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE&&
+        visibleLayerControl(mapModeButton)&&getComputedStyle(mapModeButton).visibility==='visible'&&
+        !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
+    if(!(map instanceof SchematicMap)){
+        // An explicit, visible City atlas action may recover the ready Street it is about to replace.
+        startSchematic(owned?map:undefined);return;
+    }
     const current=map,generation=mapGeneration;
+    const streetSwitch=owned&&simulationWorker&&current.getSource('lines')?{generation,renderer:current,worker:simulationWorker}:undefined;
     prefetchingStreet=true;syncRendererButton();
     try{
         // Keep Canvas usable during the network wait. Capture its latest camera only on an actual swap.
@@ -5394,7 +5401,7 @@ async function switchMapRenderer(){
             showBanner('Street map could not load. The city atlas is still active.','map-mode-fallback','info-banner');
             return;
         }
-        const started=await initMap(true,prepared,current);
+        const started=await initMap(true,prepared,current,undefined,streetSwitch);
         if(!started&&map===current)
             showBanner('Street rendering could not start. The city atlas is still active.','map-mode-fallback','info-banner');
     }finally{
@@ -5501,16 +5508,18 @@ function removeActiveRenderer(){
     map=undefined;streetRendererHost=undefined;
     try{previous?.remove();}catch{}finally{host?.remove();}
 }
-function startSchematic(failedStreet?:maplibregl.Map,settingsFailure?:{generation:number;renderer:typeof map;worker:typeof simulationWorker}) {
-    const ownedSettingsLoss=!!settingsFailure&&settingsFailure.generation===mapGeneration&&settingsFailure.renderer===map&&
-        settingsFailure.worker===simulationWorker&&!ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE&&
+type PendingRendererFailure={generation:number;renderer:typeof map;worker:typeof simulationWorker};
+function startSchematic(previousStreet?:maplibregl.Map,replacementFailure?:PendingRendererFailure,readyTileWorker?:Worker) {
+    const ownedReplacementLoss=!!replacementFailure&&replacementFailure.generation===mapGeneration&&replacementFailure.renderer===map&&
+        replacementFailure.worker===simulationWorker&&!ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE&&
         uiContainer.dataset.mapReady==='false';
     const generation=++mapGeneration;
     if (map instanceof SchematicMap) return;
-    const ownedStreetLoss=!!failedStreet&&map===failedStreet&&!RUSH_MODE&&!ARL_MODE&&
-        uiContainer.dataset.mapReady==='true'&&!!failedStreet.getSource('lines');
+    const tileWorkerStillOwned=()=>!readyTileWorker||readyTileWorker===simulationWorker&&!ordinaryResetComplete;
+    const ownedStreetLoss=!!previousStreet&&map===previousStreet&&!RUSH_MODE&&!ARL_MODE&&tileWorkerStillOwned()&&
+        uiContainer.dataset.mapReady==='true'&&!!previousStreet.getSource('lines');
     const pauseIfUnavailable=ownedStreetLoss&&isPlaying;
-    const ownsSettingsFailure=()=>ownedSettingsLoss&&settingsFailure?.worker===simulationWorker&&!ordinaryResetComplete;
+    const ownsReplacementFailure=()=>ownedReplacementLoss&&replacementFailure?.worker===simulationWorker&&!ordinaryResetComplete;
     rememberRendererView();
     const continuingView=pendingMapView!==null;
     uiContainer.dataset.mapReady='false';
@@ -5569,28 +5578,28 @@ function startSchematic(failedStreet?:maplibregl.Map,settingsFailure?:{generatio
         }
         updateApiBanner();
     } catch(error) {
-        const terminalCanvasLoss=(ownedStreetLoss||ownsSettingsFailure())&&generation===mapGeneration&&!map&&
+        const terminalCanvasLoss=(ownedStreetLoss&&tileWorkerStillOwned()||ownsReplacementFailure())&&generation===mapGeneration&&!map&&
             error instanceof Error&&error.message==='Canvas unavailable';
-        const terminal=showMapUnavailable(terminalCanvasLoss?generation:undefined,
-            terminalCanvasLoss&&ownedSettingsLoss?ownsSettingsFailure:undefined);
-        // Settings recovery remains available while paused, but only a live game needs a new checkpoint.
-        if((pauseIfUnavailable||ownsSettingsFailure())&&isPlaying&&terminalCanvasLoss&&generation===mapGeneration&&!map&&terminal&&
+        const stillOwned=ownedReplacementLoss?ownsReplacementFailure:readyTileWorker?tileWorkerStillOwned:undefined;
+        const terminal=showMapUnavailable(terminalCanvasLoss?generation:undefined,terminalCanvasLoss?stillOwned:undefined);
+        // Owned replacement recovery remains available while paused; only a live game needs a checkpoint.
+        if((pauseIfUnavailable&&tileWorkerStillOwned()||ownsReplacementFailure())&&isPlaying&&terminalCanvasLoss&&generation===mapGeneration&&!map&&terminal&&
             uiContainer.dataset.mapReady==='false'&&document.getElementById('map-unavailable')===terminal)
             setPlaying(false);
     }
 }
 
-type SettingsReloadOwner={generation:number;renderer:NonNullable<typeof map>;worker:typeof simulationWorker};
-let pendingSettingsReload:{generation:number;renderer:typeof map;owner:SettingsReloadOwner}|null=null;
+type RendererReloadOwner={generation:number;renderer:NonNullable<typeof map>;worker:typeof simulationWorker};
+let pendingRendererReload:{generation:number;renderer:typeof map;owner:RendererReloadOwner}|null=null;
 async function reloadMap(errorMessage?: string,preferStreet=false,from?:'settings',explicit=false) {
-    const departing=map,pending=pendingSettingsReload;
+    const departing=map,pending=pendingRendererReload;
     const takingSettings=from==='settings'&&!ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE;
-    let owner:SettingsReloadOwner|undefined;
+    let owner:RendererReloadOwner|undefined;
     if(takingSettings&&isPlaying&&uiContainer.dataset.mapReady==='true'&&departing?.getSource('lines')){
         owner={generation:mapGeneration,renderer:departing,worker:simulationWorker};
     }else if(takingSettings&&explicit&&uiContainer.dataset.mapReady==='false'&&pending?.generation===mapGeneration&&
         pending.renderer===departing&&pending.owner.worker===simulationWorker){
-        // Another explicit Settings save supersedes this still-loading attempt, not the original ready authority.
+        // Only an explicit Settings save may supersede the current still-loading owned attempt.
         owner={...pending.owner,generation:mapGeneration};
     }
     rememberRendererView();
@@ -5613,10 +5622,16 @@ function showMapUnavailable(recoveryGeneration?:number,recoveryStillOwned?:()=>b
     const notice = document.createElement('section');
     notice.id = 'map-unavailable';
     notice.setAttribute('aria-labelledby', 'map-unavailable-title');
-    notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The built-in map couldn’t start.</h1><p>Reload to try again.</p><button type="button">Reload map</button>';
+    const canExport=recoveryGeneration!==undefined&&(lines.features.length>0||stations.features.length>0);
+    const reloadAdvice=canExport
+        ? '<p id="map-recovery-reload-note">Reload may open an earlier save. Export your layout first to keep the current tracks and stations.</p>'
+        : '<p>Reload to try again.</p>';
+    notice.innerHTML = '<p class="map-error-kicker">METRO ATLAS</p><h1 id="map-unavailable-title">The built-in map couldn’t start.</h1>'+
+        reloadAdvice+'<button type="button">Reload map</button>';
     const reload=notice.querySelector('button')!;
     reload.onclick=()=>location.reload();
-    if(recoveryGeneration!==undefined&&(lines.features.length||stations.features.length)){
+    if(canExport){
+        reload.setAttribute('aria-describedby','map-recovery-reload-note');
         notice.dataset.layoutRecovery='true';
         const exportButton=document.createElement('button');
         exportButton.type='button';
@@ -5625,7 +5640,7 @@ function showMapUnavailable(recoveryGeneration?:number,recoveryStillOwned?:()=>b
         status.id='map-recovery-export-status';
         status.className='local-draft-note';
         status.setAttribute('role','status');
-        status.textContent='Export keeps built tracks and stations, not balance, clock or unfinished track.';
+        status.textContent='The export does not include balance, clock or unfinished track.';
         exportButton.setAttribute('aria-describedby',status.id);
         exportButton.onclick=event=>{
             if(!event.isTrusted||event.currentTarget!==exportButton||recoveryGeneration!==mapGeneration||map||
@@ -5668,17 +5683,18 @@ async function loadPublicBasemap(fallback: unknown) {
     return fallback;
 }
 
-async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?:SchematicMap,settingsOwner?:SettingsReloadOwner):Promise<boolean>{
+async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?:SchematicMap,settingsOwner?:RendererReloadOwner,
+    streetSwitch?:{generation:number;renderer:SchematicMap;worker:NonNullable<typeof simulationWorker>}):Promise<boolean>{
     const inherited=settingsOwner&&settingsOwner.generation===mapGeneration&&settingsOwner.renderer!==map&&
         settingsOwner.worker===simulationWorker&&!map&&!preserveSimple?settingsOwner:null;
     const generation=++mapGeneration;
-    const replacing=inherited?{generation,renderer:map,owner:inherited}:null;
-    pendingSettingsReload=replacing;
-    const useSimple=(failed?:maplibregl.Map)=>{
-        const failure=replacing&&pendingSettingsReload===replacing&&generation===mapGeneration&&
+    let replacing=inherited?{generation,renderer:map,owner:inherited}:null;
+    pendingRendererReload=replacing;
+    const useSimple=(failed?:maplibregl.Map,readyTileWorker?:Worker)=>{
+        const failure=replacing&&pendingRendererReload===replacing&&generation===mapGeneration&&
             replacing.renderer===map&&replacing.owner.worker===simulationWorker?{generation,renderer:map,worker:simulationWorker}:undefined;
-        if(pendingSettingsReload===replacing)pendingSettingsReload=null;
-        startSchematic(failed,failure);
+        if(pendingRendererReload===replacing)pendingRendererReload=null;
+        startSchematic(failed,failure,readyTileWorker);
     };
     if(!preserveSimple){
         uiContainer.dataset.mapReady='false';syncRendererButton();
@@ -5718,6 +5734,10 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
         if(!preserveSimple)useSimple();
         return false;
     }
+    // Only an explicit ordinary switch that really retires its current ready Canvas can carry recovery.
+    const recoverStreetSwitch=!!streetSwitch&&streetSwitch.renderer===preserveSimple&&map===preserveSimple&&
+        streetSwitch.generation+1===generation&&generation===mapGeneration&&streetSwitch.worker===simulationWorker&&
+        uiContainer.dataset.mapReady==='true'&&!ordinaryResetComplete&&!!preserveSimple.getSource('lines');
     if(preserveSimple){
         rememberRendererView();removePracticeSites();
         rememberRetiringCanvasFocus(preserveSimple);
@@ -5725,11 +5745,24 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
         try{preserveSimple.remove();}catch{}
         uiContainer.dataset.mapReady='false';
     }
+    if(recoverStreetSwitch&&map===preserveSimple&&generation===mapGeneration&&streetSwitch.worker===simulationWorker){
+        // An installed signed Street candidate may hand the same recovery to a subsequent explicit Settings save.
+        replacing={generation,renderer:instance,owner:streetSwitch};
+        pendingRendererReload=replacing;
+    }
     map=instance;streetRendererHost=host;host.style.visibility='';
-    if(replacing&&pendingSettingsReload===replacing)replacing.renderer=instance;
+    if(replacing&&pendingRendererReload===replacing)replacing.renderer=instance;
     uiContainer.dataset.mapMode='street';mapModeButton.disabled=false;syncRendererButton();
     updateApiBanner();
     const current=()=>map===instance&&generation===mapGeneration;
+    const installedWorker=simulationWorker;
+    let readyRails:ReturnType<typeof instance.getSource>;
+    const useSimpleAfterTileFailure=()=>{
+        if(!current())return;
+        const owned=!!installedWorker&&installedWorker===simulationWorker&&!!readyRails&&uiContainer.dataset.mapReady==='true'&&
+            !ordinaryResetComplete&&!RUSH_MODE&&!ARL_MODE&&instance.getSource('lines')===readyRails;
+        useSimple(owned?instance:undefined,owned?installedWorker:undefined);
+    };
     let fitCheckReady=false;
     let styleRetryJourney:{drawn:NonNullable<typeof pendingJourneyMap>;station:typeof selectedStationId;line:typeof selectedLineId}|null=null;
     const ready=()=>{
@@ -5740,7 +5773,11 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
         if(retry&&!restoreRetry&&pendingJourneyMap===retry.drawn)pendingJourneyMap=null;
         fitCheckReady=false;
         initializeLayers(restoreRetry);
-        if(current()&&uiContainer.dataset.mapReady==='true'&&pendingSettingsReload===replacing)pendingSettingsReload=null;
+        if(current()&&uiContainer.dataset.mapReady==='true'){
+            if(pendingRendererReload===replacing)pendingRendererReload=null;
+            // Only a completed setup on this renderer can authorize a later terminal tile fallback.
+            readyRails=instance.getSource('lines');
+        }
         fitCheckReady=true;
     };
     instance.on('style.load',ready);instance.on('load',ready);
@@ -5771,10 +5808,10 @@ async function initMap(preferStreet=false,preparedStyle?:unknown,preserveSimple?
             if(leftPanelMode==='demand-details'&&panelOpen)rememberDrawnCohortMap();
             instance.setStyle(mapStyle,{diff:false});return;
         }
-        if(e.sourceId==='openmaptiles' && ++tileErrors>=2) useSimple();
+        if(e.sourceId==='openmaptiles' && ++tileErrors>=2) useSimpleAfterTileFailure();
     });
     setTimeout(()=>{
-        if(current()&&(uiContainer.dataset.mapReady!=='true'||(!styleUrl&&!sourceLoaded&&tileErrors>0))) useSimple();
+        if(current()&&(uiContainer.dataset.mapReady!=='true'||(!styleUrl&&!sourceLoaded&&tileErrors>0))) useSimpleAfterTileFailure();
     },7500);
     return true;
 }
