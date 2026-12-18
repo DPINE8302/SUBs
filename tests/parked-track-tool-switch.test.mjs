@@ -10,7 +10,8 @@ import {visibleLayerControl} from '../layers-focus.ts';
 const source=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const {BlueprintMemory}=await import('../blueprint-memory.ts');
 const {editTrackDraft}=await import('../track-blueprint.ts');
-const {normalizeProgress}=await import('../scenario-storage.ts');
+const {normalizeProgress,createDraftWriteGuard,loadDraft,readSecondEdition,INITIAL_PROGRESS,
+    DRAFT_KEY,SECOND_EDITION_KEY,MIGRATION_KEY}=await import('../scenario-storage.ts');
 const ast=ts.createSourceFile('index.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const get=name=>{
     const found=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);
@@ -414,4 +415,80 @@ test('compact Resume retains pointer/protected behavior and skips the handoff wh
     arl.resume(keyboard);
     assert.equal(arl.ctx.mode,'none');
     assert.equal(arl.focus(),'Track','retains the unmounted ARL binding behavior for direct invocation');
+});
+
+
+function earlierChoice(f){
+    const layouts=blueCorridorLayout(),values=new Map(),writes=[],reloads=[];
+    const legacy=JSON.stringify({version:2,network:{
+        lines:{type:'FeatureCollection',features:layouts.lines},
+        stations:{type:'FeatureCollection',features:layouts.stations}
+    },checkpoint:{elapsed:25680,budget:4_975_002_770.14}});
+    values.set(SECOND_EDITION_KEY,legacy);
+    const storage={getItem:key=>values.get(key)??null,setItem(key,raw){values.set(key,raw);writes.push(key);}};
+    const guard=createDraftWriteGuard(storage);
+    assert.equal(guard.load(),undefined);
+    let card;
+    const original=f.ctx.document.createElement;
+    f.ctx.document.createElement=tag=>{
+        if(tag!=='details')return original(tag);
+        const node=original(tag);
+        node.children.set('p',original('p'));node.children.set('button',original('button'));
+        node.children.get('button').textContent='Use earlier network';
+        return node;
+    };
+    const location={search:'?city=bangkok&continue&map=simple',reload(){reloads.push('older network');}};
+    Object.assign(f.ctx,{localStorage:storage,location,window:{location},URLSearchParams,loadDraft,readSecondEdition,
+        draftWriteGuard:guard,INITIAL_PROGRESS,DRAFT_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
+        simulationProgress:{...INITIAL_PROGRESS},isPlaying:false,draftStatus:{before(n){card=n;}}});
+    vm.runInContext(ts.transpile(get('offerEditionMigration'),{target:ts.ScriptTarget.ES2022}),f.ctx);
+    f.ctx.offerEditionMigration();
+    assert.equal(card.open,true);
+    return {values,writes,reloads,legacy,button:card.querySelector('button'),info:card.querySelector('p'),storage};
+}
+
+test('Use earlier network waits for an active Redo-only Track draft and lets its real Redo remain usable',()=>{
+    const f=app(1120,{city:'bangkok'}),migration=earlierChoice(f),a=blueCorridorLayout().stations.slice(0,2).map(s=>s.geometry.coordinates);
+    f.api.show(true);f.api.useTool('draw-track');
+    for(const point of a)f.click(point);
+    f.api.undo();f.api.undo();
+    const draft=f.draft();
+    assert.equal(f.ctx.mode,'draw-track');assert.deepEqual(draft.points,[]);assert.equal(draft.redo.length,2);
+    assert.equal(f.ctx.blueprintMemory.summary,null);
+    migration.button.onclick();
+    assert.equal(migration.button.textContent,'Confirm switch');
+    assert.match(migration.info.textContent,/unfinished drawings are not included/);
+    assert.deepEqual(f.draft(),draft);assert.equal(f.budget(),5e9);assert.deepEqual(f.commands,[]);
+    assert.deepEqual(migration.writes,[]);assert.deepEqual(migration.reloads,[]);
+    assert.equal(migration.values.has(DRAFT_KEY),false);assert.equal(migration.values.has(MIGRATION_KEY),false);
+    assert.equal(migration.values.get(SECOND_EDITION_KEY),migration.legacy);
+    f.ctx.handleRedoPointClick();assert.deepEqual(f.draft().points,[a[0]]);
+    assert.deepEqual(migration.writes,[]);
+    migration.button.onclick();
+    assert.deepEqual(migration.writes,[DRAFT_KEY,MIGRATION_KEY]);
+    assert.deepEqual(migration.reloads,['older network']);
+    assert.equal(f.ctx.suppressSave,true);assert.deepEqual(f.commands,[]);
+    assert.equal(migration.values.get(SECOND_EDITION_KEY),migration.legacy);
+    assert.deepEqual(loadDraft(migration.storage).progress,{simTime:25680,budget:4_975_002_770.14});
+});
+
+test('earlier network still opens in one step for pristine work but asks before active points or a parked Redo-only draft',()=>{
+    for(const kind of ['pristine','active','parked']){
+        const f=app(1120,{city:'bangkok'}),migration=earlierChoice(f);
+        if(kind!=='pristine'){
+            f.api.show(true);f.api.useTool('draw-track');f.click(blueCorridorLayout().stations[0].geometry.coordinates);
+            if(kind==='parked'){
+                f.api.undo();f.api.setLeftPanelMode('route-details');
+                assert.equal(f.ctx.blueprintMemory.summary.canRedo,true);
+            }
+        }
+        migration.button.onclick();
+        if(kind==='pristine'){
+            assert.deepEqual(migration.writes,[DRAFT_KEY,MIGRATION_KEY]);assert.equal(migration.reloads.length,1);
+        }else{
+            assert.equal(migration.button.textContent,'Confirm switch');
+            assert.deepEqual(migration.writes,[]);assert.deepEqual(migration.reloads,[]);
+        }
+        assert.equal(migration.values.get(SECOND_EDITION_KEY),migration.legacy);
+    }
 });

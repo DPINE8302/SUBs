@@ -34,7 +34,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     const points=handles??subdivide(staged.lines[0].geometry.coordinates,copies),paid=[],network=[],queries=[],order=[],sources=new Map();
     const opts={pinnedStationAnchors:staged.stations.map(f=>f.geometry.coordinates)};
     const water=JSON.parse(read('assets/cities/'+(ny?'NYC':'BKK')+'/water.json')),runWater=createWaterSurvey(water);
-    let keys=0,prepares=0,ctx,input;
+    let keys=0,prepares=0,ctx,input,drawingSource={};
     const readers=[],noop=()=>{};
     const survey=surveyClient(()=>ctx.actions.updateCostDisplay());
     const nodes=new Map(),get=k=>{if(!nodes.has(k))nodes.set(k,{dataset:{},textContent:''});return nodes.get(k);};
@@ -45,7 +45,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     const draftWriteGuard=createDraftWriteGuard(storage);draftWriteGuard.load();
     if(finishSave==='conflict')saveDraft(storage,{lines:[],stations:[]},{simTime:0,budget:4e9},1);
     writes.length=0;
-    const scene={getSource:()=>activeLinesSource};
+    const scene={getSource:id=>id==='drawing-line'?drawingSource:activeLinesSource};
     ctx={NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
         prepareTrackAlignment(...args){prepares++;return prepareTrackAlignment(...args);},
         reviewTrackBlueprint,trackGuidance,surveyCaption,QUOTE_FORMATTER,formatDraftSpeed,trackSpeedColor,
@@ -61,7 +61,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
         selectedStationId:null,hoveredStationId:null,clearStationService:()=>false,
         leftPanelMode:'construction',panelOpen:!finishSave,renderRouteDetailsPanel:noop,map:scene,dispatchGuide:finishSave?{setTrackSaveDetail:msg=>notices.push(msg)}:null,
         uiContainer:{dataset:{mapReady:'true',panel:'map'}},mapActions:{contains:node=>node===hint},matchMedia:()=>({matches:true}),
-        FileReader:class{readAsText(file){readers.push(()=>this.onload({target:{result:file.text}}));}},
+        FileReader:class{readAsText(file){readers.push(error=>error?this.onerror():this.onload({target:{result:file.text}}));}},
         simulationProgress:{simTime:0,budget:5e9},costDisplay:get('cost'),mapPrice:get('amount'),modeHint:get('mode'),mapHint:hint,
         quickFinish:get('quick'),finishLineBtn:get('finish'),formatCurrency:n=>'$'+n,
         payForConstruction(n){paid.push(n);ctx.simulationProgress.budget-=n;},
@@ -75,7 +75,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
         pickFile(layout){
             const text=JSON.stringify(layout);ctx.actions.handleImportScenario();
             input.onchange({target:{files:layout?[{text,size:Buffer.byteLength(text)}]:[]}});
-        },completeRead:index=>readers[index](),
+        },completeRead:(index,error=false)=>readers[index](error),replaceDrawingSource(){drawingSource={};},
         replyBuilding(query){
             if(!bkkBuildings){
                 const pack=JSON.parse(gunzipSync(readFileSync(new URL('../assets/bangkok-real-places.json.gz',import.meta.url))));
@@ -274,4 +274,66 @@ test('owned Finish receipt distinguishes a later actual equal-time save conflict
     assert.equal(f.writes.length,1); assert.equal(f.paid.length,1);
     const count=f.notices.length;
     assert.equal(f.ctx.actions.storeLayout(),'updated-elsewhere');assert.equal(f.notices.length,count);
+});
+
+function savedItemLayout(total){
+    const layout=blueCorridorLayout();
+    for(let i=0;layout.stations.length+layout.lines.length<total;i++){
+        const id=layout.stations.length+1;
+        layout.stations.push({type:'Feature',id,
+            geometry:{type:'Point',coordinates:[100.70+(i%32)*.0004,13.59+Math.floor(i/32)*.0004]},
+            properties:{id,name:'Synthetic remote stop '+id,cost:25e6}});
+    }
+    return normalizeLayout(layout);
+}
+
+function retainedPaidDraftAt(total){
+    const layout=savedItemLayout(total);
+    const f=fixture('bangkok',1,{handles:layout.stations.slice(0,3).map(stop=>stop.geometry.coordinates),importFile:true});
+    f.ctx.lines.features=layout.lines;f.ctx.stations.features=layout.stations;
+    f.ctx.moveDraftHandle=-1;f.activateSurvey();f.reply(f.queries[0].revision);
+    assert.ok(Number(f.readout.dataset.quoteTotal)>0);
+    assert.equal(f.ctx.finishLineBtn.disabled,total===1000);
+    assert.equal(f.ctx.quickFinish.disabled,total===1000);
+    return f;
+}
+
+test('an accepted ordinary import updates the unchanged owned Track draft only across the saved-item cap',()=>{
+    for(const [from,to] of [[1000,999],[999,1000],[999,999],[1000,1000]]){
+        const f=retainedPaidDraftAt(from),ctx=f.ctx,amount=f.readout.dataset.quoteTotal;
+        const before=ctx.modeHint.textContent,points=ctx.drawingLinePoints,undo=ctx.draftUndo,redo=ctx.draftRedo,orders=f.order.length,queries=f.queries.length;
+        f.pickFile(savedItemLayout(to));f.completeRead(0);
+        assert.equal(ctx.lines.features.length+ctx.stations.features.length,to);
+        assert.equal(ctx.quickFinish.disabled,to===1000);assert.equal(ctx.finishLineBtn.disabled,to===1000);
+        if(to===1000)assert.match(ctx.mapHint.textContent,/Layout limit reached/);
+        else assert.doesNotMatch(ctx.mapHint.textContent,/Layout limit reached/);
+        assert.equal(ctx.modeHint.textContent===before,from===to);
+        assert.equal(f.readout.dataset.quoteTotal,amount);assert.equal(f.queries.length,queries,'same survey geometry');
+        assert.strictEqual(ctx.drawingLinePoints,points);assert.strictEqual(ctx.draftUndo,undo);assert.strictEqual(ctx.draftRedo,redo);
+        assert.deepEqual(f.order.slice(orders).map(o=>o[0]),from===to?['lines','stations']:
+            ['lines','stations','survey','drawing-line','blueprint-conflicts','blueprint-speeds','blueprint-armed-handle']);
+        assert.deepEqual(f.network,[[true,false,undefined,true]]);assert.deepEqual(f.paid,[]);
+        ctx.actions.handleFinishLineClick();
+        assert.deepEqual(f.paid,to===1000?[]:[Number(amount)]);
+    }
+});
+
+test('a failed or superseded file or a retired map source never changes the owned cap display',()=>{
+    for(const stop of ['file error','superseded by invalid file','retired map']){
+        const f=retainedPaidDraftAt(1000),ctx=f.ctx;
+        const before=ctx.modeHint.textContent,orders=f.order.length,queries=f.queries.length;
+        f.pickFile(savedItemLayout(999));
+        if(stop==='file error')f.completeRead(0,true);
+        if(stop==='superseded by invalid file'){
+            f.pickFile({invalid:true});f.completeRead(1);f.completeRead(0);
+        }
+        if(stop==='retired map'){
+            const apply=ctx.updateSimulationNetwork;
+            ctx.updateSimulationNetwork=(...args)=>{f.replaceDrawingSource();return apply(...args);};
+            f.completeRead(0);
+        }
+        assert.equal(ctx.modeHint.textContent,before);assert.equal(ctx.finishLineBtn.disabled,true);assert.equal(ctx.quickFinish.disabled,true);
+        assert.equal(f.queries.length,queries);assert.deepEqual(f.paid,[]);
+        assert.deepEqual(f.order.slice(orders).map(o=>o[0]),stop==='retired map'?['lines','stations']:[]);
+    }
 });

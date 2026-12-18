@@ -219,7 +219,7 @@ const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]]
 // --- DOM ELEMENTS ---
 let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
-let draftStatus: HTMLParagraphElement & {reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere')=>void};
+let draftStatus: HTMLParagraphElement & {reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere'|'too-large')=>void};
 let lastSavedTimestamp = 0;
 let draftWriteGuard:ReturnType<typeof createDraftWriteGuard>|undefined;
 let lastProgressSave = 0;
@@ -512,6 +512,11 @@ function storeLayout():SaveOutcome {
             if(draftStatus.ownerDocument?.getElementById('metro-starter-save'))showStarterSaveReceipt('updated-elsewhere',false);
             try{draftStatus.reflectTrackFinishSave?.('updated-elsewhere');}catch{}
             return 'updated-elsewhere';
+        }
+        if(result?.kind==='too-large'&&!RUSH_MODE&&!ARL_MODE){
+            draftStatus.textContent=manualSaveMessage('too-large',0);
+            try{draftStatus.reflectTrackFinishSave?.('too-large');}catch{}
+            return 'too-large';
         }
         if(result?.kind!=='saved'){
             draftStatus.textContent=manualSaveMessage('unavailable',0);
@@ -916,7 +921,7 @@ function selectAndFitNYCExtension(scene:NonNullable<typeof map>,source:unknown,r
 }
 function showNYCExtensionReceipt(message:string,saved:SaveOutcome,timeout:number){
     const note=saved==='updated-elsewhere'?'Built in this tab, but not saved: another tab changed this save.':
-        saved==='unavailable'?'The first save attempt failed. Check Save status in Build.':'';
+        (saved==='unavailable'||saved==='too-large')?'The first save attempt failed. Check Save status in Build.':'';
     // The existing build checkpoint may save later, so a failed write is an attempt, not a final result.
     showBanner(note?message+(message.endsWith('.')?' ':'. ')+note:message,
         'info-banner',note?'error-banner':'info-banner',timeout);
@@ -1824,7 +1829,7 @@ function handleFinishLineClick(event?:MouseEvent) {
     
     const saved=updateSimulationNetwork(true,true);
     setMode('none');
-    if(finishView?.linesSource&&(saved==='unavailable'||saved==='updated-elsewhere')){
+    if(finishView?.linesSource&&(saved==='unavailable'||saved==='updated-elsewhere'||saved==='too-large')){
         const {hint,scene,linesSource,revision}=finishView;
         const owns=()=>scene===map&&map?.getSource('lines')===linesSource&&simulationRevision===revision+1&&
             lines.features.at(-1)===newLine&&uiContainer.dataset.mapReady==='true'&&uiContainer.dataset.panel==='map'&&
@@ -1847,9 +1852,10 @@ function handleFinishLineClick(event?:MouseEvent) {
                 retire();
                 return false;
             };
-            const report=(result:'unavailable'|'updated-elsewhere')=>{
+            const report=(result:'unavailable'|'updated-elsewhere'|'too-large')=>{
                 const next=result==='updated-elsewhere'
                     ?'Track built here. Save changed elsewhere. Export layout before reloading.'
+                    :result==='too-large'?'Track built. Layout too large to save. See Build for recovery.'
                     :'Track built, but couldn’t save it. See Build for recovery.';
                 if(message===next)return;
                 message=next;
@@ -2600,6 +2606,9 @@ function onMapClick(e: any) {
                 pendingDemandTap=null;
                 if(map!==tap.owner||map.getSource('demand-grid')!==tap.source||mode!=='none'||!demandToggle.checked||
                     leftPanelMode!==tap.workspace||panelOpen!==tap.open||selectedStationId!==tap.station||selectedLineId!==tap.line)return;
+                // A newer dialog or compact Layers can take input without changing the left workspace.
+                if(document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')||
+                    matchMedia('(max-width:700px)').matches&&document.querySelector('#network-layers.open:not([inert],[hidden])'))return;
                 setLeftPanelMode('demand-details');
                 selectedDemandPointCoords=clickedPoint;
                 if(NYC_MODE){
@@ -2982,7 +2991,8 @@ function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return 'skipped';}
     const fileImport=origin==='file-import'&&!restoring&&!RUSH_MODE;
     const priorDraft=fileImport&&mode==='draw-track'&&costDisplay&&drawingLinePoints.length>=2?
-        {handles:drawingLinePoints,alignment:JSON.stringify(seekAlignment())}:null;
+        {handles:drawingLinePoints,alignment:JSON.stringify(seekAlignment()),capped:trackLayoutAtLimit(),
+            quote:costDisplay,scene:map,drawingSource:map?.getSource('drawing-line')}:null;
     // Stop ids can be reused by a replacement layout.
     const hadStationService=clearStationService();
     const replacesStop=(id:number|string)=>{
@@ -3024,10 +3034,13 @@ function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'
             trains.features=[];
             updateDataSource('trains',trains);
         }
-        // Import may change which retained handles are pinned to a station.
-        // Only repaint and let the existing survey client reprice a changed draft.
-        if(priorDraft&&mode==='draw-track'&&drawingLinePoints===priorDraft.handles&&
-            JSON.stringify(seekAlignment())!==priorDraft.alignment)updateCostDisplay();
+        // The same retained draft may gain/lose station anchors or cross the
+        // saved-item cap without moving a single handle.
+        if(priorDraft&&mode==='draw-track'&&drawingLinePoints===priorDraft.handles){
+            const capChanged=trackLayoutAtLimit()!==priorDraft.capped&&costDisplay===priorDraft.quote&&
+                map===priorDraft.scene&&priorDraft.drawingSource&&map?.getSource('drawing-line')===priorDraft.drawingSource;
+            if(capChanged||JSON.stringify(seekAlignment())!==priorDraft.alignment)updateCostDisplay();
+        }
     }
     return saved;
 }
@@ -5118,7 +5131,8 @@ function renderUI() {
         }
         if(event.key==='Escape'&&panelOpen){dismissInspector();return;}
         if (target?.closest('button,a')) return;
-        if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2) {
+        // Enter on a native disclosure toggles its details, not the Track checkout.
+        if (event.key === 'Enter' && mode === 'draw-track' && drawingLinePoints.length >= 2 && !target?.closest('summary')) {
             event.preventDefault(); handleFinishLineClick(); return;
         }
         if (!ARL_MODE && event.key.toLowerCase() === 's') { setLeftPanelMode('construction'); setMode('place-station'); }
@@ -6134,7 +6148,7 @@ function offerEditionMigration() {
                 if(revision!=='current')throw new Error('The current save could not be checked. No switch was made.');
                 const existing=localStorage.getItem(DRAFT_KEY);
                 const hasLocalWork=lines.features.length||stations.features.length||drawingLinePoints.length||
-                    blueprintMemory.summary||isPlaying||simulationProgress.simTime>INITIAL_PROGRESS.simTime||
+                    cityHasUnfinishedTrack()||isPlaying||simulationProgress.simTime>INITIAL_PROGRESS.simTime||
                     simulationProgress.budget!==INITIAL_PROGRESS.budget;
                 if(button.dataset.confirm!=='yes'&&(existing||hasLocalWork)){
                     button.dataset.confirm='yes';button.textContent='Confirm switch';
