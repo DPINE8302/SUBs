@@ -10,6 +10,9 @@ import {arlCorridorLayout} from '../arl-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {emptyFareComparison} from '../fare-policy.ts';
 import {connectedTrackCount} from '../first-service.ts';
+import {connectedStopCount} from '../shared-service.ts';
+import {isPersistableExpressParentId} from '../scenario-storage.ts';
+import {fleetSize,MAX_FLEET} from '../service-fleet.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {normalizeFunding,fundingEarned} from '../city-funding.ts';
 
@@ -24,14 +27,18 @@ const ridershipRow=index.match(/setText\('\[data-line-riders\]'[^\n]+/)?.[0];
 assert.ok(ridershipRow);
 const end=index.indexOf("        } else if (type === 'INCIDENT_EVENT') {",start);
 assert.ok(start>0&&end>start);
+const expressCurrent=index.slice(index.indexOf('        const displayedId=line?.id,'),index.indexOf('        const fleetCard='));
+const expressBindingStart=index.indexOf("        const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');");
+const expressBind=index.slice(expressBindingStart,index.indexOf('        const intervalPicker=',expressBindingStart));
 const appCode=new vm.Script(ts.transpile([
-    'let latestImportSelection=0;',scope,
+    'let latestImportSelection=0,pendingExpressMarkerReset;',scope,
     ...['handleImportScenario','loadScenario','updateSimulationNetwork','updateDataSource',
-        'clearTrainsFromCurrentServiceSnapshot','applyCatchmentObservation','onMapClick','removableMapHit','setPlaying'].map(name=>node(name).getText(ast)),
+        'takeExpressMarkerReset','clearTrainsFromCurrentServiceSnapshot','applyCatchmentObservation','onMapClick','removableMapHit','setPlaying','createExpress','removeExpress','changeFleet','payForConstruction','turfDistance'].map(name=>node(name).getText(ast)),
     'function seedTrains(){'+seed.getText(ast)+'}',
-    'function receive(e){const {type,payload}=e.data;if(false){'+index.slice(start,end)+'}}',
+    'const currentFixtureOwner=owner;function receive(e,source=currentFixtureOwner){const owner=source,{type,payload}=e.data;if(false){'+index.slice(start,end)+'}}',
+    'function mountExpress(container){const line=lines.features.find(f=>f.id===selectedLineId);'+expressCurrent+expressBind+'}',
     'function lineLegs(id){const line={id};let text;const setText=(_key,value)=>{text=value;};'+ridershipRow+'return text;}',
-    'globalThis.ctxHandlers={handleImportScenario,loadScenario,updateSimulationNetwork,seedTrains,receive,onMapClick,setPlaying,lineLegs};',
+    'globalThis.ctxHandlers={handleImportScenario,loadScenario,updateSimulationNetwork,seedTrains,receive,onMapClick,setPlaying,lineLegs,mountExpress,changeFleet};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),raw=readFileSync(workerUrl,'utf8'),deps=new Map();
@@ -40,7 +47,8 @@ for(const {fileName:name} of ts.preProcessFile(raw).importedFiles){
     const url=new URL(name.endsWith('.json')?name:name+'.ts',workerUrl);
     deps.set(name,await import(url.href,url.pathname.endsWith('.json')?{with:{type:'json'}}:undefined));
 }
-const workerCode=new vm.Script(ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
+const audit='self.trainMarkerAudit=()=>({trains:trains.map(t=>[t.id,t.lineId,t.passengers.length]),queues:JSON.stringify(stationQueues),simTime,budget});';
+const workerCode=new vm.Script(ts.transpile(raw.replace('function updateNetwork(',audit+'function updateNetwork(').replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
 const ids=fc=>[...fc.features].map(feature=>feature.properties.id);
 const stock=blueCorridorLayout();
@@ -75,10 +83,10 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
     const stop=layout.stations[1];
     const ctx={lines:fc(layout.lines),stations:fc(layout.stations),trains:fc([]),simulationRevision:1,map:null,
         stationService:null,selectedLineId:1,selectedStationId:stop.id,hoveredStationId:stop.id,leftPanelMode:'station-details',panelOpen:true,mode:'none',
-        nextStationId:7,nextLineId:2,simulationProgress:{simTime:opening,budget:5e9,fareCents:60},draftStatus:{},
+        nextStationId:Math.max(...layout.stations.map(s=>s.id))+1,nextLineId:Math.max(...layout.lines.map(l=>l.id))+1,simulationProgress:{simTime:opening,budget:5e9,fareCents:60},draftStatus:{},
         CAREER_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',RUSH_MODE:rush,suppressSave:false,isPlaying:false,rushStarted:false,rushState:{done:false},
-        Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,connectedTrackCount,
-        pendingDemandTap:null,pendingRetainedFare:undefined,pendingRetainedCatchment:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},constructionPanel:{scrollTop:0},
+        Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,connectedTrackCount,connectedStopCount,isPersistableExpressParentId,fleetSize,MAX_FLEET,
+        pendingDemandTap:null,pendingRetainedFare:undefined,pendingRetainedCatchment:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},mapHint:{dataset:{}},STATION_BUILD_COST:25e6,updateDrawingUIState:noop,constructionPanel:{scrollTop:0},
         estimateFare:{},pendingFareReset:undefined,pendingImportedLineRidership:undefined,catchmentDemand:{source:'mapped'},inspectorWatch:'',
         rushResetErased:false,stationRidership:{},lineRidership:{},serviceCounts:{},confirmedServiceRevision:-1,
         transfersDelivered:0,fareReceipts:0,operatingSpend:0,stationOverhead:0,lineAccounts:{},servicePayments:0,
@@ -98,15 +106,17 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         });}},
         serviceScheduleFeedback:createServiceScheduleFeedback(),formatNumber:String,formatLedger:String,formatCashflow:String,formatTime:String,
         inspectorTelemetry:null,mapRidership:false,stationServiceStop:()=>null,renderRouteDetailsPanel:noop,renderStationDetails:noop,setSelectedLine:noop,
-        refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,renderRush:noop,
+        refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,renderRush:noop,renderArl:noop,
+        playBtn:{style:{}},pauseBtn:{style:{}},matchMedia:()=>({matches:false}),
         watchInspector:noop,replaceStationQueueObservation:noop,updateProgressDisplay:noop,updateJourneyAge:noop,invalidateTrip:noop,
+        fareFleetRequest:0,pendingCareerStop:undefined,fleetChangeMessage:'',
         storeLayout(){stores.push(store);return store;},
         prepareRush(){ctx.rushStarted=false;ctx.ctxHandlers.updateSimulationNetwork(false);},showErrorBanner:noop,
         setLeftPanelMode(mode){ctx.leftPanelMode=mode;},
     };
     vm.createContext(ctx);appCode.runInContext(ctx);
     const controls=ctx.ctxHandlers;
-    const receive=packet=>controls.receive({data:structuredClone(packet)});
+    const receive=(packet,worker)=>controls.receive({data:structuredClone(packet)},worker);
     class Renderer{
         constructor(ready){this.sources=new Map();if(ready){ctx.map=this;controls.seedTrains();}}
         addSource(id,{data}){
@@ -133,6 +143,15 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
             ctx.map.hit=id;ctx.mode='delete';controls.onMapClick({point:{x:100,y:100},lngLat:{lng,lat}});
             ctx.mode='none';ctx.map.hit=undefined;
         },
+        express(id){
+            ctx.selectedLineId=id;ctx.leftPanelMode='route-details';ctx.panelOpen=true;
+            const button={disabled:false};
+            controls.mountExpress({querySelector:()=>button});
+            assert.equal(typeof button.onclick,'function');
+            button.onclick();
+        },
+        audit:()=>structuredClone(self.trainMarkerAudit()),
+        stepRunning(){assert.ok(timer);timer();return frame;},
         paintReady(){controls.seedTrains();},tick(){assert.equal(timer,undefined);send('START');timer();send('PAUSE');return frame;},
         service:()=>workerService};
 }
@@ -574,4 +593,127 @@ test('ordinary NYC refuses file Import and preserves the current native-shaped F
     assert.deepEqual(f.stores,[]);
     assert.deepEqual(f.workers.map(p=>p.type),['PLAN_JOURNEY']);
     await confirmsWorkerPlan(f,'destination',before.geometry.coordinates);
+});
+
+function expressBoard(city,operation){
+    const board=normalizeLayout(city==='new-york'?nycCorridorLayout():blueCorridorLayout());
+    const parent=board.lines[0];
+    if(operation==='remove')board.lines.push({...parent,id:2,
+        properties:{...parent.properties,id:2,sharedWith:1,color:'#C44E25',cost:0,fleet:2,interval:0}});
+    return board;
+}
+
+for(const city of ['bangkok','new-york'])for(const operation of ['add','remove']){
+    test(city+' paused '+operation+' Express clears only its authoritative rebuilt positions',{timeout:15000},async()=>{
+        const f=await fixture({city,layout:expressBoard(city,operation)}),{ctx}=f;
+        const old=f.original.getSource('trains'),oldIds=ids(old.data),writeCount=old.writes.length,prior=f.audit();
+        assert.ok(prior.trains.some(t=>t[2]>0),'only meaningful loaded fleets');
+        const start=f.workers.length,oldState=f.service();
+        f.express(operation==='add'?1:2);
+        const rebuilt=f.service(),newAudit=f.audit();
+        assert.equal(rebuilt.revision,2);
+        assert.equal(f.workers.length,start+1);
+        const cmd=f.workers.at(-1);assert.equal(cmd.type,'UPDATE_NETWORK');assert.equal(cmd.payload.additive,false);
+        assert.deepEqual(Object.keys(cmd.payload).sort(),['additive','lines','persist','revision','stations']);
+        assert.ok(Object.values(rebuilt.payload).some(row=>row.active>0),'staged trains are real, not a false zero');
+        assert.ok(newAudit.trains.length>0&&newAudit.trains.every(t=>!oldIds.includes(t[0])&&!t[2]));
+        assert.equal(newAudit.simTime,prior.simTime);assert.equal(newAudit.budget,prior.budget);
+        assert.deepEqual(ids(ctx.trains),oldIds,'wait for source authority');
+        f.receive(oldState);f.receive(f.prior);
+        f.receive(rebuilt,{});
+        assert.deepEqual(ids(old.data),oldIds,'a foreign owner cannot consume the positive receipt');
+        try{f.receive({...rebuilt,payload:{foreign:{active:5,retiring:0}}});}catch(error){assert.equal(error.name,'TypeError');}
+        assert.deepEqual(ids(ctx.trains),oldIds);
+        const replacement=f.replace(operation==='add');
+        const seeded=replacement.getSource('trains');
+        if(seeded)assert.deepEqual(ids(seeded.data),oldIds);
+        f.receive(rebuilt);
+        assert.deepEqual(ids(ctx.trains),[]);
+        assert.deepEqual(ids(old.data),oldIds);assert.equal(old.writes.length,writeCount);
+        if(!seeded)f.paintReady();
+        const current=replacement.getSource('trains'),clears=current.writes.length;
+        assert.deepEqual(ids(current.data),[]);
+        assert.equal(clears,seeded?1:0);
+        assert.equal(ctx.trainsCountDisplay.textContent,String(newAudit.trains.length),'positive physical roster stays positive');
+        f.receive(rebuilt);f.receive(f.prior);
+        assert.equal(current.writes.length,clears);
+        const newTick=f.tick();f.receive(newTick);
+        assert.deepEqual(ids(current.data),newAudit.trains.map(t=>t[0]));
+        f.receive(rebuilt);
+        assert.deepEqual(ids(current.data),newAudit.trains.map(t=>t[0]),'a duplicate rebuild receipt cannot remove observed trains');
+    });
+}
+
+test('running Express rebuild handles immediate Run and a queued real current frame before the Service reply',{timeout:15000},async()=>{
+    for(const [city,operation,tickFirst] of [['bangkok','add',false],['new-york','remove',true]]){
+        const f=await fixture({city,layout:expressBoard(city,operation)}),{ctx}=f;
+        const source=f.original.getSource('trains'),sent=f.workers.length;
+        f.controls.setPlaying(true);
+        const oldTick=f.stepRunning();
+        f.express(operation==='add'?1:2);
+        const ack=f.service(),freshIds=f.audit().trains.map(t=>t[0]);
+        f.controls.setPlaying(true);
+        assert.deepEqual(f.workers.slice(sent).map(m=>m.type),['START','PAUSE','UPDATE_NETWORK','START']);
+        const current=f.stepRunning();
+        assert.notEqual(current.payload.revision,oldTick.payload.revision);
+        f.receive(oldTick);
+        assert.deepEqual(ids(source.data),ids(oldTick.payload.trains));
+        if(tickFirst){
+            // The data are real Worker frames. Intentionally deliver this display frame first.
+            f.receive(current);
+            assert.deepEqual(ids(source.data),freshIds);
+            const writes=source.writes.length;
+            f.receive(ack);
+            assert.equal(source.writes.length,writes);
+        }else{
+            f.receive(ack);
+            assert.equal(ctx.isPlaying,true);assert.deepEqual(ids(source.data),[]);
+            f.receive(current);
+            assert.deepEqual(ids(source.data),freshIds);
+        }
+        f.receive(ack);
+        assert.deepEqual(ids(source.data),freshIds);
+    }
+});
+
+test('failed Express post and newer owning topology do not claim a marker reset',{timeout:15000},async()=>{
+    for(const reject of [true,false]){
+        const f=await fixture(),{ctx}=f,source=f.original.getSource('trains'),old=ids(source.data),writes=source.writes.length;
+        const previous=f.service();
+        if(reject){
+            ctx.rejectNetwork=true;
+            assert.throws(()=>f.express(1),/Could not apply layout/);
+            assert.equal(f.workers.length,0);
+            assert.equal(f.service().revision,previous.revision);
+        }else{
+            f.express(1);
+            const oldAck=f.service();
+            f.controls.updateSimulationNetwork(false,true);
+            const newAck=f.service();assert.equal(newAck.revision,3);
+            f.receive(oldAck);f.receive(newAck);
+        }
+        assert.deepEqual(ids(source.data),old);assert.equal(source.writes.length,writes);
+    }
+});
+
+test('ordinary loaded fleet withdrawal and an additive paid off-track Stop do not erase current positions',{timeout:15000},async()=>{
+    const f=await fixture({city:'new-york',layout:expressBoard('new-york','add')}),{ctx}=f,source=f.original.getSource('trains');
+    const initial=f.audit(),old=ids(source.data),writes=source.writes.length;
+    ctx.leftPanelMode='route-details';ctx.selectedLineId=1;
+    f.controls.changeFleet(ctx.lines.features[0],-1);
+    const detail=f.service();
+    assert.deepEqual(detail.fleetAck,{id:1,request:1,count:2});
+    assert.equal(detail.payload[1].retiring,1);
+    f.receive(detail);
+    assert.deepEqual(f.audit(),initial,'roster, queues, bank, and time preserved by staged withdrawal');
+    assert.deepEqual(ids(source.data),old);assert.equal(source.writes.length,writes);
+    ctx.mode='place-station';f.controls.onMapClick({point:{x:100,y:100},lngLat:{lng:-73.92,lat:40.77}});
+    const added=f.service();assert.equal(added.revision,2);
+    assert.equal(f.workers.at(-1).payload.additive,true);
+    f.receive(added);
+    const now=f.audit();assert.equal(now.simTime,initial.simTime);assert.equal(now.budget,initial.budget-25e6);
+    assert.deepEqual(now.trains,initial.trains);
+    const nextQueues=JSON.parse(now.queues);delete nextQueues[7];
+    assert.deepEqual(nextQueues,JSON.parse(initial.queues));
+    assert.deepEqual(ids(source.data),old);assert.equal(source.writes.length,writes);
 });

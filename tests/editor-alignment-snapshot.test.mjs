@@ -39,7 +39,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     const survey=surveyClient(()=>ctx.actions.updateCostDisplay());
     const nodes=new Map(),get=k=>{if(!nodes.has(k))nodes.set(k,{dataset:{},textContent:''});return nodes.get(k);};
     const hint=get('visibleStatus');hint.isConnected=!!finishSave;
-    const records=new Map(),writes=[];let quota=finishSave==='quota',activeLinesSource={};
+    const records=new Map(),writes=[];let quota=finishSave==='quota',activeLinesSource={setData(){}};
     const notices=[];
     const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push(raw);if(quota)throw Error('synthetic quota');records.set(key,raw);}};
     const draftWriteGuard=createDraftWriteGuard(storage);draftWriteGuard.load();
@@ -50,7 +50,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
         prepareTrackAlignment(...args){prepares++;return prepareTrackAlignment(...args);},
         reviewTrackBlueprint,trackGuidance,surveyCaption,QUOTE_FORMATTER,formatDraftSpeed,trackSpeedColor,
         JSON:{parse:JSON.parse,stringify(v){if(Array.isArray(v)&&v[0]===ctx.simulationRevision&&v[1]===ctx.drawingLinePoints)keys++;return JSON.stringify(v);}},
-        mode:'draw-track',drawingLinePoints:points,moveDraftHandle:importFile?1:6,simulationRevision:9,
+        mode:'draw-track',mapGeneration:1,drawingLinePoints:points,moveDraftHandle:importFile?1:6,simulationRevision:9,
         draftUndo:[points.slice(0,2)],draftRedo:[points.slice()],
         constructionSurvey:{get:survey.get,set(pts){order.push(['survey',pts]);survey.set(pts);}},
         stations:{features:staged.stations},lines,trains:{type:'FeatureCollection',features:[]},nextLineId:4,nextStationId:7,ROUTE_COLORS:['#11666a'],
@@ -70,7 +70,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
             return finishSave?ctx.actions.storeLayout():'saved';}};
     vm.runInNewContext(code,ctx);
     const readout=get('cost');
-    return {ctx,points,paid,network,order,sources,queries,readout,hint,writes,notices,addPeer(){saveDraft({getItem:storage.getItem,setItem:(key,raw)=>records.set(key,raw)},{lines:[],stations:[]},{simTime:0,budget:4e9},1);},allowSave(){quota=false;},replaceLinesSource(){activeLinesSource={};},
+    return {ctx,points,paid,network,order,sources,queries,readout,hint,writes,notices,addPeer(){saveDraft({getItem:storage.getItem,setItem:(key,raw)=>records.set(key,raw)},{lines:[],stations:[]},{simTime:0,budget:4e9},1);},allowSave(){quota=false;},replaceLinesSource(){activeLinesSource={setData(){}};},
         get keys(){return keys;},get prepares(){return prepares;},
         pickFile(layout){
             const text=JSON.stringify(layout);ctx.actions.handleImportScenario();

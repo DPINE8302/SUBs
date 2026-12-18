@@ -35,7 +35,8 @@ const controller=ts.transpile(part('function currentLayout()','function runManua
     part('function changeInterval(','function updateFundingDisplay(')+
     '\nfunction shelf(){return '+String.fromCharCode(96)+markup+String.fromCharCode(96)+';}'+
     '\nfunction wire(){'+bind+'}\nfunction renderRouteDetailsPanel(){const interval=departureInterval(line.properties.interval);'+render+'}'+
-    '\nfunction receive(data){const e={data},payload=data.payload;'+branch+"}\nglobalThis.probe={shelf,wire,receive,renderRouteDetailsPanel};",
+    '\n'+part('function takeExpressMarkerReset(', 'function clearTrainsFromCurrentServiceSnapshot(')+
+    '\nfunction receive(data){const owner=simulationWorker,e={data},payload=data.payload;'+branch+"}\nglobalThis.probe={shelf,wire,receive,renderRouteDetailsPanel};",
     {target:ts.ScriptTarget.ES2022});
 
 async function game(city,scenario){
@@ -68,7 +69,7 @@ function service(w,layout,storageApi,storage,progress,career=true){
     const line=layout.lines[0],note={hidden:true,textContent:''},servicePicker={value:'',disabled:false};
     const find=s=>s===picker?servicePicker:s==='#career-interval-save'?note:null;
     const container={querySelector:find},messages=[],draftStatus={textContent:''};
-    const ctx={line,servicePicker,container,draftStatus,simulationProgress:progress,simulationRevision:1,
+    const ctx={pendingExpressMarkerReset:undefined,line,servicePicker,container,draftStatus,simulationProgress:progress,simulationRevision:1,
         CAREER_MODE:career,ARL_MODE:false,RUSH_MODE:false,panelOpen:true,leftPanelMode:'route-details',
         rushStarted:false,pendingCareerStop:null,CAREER_STOP_PENDING:'Pending Career Stop',showErrorBanner(){},lines:{features:layout.lines},stations:{features:layout.stations},currentService:()=>line,
         serviceScheduleFeedback:createServiceScheduleFeedback(),normalizeLayout,draftWriteGuard,manualSaveMessage,

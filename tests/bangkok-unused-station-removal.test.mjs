@@ -33,7 +33,7 @@ const observe=`self.audit=()=>({revision,clock:simTime,budget,plannerEpoch,stamp
     });`;
 const engine=new vm.Script(ts.transpile(raw.replace(probe,observe+'\n'+probe).replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
-const names=['clearTrainsFromCurrentServiceSnapshot','onMapClick','removableMapHit','updateSimulationNetwork','payForConstruction','storeLayout','turfDistance',
+const names=['takeExpressMarkerReset','clearTrainsFromCurrentServiceSnapshot','onMapClick','removableMapHit','updateSimulationNetwork','payForConstruction','storeLayout','turfDistance',
     'changeFleet','changeInterval','applyCatchmentObservation','syncBangkokDemandSource'];
 const src=readFileSync(new URL('index.tsx',root),'utf8');
 const app=ts.createSourceFile('index.tsx',src,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
@@ -86,7 +86,7 @@ function game({shared=false,stub=false,protectedMode}={}){
     engine.runInNewContext({self,Math:math,TextDecoder,Response,Blob,URL,DecompressionStream,exports:{},require:n=>deps.get(n)});
     const send=(type,payload)=>self.onmessage({data:{type,payload}}),packet=type=>packets.findLast(m=>m.type===type);
     const readout={textContent:''};
-    const view={trains:{features:[]},NYC_MODE:false,catchmentDemand:{source:'loading'},pendingRetainedCatchment:undefined,ordinaryResetComplete:false,
+    const view={pendingExpressMarkerReset:undefined,trains:{features:[]},NYC_MODE:false,catchmentDemand:{source:'loading'},pendingRetainedCatchment:undefined,ordinaryResetComplete:false,
         routeDetailsPanel:{querySelector:n=>n==='[data-local-demand]'?readout:null},
         RUSH_MODE:false,rushStarted:false,ARL_MODE:false,CAREER_MODE:false,pendingCareerStop:undefined,mode:'none',leftPanelMode:'construction',panelOpen:true,
         STATION_BUILD_COST:25e6,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},mapHint:{dataset:{}},

@@ -29,7 +29,7 @@ const fareTick=app.slice(tickStart,tickEnd);assert.ok(fareTick.includes('pending
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['clearTrainsFromCurrentServiceSnapshot','changeFleet','changeInterval','renderFareComparison','formatLedger','formatNumber','updateSimulationNetwork'];
 const appScript=new vm.Script(ts.transpile(names.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast)).concat([
-`function observeService(data){const e={data},payload=data.payload;${service}}`,
+`function observeService(data){const owner=simulationWorker,e={data},payload=data.payload;${service}}`,
 `function observeFare(payload){if(payload.revision!==simulationRevision)return;${fareTick}}`,
 ]).join('\n'),{target:ts.ScriptTarget.ES2022}),{filename:'fleet-ack-app-shadow.js'});
 async function runWorker(nyc,{career=false}={}){
@@ -57,7 +57,7 @@ function makeApp(game,nyc,before){
  const c={trains:{features:[]},FARE_PLANS,emptyFareComparison,fleetSize,MAX_FLEET,departureInterval,connectedStopCount,CAREER_MODE:false,RUSH_MODE:false,ARL_MODE:false,NYC_MODE:nyc,nycDemandState:'ready',rushState:{done:false},rushStarted:false,
   simulationRevision:1,fareFleetRequest:0,pendingFareReset:undefined,pendingRetainedFare:undefined,estimateFare:before.fareComparison,serviceScheduleFeedback:schedule,serviceCounts:before.services,trainsCountDisplay:{},
   simulationWorker:{postMessage(m){commands.push(structuredClone(m));game.send(m.type,m.payload);}},
-  simulationProgress:{simTime:before.simTime,budget:before.budget},routeDetailsPanel:container,stationService:null,leftPanelMode:'route-details',panelOpen:true,
+  takeExpressMarkerReset:()=>false,simulationProgress:{simTime:before.simTime,budget:before.budget},routeDetailsPanel:container,stationService:null,leftPanelMode:'route-details',panelOpen:true,
   showErrorBanner:no,storeLayout:()=>saves.push(1),invalidateTrip:no,renderRush:no,renderRouteDetailsPanel:()=>c.renderFareComparison(container),fleetChangeMessage:'',
   lines:{features:game.board.lines},stations:{features:game.board.stations},catchmentDemand:before.catchmentDemand??{source:'ready'},replaceStationQueueObservation:no,
   selectedLineId:game.board.lines.at(-1).id,refreshTrackSpeeds:no,refreshSix:no,inspectorWatch:'',watchInspector:no,renderFirstService:no,stationServiceStop:()=>null,

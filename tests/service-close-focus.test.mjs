@@ -46,7 +46,7 @@ function routedService(){
 
 function exercise({line,stop},{width=320,detail=0,trusted=true,station=false,workspace='route-details',outside=false,
     duringClose=false,missingDock=false,hiddenDock=false,disabledDock=false,press=true,escape=false,blur='body'}={}){
-    const doc={activeElement:null,body:{name:'BODY'}},focusLog=[],noop=()=>{};
+    const doc={activeElement:null,body:{name:'BODY'},querySelector:()=>null},focusLog=[],noop=()=>{};
     class Button{
         constructor(name){this.name=name;this.isConnected=true;this.disabled=false;}
         setAttribute(k,v){this[k]=v;}
@@ -63,6 +63,7 @@ function exercise({line,stop},{width=320,detail=0,trusted=true,station=false,wor
         }}};
     serviceBtn.disabled=disabledDock;
     const ctx={document:doc,closePanel,serviceBtn,visibleLayerControl,panelOpen:false,leftPanelMode:workspace,
+        mode:'none',RUSH_MODE:false,ARL_MODE:false,ordinaryResetComplete:false,
         selectedLineId:line.id,leftPanelContainer:sheet,stationService:station?stationServiceContext(stop,line.id):null,
         uiContainer:{dataset:{panel:'map'},querySelector:q=>q==='#service-dock'&&!missingDock?serviceBtn:null},
         routeDetailsPanel:{scrollTop:30,querySelector:q=>q==='[data-station-return]'&&station?back:null},
