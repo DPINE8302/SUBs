@@ -108,9 +108,9 @@ test('a duplicate supersedes a real earlier budget refusal without leaking into 
     ctx.clearResolvedStationBudgetHint(price);
     assert.equal(announced.length,before);assert.equal(ctx.mapHint.textContent,duplicate);
     ctx.setMode('delete');
-    assert.match(ctx.mapHint.textContent,/remaining trains restart/);assert.doesNotMatch(ctx.modeHint.textContent,/station here/);
+    assert.match(ctx.mapHint.textContent,/can restart trains and clear waiting and onboard riders/);assert.doesNotMatch(ctx.modeHint.textContent,/station here/);
     ctx.setMode('none');
-    assert.doesNotMatch(ctx.mapHint.textContent,/station here|remaining trains restart/);
+    assert.doesNotMatch(ctx.mapHint.textContent,/station here|restart trains/);
     assert.deepEqual(calls,[['debit',price],['update']]);
 });
 

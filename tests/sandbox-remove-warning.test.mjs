@@ -15,8 +15,7 @@ const first=source.indexOf('function renderFirstService('),next=source.indexOf('
 assert.ok(first>0&&next>first);
 const draw=ts.transpile(source.slice(start,end)+'\n'+source.slice(first,next),{target:ts.ScriptTarget.ES2022});
 const old='Tap an existing track or station to remove it.';
-const bangkokNotice='Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.';
-const nycNotice='Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.';
+const sandboxNotice='Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.';
 const family=' Removing a track also removes any Express service that uses it.';
 function startMode(flags={}){
     const written=[];
@@ -43,7 +42,7 @@ function startMode(flags={}){
 }
 test('both Sandbox cities warn on both existing surfaces before a Remove hit',()=>{
     for(const NYC_MODE of [false,true]){
-        const a=startMode({NYC_MODE}),notice=NYC_MODE?nycNotice:bangkokNotice;
+        const a=startMode({NYC_MODE}),notice=sandboxNotice;
         assert.equal(a.modeHint.textContent,notice);assert.equal(a.mapHint.textContent,notice);
         assert.deepEqual(a.written,[['inspector',notice],['map',notice]]);
         a.refresh();assert.equal(a.written.length,2,'unchanged status is not re-announced');
@@ -63,7 +62,7 @@ test('shared-track scope is disclosed on the existing two live surfaces, only wh
     for(const NYC_MODE of [false,true]){
         const [physical]=(NYC_MODE?nycCorridorLayout():blueCorridorLayout()).lines;
         const express={...physical,id:4,properties:{...physical.properties,id:4,sharedWith:physical.id}};
-        const base=NYC_MODE?nycNotice:bangkokNotice;
+        const base=sandboxNotice;
         const a=startMode({NYC_MODE,lines:{features:[physical,express]}});
         assert.equal(a.modeHint.textContent,base+family);assert.equal(a.mapHint.textContent,base+family);
         assert.equal(a.scope.uiContainer.dataset.tool,'delete');
@@ -87,7 +86,7 @@ test('a live network change does not replace a current error or re-arm another t
     const a=startMode({lines:{features:[physical]}});
     a.modeHint.textContent='The last build could not be saved.';
     a.scope.lines.features=[physical,express];a.changed();
-    assert.equal(a.mapHint.textContent,bangkokNotice+family);
+    assert.equal(a.mapHint.textContent,sandboxNotice+family);
     assert.equal(a.modeHint.textContent,'The last build could not be saved.');
     a.scope.mode='set-origin';a.refresh();const copy=a.mapHint.textContent;
     a.scope.lines.features=[physical];a.changed();

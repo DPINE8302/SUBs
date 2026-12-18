@@ -476,7 +476,8 @@ self.onmessage = (e) => {
                 revision=payload.revision;
                 // This guarded removal cannot alter any served stop's identity or coordinates.
                 if(nycSampleTopology)nycSampleTopology.revision=revision;
-                publishServiceState(undefined,undefined,{stationId:payload.removedStation,comparison:fareComparison});
+                publishServiceState(undefined,undefined,{stationId:payload.removedStation,comparison:fareComparison,
+                    ...(nycEnabled?{}:{catchmentDemand:catchmentSnapshot()})});
             }else{
                 const previousRevision=revision;
                 const previousImportEnvelopes=payload.fileLayoutReplacement===true&&!nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&
@@ -632,7 +633,7 @@ self.onmessage = (e) => {
 // --- NETWORK & INITIALIZATION ---
 type RemovalStamp={revision:number;lines:string[];stations:{id:number;json:string}[]};
 let removalStamp:RemovalStamp|null=null;
-const nycSandbox=()=>nycEnabled&&!rushEnabled&&!arlEnabled&&!careerClock;
+const ordinarySandbox=()=>!rushEnabled&&!arlEnabled&&!careerClock;
 const own=(value:object,key:string)=>Object.prototype.hasOwnProperty.call(value,key);
 const onlyKeys=(value:unknown,keys:readonly string[]):value is Record<string,any>=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k));
 const dense=(value:unknown):value is unknown[]=>Array.isArray(value)&&Object.keys(value).length===value.length;
@@ -644,7 +645,7 @@ function canonicalPoint(c:unknown):boolean{
 // Record bounded raw canonical features in original array order. In particular,
 // default normalization isn't used to equate absent metadata with changed data.
 function captureRemovalStamp(lines:Feature<LineString>[],stations:Feature<Point>[],revision:number):RemovalStamp|null{
-    if(!nycSandbox()||!Array.isArray(lines)||!Array.isArray(stations)||lines.length+stations.length>1000||!dense(lines)||!dense(stations))return null;
+    if(!ordinarySandbox()||!Array.isArray(lines)||!Array.isArray(stations)||lines.length+stations.length>1000||!dense(lines)||!dense(stations))return null;
     const result:RemovalStamp={revision,lines:[],stations:[]};
     let size=0;
     for(const kind of ['lines','stations'] as const){
@@ -684,7 +685,7 @@ function captureRemovalStamp(lines:Feature<LineString>[],stations:Feature<Point>
 }
 function preserveAfterUnusedStationRemoval(payload:any):boolean{
     const id=payload.removedStation,old=removalStamp;
-    if(!nycSandbox()||!old||old.revision!==revision||!Number.isSafeInteger(payload.revision)||payload.revision!==revision+1||
+    if(!ordinarySandbox()||!old||old.revision!==revision||!Number.isSafeInteger(payload.revision)||payload.revision!==revision+1||
         payload.persist!==true||payload.additive!==false||!canonicalId(id)||payload.lines?.length!==old.lines.length||
         payload.stations?.length!==old.stations.length-1)return false;
     const target=simStations[id],queue=stationQueues[id];
@@ -960,11 +961,16 @@ function serviceSnapshot() {
 }
 function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},
     fleetAck?:{id:number|string;request:number;count:number},
-    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>},
+    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>;catchmentDemand?:ReturnType<typeof catchmentSnapshot>},
     importedLineRidership?:Record<string,number>) {
     publishNetworkObservation({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
         ...(retainedFareComparison?{retainedFareComparison}:{}),...(importedLineRidership?{importedLineRidership}:{})});
     publishInspector();
+}
+
+function catchmentSnapshot(){
+    return {stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,
+        source:typeof self.fetch==='function'?placesState:'fixture'};
 }
 
 function createDemandGrid() {
@@ -1049,7 +1055,7 @@ function simulationTick() {
             sandboxModes:rushEnabled?undefined:{...sandboxModes},
             nycDemand:nycEnabled?{state:nycDemandState,jobs:nycDemand?.total??0,mappedAlternatives:!!nycGround,
                 ...(maxSampleAccessStops===undefined?{}:{maxSampleAccessStops})}:undefined,
-            catchmentDemand:nycEnabled||rushEnabled?undefined:{stops:places?placedAccess.length:localCatchments.length,attempts:catchmentAttempts,rail:catchmentRail,source:typeof self.fetch==='function'?placesState:'fixture'},
+            catchmentDemand:nycEnabled||rushEnabled?undefined:catchmentSnapshot(),
             fareReceipts,
             servicePayments,
             fareCents:careerClock?CAREER_RULES.fareCents:rushEnabled?undefined:sandboxFare,

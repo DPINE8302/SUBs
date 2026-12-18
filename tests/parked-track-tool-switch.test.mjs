@@ -419,13 +419,13 @@ test('compact Resume retains pointer/protected behavior and skips the handoff wh
 
 
 function earlierChoice(f){
-    const layouts=blueCorridorLayout(),values=new Map(),writes=[],reloads=[];
+    const layouts=blueCorridorLayout(),values=new Map(),writes=[],reads=[],reloads=[];
     const legacy=JSON.stringify({version:2,network:{
         lines:{type:'FeatureCollection',features:layouts.lines},
         stations:{type:'FeatureCollection',features:layouts.stations}
     },checkpoint:{elapsed:25680,budget:4_975_002_770.14}});
     values.set(SECOND_EDITION_KEY,legacy);
-    const storage={getItem:key=>values.get(key)??null,setItem(key,raw){values.set(key,raw);writes.push(key);}};
+    const storage={getItem(key){reads.push(key);return values.get(key)??null;},setItem(key,raw){values.set(key,raw);writes.push(key);}};
     const guard=createDraftWriteGuard(storage);
     assert.equal(guard.load(),undefined);
     let card;
@@ -438,13 +438,13 @@ function earlierChoice(f){
         return node;
     };
     const location={search:'?city=bangkok&continue&map=simple',reload(){reloads.push('older network');}};
-    Object.assign(f.ctx,{localStorage:storage,location,window:{location},URLSearchParams,loadDraft,readSecondEdition,
+    Object.assign(f.ctx,{localStorage:storage,location,window:{location},URLSearchParams,Error,loadDraft,readSecondEdition,
         draftWriteGuard:guard,INITIAL_PROGRESS,DRAFT_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
         simulationProgress:{...INITIAL_PROGRESS},isPlaying:false,draftStatus:{before(n){card=n;}}});
     vm.runInContext(ts.transpile(get('offerEditionMigration'),{target:ts.ScriptTarget.ES2022}),f.ctx);
     f.ctx.offerEditionMigration();
     assert.equal(card.open,true);
-    return {values,writes,reloads,legacy,button:card.querySelector('button'),info:card.querySelector('p'),storage};
+    return {values,writes,reads,reloads,legacy,button:card.querySelector('button'),info:card.querySelector('p'),storage};
 }
 
 test('Use earlier network waits for an active Redo-only Track draft and lets its real Redo remain usable',()=>{
@@ -490,5 +490,67 @@ test('earlier network still opens in one step for pristine work but asks before 
             assert.deepEqual(migration.writes,[]);assert.deepEqual(migration.reloads,[]);
         }
         assert.equal(migration.values.get(SECOND_EDITION_KEY),migration.legacy);
+    }
+});
+
+
+test('a completed legacy switch keeps its receipt and retires the same control even if reload does not replace the page',()=>{
+    for(const outcome of ['denied','returned','newer peer']){
+        const f=app(1120,{city:'bangkok'}),m=earlierChoice(f);
+        f.ctx.window.location.reload=()=>{
+            m.reloads.push(outcome);
+            if(outcome!=='returned')throw Error('synthetic reload denial');
+        };
+        m.button.focus();
+        const activate=detail=>m.button.onclick({isTrusted:true,detail,currentTarget:m.button});
+        activate(0);
+        const applied=m.values.get(DRAFT_KEY);
+        assert.equal(m.button.textContent,'Earlier network saved');
+        assert.equal(m.button.attrs['aria-disabled'],'true');assert.equal(f.ctx.document.activeElement,m.button);
+        const receipt=m.info.textContent;assert.match(receipt,/Earlier layout saved.*open the current save/);
+        assert.deepEqual(m.writes,[DRAFT_KEY,MIGRATION_KEY]);assert.deepEqual(m.reloads,[outcome]);
+        let kept=applied;
+        if(outcome==='newer peer'){
+            const remote=JSON.parse(applied);remote.progress.budget-=10;
+            kept=JSON.stringify(remote);m.values.set(DRAFT_KEY,kept);
+        }
+        const observed=m.reads.length;
+        activate(1);activate(0);activate(1);
+        assert.equal(m.info.textContent,receipt);assert.equal(m.reads.length,observed);
+        assert.deepEqual(m.writes,[DRAFT_KEY,MIGRATION_KEY]);assert.deepEqual(m.reloads,[outcome]);
+        assert.equal(m.values.has('bangkok-transit.pre-consolidation.v1'),false);
+        assert.equal(m.values.get(DRAFT_KEY),kept);assert.equal(m.values.get(SECOND_EDITION_KEY),m.legacy);
+        assert.equal(f.ctx.suppressSave,true);assert.equal(f.ctx.document.activeElement,m.button);
+        assert.deepEqual(f.commands,[]);assert.equal(f.budget(),5e9);
+    }
+});
+
+test('a real failed current-draft write leaves the same Use earlier network step retryable',()=>{
+    for(const blocked of [DRAFT_KEY,MIGRATION_KEY]){
+        const f=app(1120,{city:'bangkok'}),m=earlierChoice(f);
+        const accept=m.storage.setItem;
+        m.storage.setItem=(key,raw)=>{
+            if(key===blocked)throw Error('synthetic quota failure');
+            accept(key,raw);
+        };
+        m.button.focus();m.button.onclick();
+        if(blocked===DRAFT_KEY){
+            assert.match(m.info.textContent,/quota failure/);
+            assert.equal(m.button.attrs['aria-disabled'],undefined);assert.equal(f.ctx.suppressSave,false);
+            assert.deepEqual(m.writes,[]);assert.deepEqual(m.reloads,[]);
+            assert.equal(m.values.has(DRAFT_KEY),false);assert.equal(m.values.has(MIGRATION_KEY),false);
+            m.storage.setItem=accept;m.button.onclick();
+            assert.deepEqual(m.writes,[DRAFT_KEY,MIGRATION_KEY]);
+        }else{
+            // A marker error does not undo an already accepted canonical write.
+            assert.deepEqual(m.writes,[DRAFT_KEY]);
+            assert.equal(m.values.has(MIGRATION_KEY),false);
+            m.storage.setItem=accept;m.button.onclick();
+            assert.deepEqual(m.writes,[DRAFT_KEY],'repeated native activation cannot retry the committed write');
+        }
+        assert.deepEqual(m.reloads,['older network']);
+        assert.equal(m.button.attrs['aria-disabled'],'true');assert.equal(f.ctx.document.activeElement,m.button);
+        assert.equal(m.values.get(SECOND_EDITION_KEY),m.legacy);
+        assert.equal(f.ctx.suppressSave,true);
     }
 });
