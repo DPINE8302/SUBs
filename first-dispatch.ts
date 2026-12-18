@@ -11,7 +11,7 @@ export function installFirstDispatch(c:FirstDispatchOptions){
     <div class="ac-itinerary-caption"><i></i>Proposed alignment<strong>Build cost · ${c.cost}</strong></div>
     <div class="ac-start-actions"><button type="button" data-commission aria-describedby="first-briefing-status">Start this line <span aria-hidden="true">→</span></button><button type="button" data-manual>Build my own</button></div>
     <p id="first-briefing-status" role="status"></p></div>
-    <div data-dispatch hidden><h2 tabindex="-1" data-dispatch-title role="status">Ready to run</h2><p data-dispatch-detail></p>
+    <div data-dispatch hidden><h2 tabindex="-1" data-dispatch-title role="status">Ready to run</h2><p data-dispatch-save role="status"></p><p data-dispatch-detail></p>
     <progress max="100" value="0" aria-label="First service and commuter milestones"></progress>
     <div class="ac-start-actions"><button type="button" data-next></button><button type="button" data-inspect>Inspect service</button></div></div>`;
     parent.append(intro);
@@ -19,6 +19,7 @@ export function installFirstDispatch(c:FirstDispatchOptions){
     const dismiss=$<HTMLButtonElement>('[data-dismiss]'), commission=$<HTMLButtonElement>('[data-commission]'), manual=$<HTMLButtonElement>('[data-manual]');
     const status=$<HTMLElement>('#first-briefing-status'), briefing=$<HTMLElement>('[data-briefing]'), dispatch=$<HTMLElement>('[data-dispatch]');
     const title=$<HTMLElement>('[data-dispatch-title]'), detail=$<HTMLElement>('[data-dispatch-detail]'),progress=$<HTMLProgressElement>('progress');
+    const saveDetail=$<HTMLElement>('[data-dispatch-save]');
     const next=$<HTMLButtonElement>('[data-next]'),inspect=$<HTMLButtonElement>('[data-inspect]');
     let state:FirstDispatchEvent|undefined;
     let phase:'offer'|'live'|'closed'='offer';
@@ -92,5 +93,5 @@ export function installFirstDispatch(c:FirstDispatchOptions){
     inspect.onclick=()=>act('inspect');
     dismiss.onclick=()=>{const focused=intro.contains(document.activeElement);phase='closed';refresh();if(focused)parent.querySelector<HTMLElement>('#ac-build')?.focus();};
     refresh();
-    return {update(value:FirstDispatchEvent){state=value;refresh();}};
+    return {update(value:FirstDispatchEvent){state=value;refresh();},setTrackSaveDetail(message:string){content(saveDetail,message);}};
 }

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
-import {normalizeLayout} from '../scenario-storage.ts';
+import {normalizeLayout,isPersistableExpressParentId} from '../scenario-storage.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {NYC_PLATFORM,samePlatformPoint} from '../nyc-interchanges.ts';
 import {departureInterval,estimatedHeadway,MAX_FLEET,INTERVAL_OPTIONS,fleetSize,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
@@ -109,7 +109,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
   calls.push({before,to:[...map.center],scale:map.scale,sw:bounds.sw,ne:bounds.ne});return out;
  };
  const watch=[], toggles=[];
- const ctx={document,servicePanelRender:0,indexTrackStops,activeStationService,stationServiceContext,NYC_PLATFORM,samePlatformPoint,captureMapView,sameHandoffCamera,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
+ const ctx={document,servicePanelRender:0,indexTrackStops,isPersistableExpressParentId,activeStationService,stationServiceContext,NYC_PLATFORM,samePlatformPoint,captureMapView,sameHandoffCamera,pendingServiceStopFit:null,HTMLButtonElement:Node,getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),lines:{features:layout.lines},stations:{features:layout.stations},selectedLineId:1,selectedStationId:null,stationService:null,
    routePanelSignature:'',stationSignature:'',renderedServiceId:null,simulationRevision:1,mapQueueSignature:'',fleetChangeMessage:'',
    map,nycConnectedChoices:false,mapRidership:false,stationsToggle:{checked:stopsOn},handleLayerToggle:()=>toggles.push('changed'), leftPanelMode:'route-details',panelOpen:true,mode:'none', uiContainer:root,
    routeDetailsPanel:service, stationDetailsPanel:station, journeyPlannerPanel:journey, constructionPanel:build,demandDetailsPanel:demand,leftPanelContainer:left,

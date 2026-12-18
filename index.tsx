@@ -36,7 +36,7 @@ import {captureMapView,currentFittedTerminals,rememberFittedService,sameHandoffC
 import {activeStationService,stationServiceContext,type StationServiceContext} from './station-service-context';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BANGKOK_MODE_LINK } from './launch-selection';
-import { captureGameReset, createDraftWriteGuard, resetGameProgress, ResetConfirmationChanged, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
+import { captureGameReset, createDraftWriteGuard, isPersistableExpressParentId, resetGameProgress, ResetConfirmationChanged, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
 import {CAREER_MODE} from './scenario-storage';
@@ -216,7 +216,7 @@ const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]]
 // --- DOM ELEMENTS ---
 let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
-let draftStatus: HTMLParagraphElement;
+let draftStatus: HTMLParagraphElement & {reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere')=>void};
 let lastSavedTimestamp = 0;
 let draftWriteGuard:ReturnType<typeof createDraftWriteGuard>|undefined;
 let lastProgressSave = 0;
@@ -229,7 +229,7 @@ const uiContainer = document.getElementById('ui-container');
 let leftPanelContainer: HTMLDivElement;
 let stationDetailsPanel:HTMLDivElement;
 let mapActions:HTMLElement;
-let mapHint:HTMLElement;
+let mapHint:HTMLElement & {keepTrackFinishSave?:()=>boolean};
 let mapPrice:HTMLElement;
 let quickFinish:HTMLButtonElement;
 let quickUndo:HTMLButtonElement;
@@ -507,6 +507,7 @@ function storeLayout():SaveOutcome {
         if(result?.kind==='conflict'){
             draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
             if(draftStatus.ownerDocument?.getElementById('metro-starter-save'))showStarterSaveReceipt('updated-elsewhere',false);
+            try{draftStatus.reflectTrackFinishSave?.('updated-elsewhere');}catch{}
             return 'updated-elsewhere';
         }
         if(result?.kind!=='saved'){
@@ -531,6 +532,8 @@ function storeLayout():SaveOutcome {
                 notice.classList.replace('error-banner','info-banner');
             }else notice.remove();
         }
+        // This write is already committed; a retired notice cannot change its result.
+        try{draftStatus.reflectTrackFinishSave?.('saved');}catch{}
         return 'saved';
     }catch{
         draftStatus.textContent=manualSaveMessage('unavailable',0);
@@ -841,8 +844,13 @@ function refreshSix(){
     sixButton.hidden=!hasL||exists;
     if(qButton){
         qButton.hidden=!hasL||!exists||hasQ;
-        qButton.disabled=qLoading;
-        if(qPack&&!qButton.hidden)qButton.textContent='Add the Q · '+formatCurrency(buildQProposal(qPack,nextStationId,nextLineId).cost);
+        // Leave the exact review control focusable. qLoading still gates its action.
+        if(qLoading)qButton.setAttribute('aria-disabled','true');else qButton.removeAttribute('aria-disabled');
+        if(!qButton.hidden){
+            const label=qLoading?'Loading the Q alignment…':qPack?
+                'Add the Q · '+formatCurrency(buildQProposal(qPack,nextStationId,nextLineId).cost):'Review the Q to Brooklyn';
+            if(qButton.textContent!==label)qButton.textContent=label;
+        }
     }
     if(map?.getSource('nyc-interchange')){
         const graph=nycLayoutInterchanges();
@@ -858,6 +866,19 @@ function canExtendNYCSave(){
         ?'This New York save changed in another tab. Nothing was built or charged. Export any unsaved layout before reloading.'
         :'Could not check the current New York save. Nothing was built or charged.');
     return false;
+}
+function captureNYCCappedDraftRefresh(scene:NonNullable<typeof map>,source:unknown,addition:Layout){
+    if(lines.features.length+stations.features.length+addition.lines.length+addition.stations.length!==1000)return;
+    const quote=costDisplay,workbench=leftPanelContainer,points=drawingLinePoints,revision=simulationRevision;
+    const owns=()=>source&&map===scene&&scene.getSource('lines')===source&&uiContainer.dataset.mapReady==='true'&&
+        mode==='draw-track'&&panelOpen&&leftPanelMode==='construction'&&leftPanelContainer===workbench&&
+        drawingLinePoints===points&&points.length>=2&&quote&&quote===costDisplay&&workbench.contains(quote)&&visibleLayerControl(quote);
+    if(!owns())return;
+    return ()=>{
+        if(owns()&&simulationRevision===revision+1&&lines.features.length+stations.features.length===1000&&
+            lines.features.at(-1)===addition.lines.at(-1)&&stations.features.at(-1)===addition.stations.at(-1))
+            updateCostDisplay();
+    };
 }
 function selectAndFitNYCExtension(scene:NonNullable<typeof map>,source:unknown,route:Feature<LineString>,combined:boolean){
     const compact=matchMedia('(max-width:700px)').matches;
@@ -921,6 +942,7 @@ async function addNewYorkQ(){
         showErrorBanner('A station already occupies this alignment. Your existing layout has not changed.');return;
     }
     if(!canExtendNYCSave())return;
+    const refreshDraft=captureNYCCappedDraftRefresh(scene,source,layout);
     payForConstruction(cost);
     nextStationId+=layout.stations.length;nextLineId++;
     stations.features.push(...layout.stations);lines.features.push(...layout.lines);
@@ -938,6 +960,7 @@ async function addNewYorkQ(){
         'Q corridor added. Mapped transfers at Union Square and Canal St.':qLinks.length?
         'Q corridor added. Check the map for available transfers.':'Q corridor added. It has no mapped transfers on this layout.',
         saved,7000);
+    refreshDraft?.();
 }
 function addNewYorkSix(){
     if(!NYC_MODE)return;
@@ -950,6 +973,7 @@ function addNewYorkSix(){
         showErrorBanner('An existing station occupies this corridor. It has not been replaced.');return;
     }
     if(!canExtendNYCSave())return;
+    const refreshDraft=captureNYCCappedDraftRefresh(scene,source,extension);
     payForConstruction(NYC_SIX_COST);
     nextStationId+=extension.stations.length;nextLineId++;
     stations.features.push(...extension.stations);lines.features.push(...extension.lines);
@@ -958,6 +982,7 @@ function addNewYorkSix(){
     selectAndFitNYCExtension(scene,source,extension.lines[0],true);
     showNYCExtensionReceipt(nycLayoutInterchanges().hasOriginalPair?'Union Square transfer opened · MTA minimum 3 min':
         '6 corridor added. The original Union Square platform link is unavailable on this layout.',saved,7500);
+    refreshDraft?.();
 }
 function fitCityCorridor(){
     if(!map||!lines.features[0]?.geometry.coordinates.length)return;
@@ -1021,7 +1046,34 @@ function renderCityLaunch(){
         sixButton.title='Grand Central to Brooklyn Bridge, with a 3-minute L transfer at Union Square';
         sixButton.onclick=addNewYorkSix;
         qButton=document.createElement('button');qButton.type='button';qButton.className='demo-button';qButton.hidden=true;
-        qButton.textContent='Review the Q to Brooklyn';qButton.onclick=()=>void addNewYorkQ();
+        qButton.textContent='Review the Q to Brooklyn';
+        const reviewQ=qButton;
+        const ownsQ=(event:Event)=>event.currentTarget===reviewQ&&qButton===reviewQ&&reviewQ.isConnected&&
+            !reviewQ.hidden&&panelOpen&&leftPanelMode==='construction'&&constructionPanel.contains(reviewQ)&&
+            !reviewQ.closest('[hidden],[inert]');
+        let heldSpace:'idle'|'fresh'|'blocked'='idle';
+        reviewQ.onclick=event=>{
+            if(!event||!ownsQ(event)||qLoading)return;
+            if(!qPack&&heldSpace==='fresh')heldSpace='blocked';
+            void addNewYorkQ();
+        };
+        // Review and purchase need distinct deliberate activations. A key
+        // held across the async boundary is not approval of the loaded price.
+        reviewQ.onkeydown=event=>{
+            if(!ownsQ(event)||(event.key!=='Enter'&&event.key!==' '))return;
+            if(event.key===' '){
+                if(qLoading||event.repeat&&heldSpace==='idle')heldSpace='blocked';
+                else if(heldSpace==='idle')heldSpace='fresh';
+            }
+            if(qLoading||event.repeat)event.preventDefault();
+        };
+        reviewQ.onkeyup=event=>{
+            if(event.key!==' ')return;
+            const blocked=heldSpace==='blocked';
+            heldSpace='idle';
+            if(blocked&&ownsQ(event))event.preventDefault();
+        };
+        reviewQ.onblur=()=>{heldSpace='idle';};
         panel.append(price,demoButton,sixButton,qButton);
     }
     constructionPanel.append(panel);
@@ -1276,6 +1328,7 @@ function clearResolvedStationBudgetHint(budget:number){
 }
 
 function updateDrawingUIState(removeHintOnly=false) {
+    const ownsFinishReceipt=mapHint?.keepTrackFinishSave?.();
     const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     const ordinaryRemove=sandbox
         ? (NYC_MODE?'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.':
@@ -1323,7 +1376,7 @@ function updateDrawingUIState(removeHintOnly=false) {
     if(mode!=='draw-track'){
         if(modeHint.textContent!==hints[mode])modeHint.textContent=hints[mode];
         const mapText=mode==='none'?(blueprintMemory.summary?'Unbuilt track paused. Open Build to resume.':RUSH_MODE?'Thon Buri → Sathon':lines.features.length?'Tap a station or line to inspect it':'Place a station to start building'):hints[mode];
-        if(mapHint&&mapHint.textContent!==mapText){
+        if(mapHint&&!ownsFinishReceipt&&mapHint.textContent!==mapText){
             delete mapHint.dataset.stationBudgetRefusal;
             mapHint.textContent=mapText;
         }
@@ -1723,6 +1776,10 @@ function handleFinishLineClick(event?:MouseEvent) {
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
     const source=event?.currentTarget;
     const focusedFinish=source===document.activeElement&&(source===quickFinish||source===finishLineBtn);
+    const finishView=mapHint?.isConnected&&mode==='draw-track'&&leftPanelMode==='construction'&&!panelOpen&&
+        !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&mapActions?.contains(mapHint)&&uiContainer.dataset.mapReady==='true'&&
+        matchMedia('(max-width:700px)').matches
+        ?{hint:mapHint,scene:map,linesSource:map?.getSource('lines'),revision:simulationRevision}:null;
     payForConstruction(cost);
 
     const newLine: Feature<LineString> = {
@@ -1746,8 +1803,49 @@ function handleFinishLineClick(event?:MouseEvent) {
     updateDataSource('lines', lines);
     nextLineId++;
     
-    updateSimulationNetwork(true,true);
+    const saved=updateSimulationNetwork(true,true);
     setMode('none');
+    if(finishView?.linesSource&&(saved==='unavailable'||saved==='updated-elsewhere')){
+        const {hint,scene,linesSource,revision}=finishView;
+        const owns=()=>scene===map&&map?.getSource('lines')===linesSource&&simulationRevision===revision+1&&
+            lines.features.at(-1)===newLine&&uiContainer.dataset.mapReady==='true'&&uiContainer.dataset.panel==='map'&&
+            mode==='none'&&!panelOpen&&leftPanelMode==='construction'&&mapHint===hint&&hint.isConnected&&mapActions?.contains(hint);
+        const normal='Tap a station or line to inspect it';
+        if(owns()&&hint.textContent===normal){
+            const status=draftStatus,guide=dispatchGuide;
+            let message='';
+            const retire=()=>{
+                delete hint.keepTrackFinishSave;
+                delete status.reflectTrackFinishSave;
+                if(hint.dataset.finishSaveReceipt===message){
+                    delete hint.dataset.finishSaveReceipt;
+                    if(hint.textContent===message)hint.textContent=normal;
+                }
+                guide?.setTrackSaveDetail('');
+            };
+            const keep=()=>{
+                if(owns()&&hint.textContent===message)return true;
+                retire();
+                return false;
+            };
+            const report=(result:'unavailable'|'updated-elsewhere')=>{
+                const next=result==='updated-elsewhere'
+                    ?'Track built here. Save changed elsewhere. Export layout before reloading.'
+                    :'Track built, but couldn’t save it. See Build for recovery.';
+                if(message===next)return;
+                message=next;
+                hint.dataset.finishSaveReceipt=message;
+                hint.textContent=message;
+                guide?.setTrackSaveDetail(message);
+            };
+            hint.keepTrackFinishSave=keep;
+            status.reflectTrackFinishSave=result=>{
+                if(!keep())return;
+                if(result==='saved')retire();else report(result);
+            };
+            report(saved);
+        }
+    }
     // Keyboard activation can remove its own control. Keep canvas focus and
     // any deliberately moved focus, and never change focus after a blocked build.
     const focused=document.activeElement;
@@ -3392,7 +3490,7 @@ function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
-    if(line.id===0&&line.properties.sharedWith===undefined)return;
+    if(!isPersistableExpressParentId(line.id))return;
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
         connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
     if(RUSH_MODE&&simulationProgress.budget<2*TRAIN_PURCHASE){
@@ -3470,7 +3568,7 @@ function renderRouteDetailsPanel() {
     const stopPattern=line?serviceStopPattern(line):null;
     const returnStop=stationServiceStop();
     const ordinarySandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
-    const unsupportedExpressParent=line?.id===0&&line.properties.sharedWith===undefined;
+    const unsupportedExpressParent=!!line&&line.properties.sharedWith===undefined&&!isPersistableExpressParentId(line.id);
     // Imports can replace every feature without changing IDs or vertex counts.
     const lineSignature = JSON.stringify([simulationRevision, selectedLineId, lines.features.map(f => [f.id,f.geometry.coordinates.length]),returnStop?.id,returnStop?.properties.name]);
     let restoreSelector:string|undefined;
@@ -3736,7 +3834,8 @@ function renderRouteDetailsPanel() {
         warnExpressAdd?' Adding express clears any waiting or onboard riders across all lines. Press Run to restart trains.':
         ordinarySandbox?'':' Adding express pauses and restarts trains.';
     setText('[data-service-pattern]',ARL_MODE?'Fixed historical route · trains stop at every station.':
-        unsupportedExpressParent?'Local · Express can’t be saved on Line 0.':line.properties.sharedWith?(localStops.length>2
+        unsupportedExpressParent?(line.id===0?'Local · Express can’t be saved on Line 0.':
+            'Local · This line ID is outside the range for saved express services.'):line.properties.sharedWith?(localStops.length>2
         ? `Nonstop · bypasses ${localStops.length-2} · shares Line ${line.properties.sharedWith} rails`
         : 'Shared rails · no intermediate stops remain')
         : localStops.length<3?'Local · connect three stops to add express':'Local · stops everywhere.'+addContext);

@@ -14,8 +14,8 @@ const file=ts.createSourceFile('index.tsx',main,ts.ScriptTarget.Latest,true,ts.S
 const get=name=>file.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name)?.getText(file);
 assert.ok(get('setMode')&&get('dispatchAction'));
 const markup=intro.match(/intro\.innerHTML=`([^]*?)`;/)?.[1]??'';
-for(const key of ['data-dismiss','data-commission','data-manual','data-briefing','data-dispatch','data-dispatch-title','data-next','data-inspect'])assert.ok(markup.includes(key));
-function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false,city='bangkok',stopCount=1,compact=true,trusted=true,refuseNext=false,hiddenTrack=false,disabledTrack=false,unpressedTrack=false,parked=false,retryCase=false}={}){
+for(const key of ['data-dismiss','data-commission','data-manual','data-briefing','data-dispatch','data-dispatch-title','data-dispatch-save','data-next','data-inspect'])assert.ok(markup.includes(key));
+function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false,disabledStop=false,unpressedStop=false,movedFocus=false,city='bangkok',stopCount=1,compact=true,trusted=true,refuseNext=false,hiddenTrack=false,disabledTrack=false,unpressedTrack=false,parked=false,retryCase=false,finishSave=''}={}){
     const focusLog=[],focusOptions=[],work=[];
     const observer=[];
     let active=null;
@@ -39,7 +39,7 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
             const briefing=new Node('briefing'), progress=new Node('live progress');
             this.append(briefing,'[data-briefing]');this.append(progress,'[data-dispatch]');
             for(const [key,name] of [['[data-commission]','Start this line'],['[data-manual]','Build my own'],['#first-briefing-status','Briefing status']])briefing.append(new Node(name),key);
-            for(const [key,name] of [['[data-dispatch-title]','Dispatch title'],['[data-dispatch-detail]','Dispatch detail'],['progress','Progress'],['[data-next]','Current next step'],['[data-inspect]','Inspect service']])progress.append(new Node(name),key);
+            for(const [key,name] of [['[data-dispatch-title]','Dispatch title'],['[data-dispatch-detail]','Dispatch detail'],['[data-dispatch-save]','Track save receipt'],['progress','Progress'],['[data-next]','Current next step'],['[data-inspect]','Inspect service']])progress.append(new Node(name),key);
             this.append(new Node('Dismiss'),'[data-dismiss]');
         }
     }
@@ -77,7 +77,7 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
         renderFirstService(){context.retrying();},
         practiceMarkers:[],preview(){},launch(){return {built:true};},focusLog,work};
     const code=layerVisibility+'\n'+intro+'\n'+get('practicePinsAreDecorative')+'\n'+get('setMode')+'\n'+get('dispatchAction')+
-        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});globalThis.afterStop=()=>{setMode('none');service.update({step:firstStep,progress:16,connected:false});};globalThis.retrying=()=>service.update({step:firstDispatchStep(retryGoal,false,'bangkok-retrying'),progress:50,connected:true});";
+        "\nconst service=installFirstDispatch({parent:root,place:{code:'NYC',title:'Across the East River',prompt:'Prompt',badge:'L',origin:'8 Av',destination:'Bedford Av'},primary,preview,buildStarter:launch,act:dispatchAction,cost:'$191M',loading:()=>''});service.update({step:{action:'stop',status:'Place stations',detail:'Use Stop',button:'Place station'},progress:0,connected:false});globalThis.afterStop=()=>{setMode('none');service.update({step:firstStep,progress:16,connected:false});};globalThis.retrying=()=>service.update({step:firstDispatchStep(retryGoal,false,'bangkok-retrying'),progress:50,connected:true});globalThis.reportFinishSave=message=>service.setTrackSaveDetail(message);";
     vm.runInNewContext(ts.transpile(code,{target:ts.ScriptTarget.ES2022}),context);
     if(path==='[data-next]'){
         const first=root.querySelector('[data-manual]');
@@ -86,6 +86,19 @@ function simulate(path,{focusInside=true,detail=0,refused=false,hiddenStop=false
         context.afterStop();for(const notify of observer)notify();
         ready=!refuseNext;afterInitial=true;
         if(parked)context.blueprintMemory.summary={points:2};
+    }
+    if(finishSave){
+        const note=root.querySelector('[data-dispatch-save]'),detail=root.querySelector('[data-dispatch-detail]'),next=root.querySelector('[data-next]');
+        const before={steps:detail.textContent,next:next.textContent};
+        assert.equal(note.visible,true);
+        context.reportFinishSave(finishSave);
+        for(const notify of observer)notify();
+        assert.equal(note.textContent,finishSave);
+        assert.equal(detail.textContent,before.steps);
+        assert.equal(next.textContent,before.next);
+        context.reportFinishSave('');
+        assert.equal(note.textContent,'');
+        assert.equal(detail.textContent,before.steps);
     }
     const origin=root.querySelector(path);
     assert.equal(origin.visible,true);
@@ -153,4 +166,14 @@ test('the live Retry preserves keyboard focus and ignores repeated pending or un
     assert.equal(untrusted.nextLabel,'Retry passenger data');
     const foreign=simulate('[data-next]',{retryCase:true,focusInside:false});
     assert.equal(foreign.focus,'Map layers');assert.equal(foreign.retryAria,'true');
+});
+
+test('existing live first-service keeps its entire instructional detail while rendering an actual Finish save note',()=>{
+    assert.match(markup,/<p data-dispatch-save role="status"><\/p><p data-dispatch-detail>/);
+    for(const city of ['bangkok','new-york']){
+        for(const finishSave of ['Track built, but couldn’t save it. See Build for recovery.','Track built here. Save changed elsewhere. Export layout before reloading.']){
+            const run=simulate('[data-next]',{city,stopCount:2,finishSave});
+            assert.equal(run.focus,'Track dock button');
+        }
+    }
 });

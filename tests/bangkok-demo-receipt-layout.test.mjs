@@ -142,9 +142,11 @@ test('long sender copy scrolls without cropping the overlaid Dismiss; excluded l
     ])assert.equal(model(w,h,options).enabled,false,JSON.stringify({w,h,options}));
 });
 
-const layerRules=[];
-layersCss.walkRules(rule=>layerRules.push(rule));
 const layersOpen='#network-layers.open:not([inert],[hidden])';
+const layerRules=[];
+// The shared stylesheet also owns unrelated compact receipts. This model is
+// specifically the existing starter receipt on its visible Layers shelf.
+layersCss.walkRules(rule=>{if(rule.selector.includes(owner)&&rule.selector.includes(layersOpen))layerRules.push(rule);});
 const leg='.ai-track-legend:not([hidden])';
 
 function layersModel(w,h,{visible=true,inert=false,hidden=false,legend=false,safe=[0,0,0,0],...opts}={}){

@@ -11,7 +11,7 @@ const advisor=await import(new URL('rush-advisor.ts',root));
 const {rushStarterLayout,previewRushSetup}=advisor;
 const recovery=await import(new URL('rush-recovery.ts',root));
 const {matchedRushCoverage}=await import(new URL('rush-coverage.ts',root));
-const {normalizeProgress,normalizeLayout}=await import(new URL('scenario-storage.ts',root));
+const {normalizeProgress,normalizeLayout,isPersistableExpressParentId}=await import(new URL('scenario-storage.ts',root));
 const {connectedTrackCount}=await import(new URL('first-service.ts',root));
 const {connectedStopCount}=await import(new URL('shared-service.ts',root));
 const rush=await import(new URL('rush-hour.ts',root)),service=await import(new URL('service-fleet.ts',root));
@@ -59,7 +59,7 @@ function exercise(action,{paused=false,reserve=opening,at=160}={}){
    uiContainer:{dataset:{},querySelectorAll:()=>[]},matchMedia:()=>({matches:false}),costDisplay:null,
    hoverStationId:null,selectedStationId:null,selectedLineId:null,stationService:null,inspectorWatch:'',catchmentDemand:{},estimateFare:{},pendingFareReset:undefined,nextStationId:4,nextLineId:2,
    simulationWorker:{postMessage:m=>{packets.push(structuredClone(m));send(m.type,m.payload);}},
-   previewRushSetup,rushStarterLayout,connectedTrackCount,connectedStopCount,normalizeProgress,normalizeLayout,
+   previewRushSetup,rushStarterLayout,connectedTrackCount,connectedStopCount,normalizeProgress,normalizeLayout,isPersistableExpressParentId,
    showPanel(v){ctx.panelOpen=v;},setLeftPanelMode(v){ctx.leftPanelMode=v;},setSelectedLine:noop,storeLayout(){saves.push({layout:layout(),progress:structuredClone(ctx.simulationProgress)});return 'saved';},
    showErrorBanner(text){notices.push(text);},renderArl:noop,renderFirstService:noop,renderRouteDetailsPanel:noop,
    renderBlueprintMemory:noop,clearStationHover:noop,updateDraftOptionsToggle:noop,updateDataSource:noop,updateProgressDisplay:noop,

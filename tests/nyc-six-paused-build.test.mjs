@@ -27,7 +27,7 @@ const {connectedTrackCount}=await import('../first-service.ts');
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
-const fns=['renderCityLaunch','selectAndFitNYCExtension','addNewYorkSix','addNewYorkQ','showNYCExtensionReceipt','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency','turfDistance','nycLayoutInterchanges','onMapClick','removableMapHit'];
+const fns=['renderCityLaunch','captureNYCCappedDraftRefresh','selectAndFitNYCExtension','addNewYorkSix','addNewYorkQ','showNYCExtensionReceipt','refreshSix','canExtendNYCSave','setPlaying','payForConstruction','updateSimulationNetwork','storeLayout','formatCurrency','turfDistance','nycLayoutInterchanges','onMapClick','removableMapHit'];
 const identifiers=['unionL','samePoint','usesUnion','matchesQ','mappedRouteBadge'];
 const bindings=identifiers.map(n=>ast.statements.find(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText(ast)===n)).getText(ast));
 const functions=fns.map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
@@ -35,7 +35,9 @@ const checkpointStart=app.indexOf("if (type === 'CHECKPOINT') {");
 const checkpointEnd=app.indexOf("} else if(type==='INSPECTOR_TELEMETRY'){",checkpointStart);
 assert.ok(checkpointStart>=0&&checkpointEnd>checkpointStart);
 const checkpoint='function deliverCheckpoint(payload){'+app.slice(checkpointStart+"if (type === 'CHECKPOINT') {".length,checkpointEnd)+'}';
-const code=new vm.Script(ts.transpile([...bindings,...functions,checkpoint,'renderCityLaunch();refreshSix();'].join('\n'),{target:ts.ScriptTarget.ES2022}));
+const loaderUrl=new URL('../nyc-brooklyn-services.ts',import.meta.url);
+const loader=readFileSync(loaderUrl,'utf8').replace(/^export /gm,'').replaceAll('import.meta.url',JSON.stringify(loaderUrl.href));
+const code=new vm.Script(ts.transpile([loader,...bindings,...functions,checkpoint,'renderCityLaunch();refreshSix();'].join('\n'),{target:ts.ScriptTarget.ES2022}));
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),source=readFileSync(workerUrl,'utf8'),deps=new Map(),bytes=new Map();
 for(const {fileName:n} of ts.preProcessFile(source).importedFiles){
     if(!n.startsWith('.'))continue;
@@ -45,7 +47,7 @@ for(const {fileName:n} of ts.preProcessFile(source).importedFiles){
 const workerCode=new vm.Script(ts.transpile(source.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const noop=()=>{};
-function game({careerMode=false,forQ=false,failure='none'}={}){
+function game({careerMode=false,forQ=false,deferQ=false,failure='none'}={}){
     const saves=careerMode?career:sandbox,bank=careerMode?CAREER_RULES.openingDollars:5e9;
     const layout=nycCorridorLayout(),base={simTime:failure==='none'?25200:26004,budget:bank,fareCents:60};
     if(forQ){
@@ -85,14 +87,35 @@ function game({careerMode=false,forQ=false,failure='none'}={}){
     if(careerMode)send('SET_CAREER');
     send('SET_CITY',{city:'new-york'});send('RESTORE_PROGRESS',base);
     send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('GET_DEMAND_GRID');send('WATCH_INSPECTOR',{stationId:3,lineId:1});
-    class Node{append(){} style={};}
+    const body={},outside={},qRequests=[],focusEvents=[];
+    let active=body;
+    class Node{
+        style={};attributes=new Map();children=[];isConnected=true;
+        append(...nodes){this.children.push(...nodes.filter(node=>typeof node==='object'));}
+        contains(node){return this.children.some(child=>child===node||child.contains(node));}
+        closest(){return this.hidden||this.inert?this:null;}
+        focus(){if(!this.hidden&&!this.disabled&&this.isConnected){active=this;focusEvents.push(this);}}
+        get disabled(){return this.nativeDisabled??false;}
+        set disabled(value){this.nativeDisabled=value;if(value&&active===this)active=body;}
+        setAttribute(key,value){this.attributes.set(key,value);}
+        removeAttribute(key){this.attributes.delete(key);}
+        getAttribute(key){return this.attributes.get(key)??null;}
+    }
+    const constructionPanel=new Node();
+    const fetchQ=url=>{
+        assert.equal(url.protocol,'file:');
+        assert.equal(url.pathname.split('/').at(-1),'nyc-brooklyn-broadway-brooklyn.json.gz');
+        return new Promise(resolve=>qRequests.push(status=>resolve(status===200?
+            new Response(readFileSync(url)):new Response(null,{status}))));
+    };
     let hitStation;
     const layers=new Map(),noticeMetadata=[];
     const view={...saves,tracksToggle:{checked:true},stationsToggle:{checked:true},NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
         NYC_PLATFORM,NYC_Q_HEADER,NYC_CORRIDOR_COST,NYC_SIX_COST,nycSixLayout,buildQProposal,emptyFareComparison,connectedTrackCount,
         nycInterchanges,nycInterchangeServedIds,samePlatformPoint,indexTrackStops,walkTrackChainage,servedStops,manualSaveMessage,
-        document:{createElement:()=>new Node()},sixButton:undefined,qButton:undefined,qPack:undefined,qLoading:false,demoButton:new Node(),
-        constructionPanel:{append:noop},draftStatus:{},map:{getSource:key=>['lines','stations','nyc-interchange'].includes(key),fitBounds:noop,
+        URL,Blob,Response,TextDecoder,DecompressionStream,fetch:fetchQ,
+        document:{createElement:()=>new Node(),body,get activeElement(){return active;}},sixButton:undefined,qButton:undefined,qPack:undefined,qLoading:false,demoButton:new Node(),
+        constructionPanel,draftStatus:{},map:{getSource:key=>['lines','stations','nyc-interchange'].includes(key),fitBounds:noop,
             getLayer:key=>['lines-main','stations-points'].includes(key),
             queryRenderedFeatures:()=>[{source:'stations',properties:{id:hitStation}}]},
         maplibregl:{LngLatBounds:class{extend(){}}},mode:'none',leftPanelMode:'construction',panelOpen:true,isPlaying:false,
@@ -109,8 +132,9 @@ function game({careerMode=false,forQ=false,failure='none'}={}){
         setSelectedLine(id){view.selectedLineId=id;},showBanner(message,...rest){notices.push(message);noticeMetadata.push(rest);},
         showErrorBanner:message=>notices.push(message),
     };
-    vm.createContext(view);code.runInContext(view);if(forQ)view.qPack=pack;
-    return {view,packets,commands,notices,noticeMetadata,paneStates,writes,records,saves,other,layers,original,peer,
+    vm.createContext(view);code.runInContext(view);if(forQ&&!deferQ)view.qPack=pack;
+    return {view,packets,commands,notices,noticeMetadata,paneStates,qRequests,focusEvents,
+        get focus(){return active;},focusOutside(){active=outside;return outside;},writes,records,saves,other,layers,original,peer,
         attempted:()=>writesAttempted,timer:()=>timer,starts:()=>starts,
         remove(id){
             hitStation=id;view.mode='delete';
@@ -257,4 +281,76 @@ test('NYC completion receipts distinguish a failed immediate save; genuine build
             assert.deepEqual(g.paneStates,[]);
         }
     }
+});
+
+
+function qKey(q,kind,key,repeat=false){
+    let blocked=false;
+    q[kind]({currentTarget:q,key,repeat,preventDefault(){blocked=true;}});
+    return blocked;
+}
+async function finishQReview(g,index,status){
+    g.qRequests[index](status);
+    for(let i=0;i<200&&g.view.qLoading;i++)await new Promise(resolve=>setTimeout(resolve,2));
+    assert.equal(g.view.qLoading,false,'the true local pack or failure settled');
+}
+test('Q review leaves the same control reachable, and does not buy from a held key or retired control',async()=>{
+    for(const careerMode of [false,true]){
+        const g=game({careerMode,forQ:true,deferQ:true}),q=g.view.qButton;
+        const press=(currentTarget=q)=>q.onclick({currentTarget});
+        const bank=g.view.simulationProgress.budget,clock=g.view.simulationProgress.simTime;
+        q.focus();assert.equal(q.textContent,'Review the Q to Brooklyn');
+        assert.equal(qKey(q,'onkeydown',careerMode?' ':'Enter'),false);press();
+        assert.equal(q.textContent,'Loading the Q alignment…');
+        assert.equal(q.getAttribute('aria-disabled'),'true');assert.equal(q.disabled,false);
+        assert.equal(g.focus,q);assert.equal(g.qRequests.length,1);
+        press();assert.equal(g.qRequests.length,1);assert.deepEqual(g.commands,[]);
+        if(!careerMode)assert.equal(qKey(q,'onkeydown',' ',false),true,'a Space pressed during review cannot buy on release');
+        await finishQReview(g,0,200);
+        assert.equal(q.getAttribute('aria-disabled'),null);assert.equal(g.focus,q);
+        assert.equal(q.textContent,'Add the Q · $198.6M');
+        assert.equal(qKey(q,'onkeyup',' '),true,'a Space held across review does not turn into approval');
+        assert.equal(qKey(q,'onkeydown','Enter',true),true,'a held Enter cannot turn the price reveal into approval');
+        assert.equal(qKey(q,'onkeydown','ArrowDown',true),false);
+        press({});q.isConnected=false;press();q.isConnected=true;
+        g.view.qButton={};press();g.view.qButton=q;
+        g.view.panelOpen=false;press();g.view.panelOpen=true;
+        assert.equal(g.view.simulationProgress.budget,bank);assert.deepEqual(g.writes,[]);assert.deepEqual(g.commands,[]);
+        assert.equal(qKey(q,'onkeydown','Enter'),false);press();
+        assert.equal(q.hidden,true);assert.deepEqual(g.commands.map(p=>p.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+        assert.equal(g.commands[0].payload.cost,198646800);
+        assert.equal(g.packets.get('CHECKPOINT').progress.budget,bank-198646800);
+        assert.equal(g.packets.get('CHECKPOINT').progress.simTime,clock);
+        assert.deepEqual(g.writes,[g.saves.DRAFT_KEY]);assert.equal(g.view.lines.features.length,3);
+    }
+});
+test('Q load failure and invalidated alignment do not steal focus or leave actionable stale review callbacks',async()=>{
+    const g=game({forQ:true,deferQ:true}),q=g.view.qButton;
+    q.focus();q.onclick({currentTarget:q});
+    const later=g.focusOutside();
+    await finishQReview(g,0,503);
+    assert.match(g.notices.at(-1),/not available.*Nothing was built or charged/);
+    assert.equal(q.textContent,'Review the Q to Brooklyn');assert.equal(q.getAttribute('aria-disabled'),null);
+    assert.equal(g.focus,later);assert.deepEqual(g.commands,[]);assert.deepEqual(g.writes,[]);
+    q.focus();q.onclick({currentTarget:q});
+    assert.equal(g.qRequests.length,2,'only the explicit retry starts a second load');
+    g.remove(3);assert.equal(q.hidden,true);
+    const counts=[g.commands.length,g.writes.length,g.view.simulationRevision,g.view.lines.features.length];
+    await finishQReview(g,1,200);q.onclick({currentTarget:q});
+    assert.deepEqual([g.commands.length,g.writes.length,g.view.simulationRevision,g.view.lines.features.length],counts);
+    assert.equal(q.hidden,true);assert.equal(q.getAttribute('aria-disabled'),null);
+    assert.equal(g.commands.some(p=>p.type==='BUILD_INFRASTRUCTURE'),false);
+});
+
+
+test('a newer save after Q review still refuses exactly the current paid click without charging',async()=>{
+    const g=game({forQ:true,deferQ:true}),q=g.view.qButton,bank=g.view.simulationProgress.budget;
+    q.focus();q.onclick({currentTarget:q});
+    await finishQReview(g,0,200);assert.equal(q.textContent,'Add the Q · $198.6M');
+    g.records.set(g.saves.DRAFT_KEY,g.peer);
+    q.onclick({currentTarget:q});
+    assert.match(g.notices.at(-1),/changed in another tab.*Nothing was built or charged/);
+    assert.equal(g.records.get(g.saves.DRAFT_KEY),g.peer);
+    assert.equal(g.view.simulationProgress.budget,bank);assert.equal(g.view.lines.features.length,2);
+    assert.deepEqual(g.commands,[]);assert.deepEqual(g.writes,[]);assert.equal(g.focus,q);
 });

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import {arlCorridorLayout} from '../arl-corridor.ts';
 import {createBuildingSurvey} from '../building-survey.ts';
-import {MAX_IMPORT_BYTES,normalizeLayout} from '../scenario-storage.ts';
+import {createDraftWriteGuard,MAX_IMPORT_BYTES,normalizeLayout,saveDraft} from '../scenario-storage.ts';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
@@ -13,6 +13,7 @@ import {prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft} from '../trac
 import {createWaterSurvey} from '../water-survey.ts';
 import {surveyClient} from '../construction-survey-client.ts';
 import {QUOTE_FORMATTER,surveyCaption} from '../construction-quote.ts';
+import {manualSaveMessage} from '../save-shortcut.ts';
 import {trackGuidance} from '../track-guidance.ts';
 import {formatDraftSpeed,trackSpeedColor} from '../track-speed-style.ts';
 
@@ -21,13 +22,14 @@ const app=read('index.tsx'),part=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,
 const code=ts.transpile([
     part('const surveyWater=createWaterSurvey(','function currentLayout()'),
     part('function handleFinishLineClick(','function refreshDraftEditor('),
+    part('function storeLayout(','function showStarterSaveReceipt('),
     part('let latestImportSelection=0;','// --- UI RENDERING'),
-    'globalThis.actions={updateCostDisplay,handleFinishLineClick,handleImportScenario};',
+    'globalThis.actions={updateCostDisplay,handleFinishLineClick,handleImportScenario,storeLayout};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const subdivide=(coords,n)=>coords.slice(0,-1).flatMap((a,i)=>Array.from({length:n},(_,m)=>m===0?a:
     [a[0]+(coords[i+1][0]-a[0])*m/n,a[1]+(coords[i+1][1]-a[1])*m/n])).concat(coords.slice(-1));
 let bkkBuildings;
-function fixture(city,copies,{handles,importFile=false}={}){
+function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     const ny=city==='new-york',staged=ny?nycCorridorLayout():blueCorridorLayout(),lines={features:[]};
     const points=handles??subdivide(staged.lines[0].geometry.coordinates,copies),paid=[],network=[],queries=[],order=[],sources=new Map();
     const opts={pinnedStationAnchors:staged.stations.map(f=>f.geometry.coordinates)};
@@ -36,6 +38,14 @@ function fixture(city,copies,{handles,importFile=false}={}){
     const readers=[],noop=()=>{};
     const survey=surveyClient(()=>ctx.actions.updateCostDisplay());
     const nodes=new Map(),get=k=>{if(!nodes.has(k))nodes.set(k,{dataset:{},textContent:''});return nodes.get(k);};
+    const hint=get('visibleStatus');hint.isConnected=!!finishSave;
+    const records=new Map(),writes=[];let quota=finishSave==='quota',activeLinesSource={};
+    const notices=[];
+    const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push(raw);if(quota)throw Error('synthetic quota');records.set(key,raw);}};
+    const draftWriteGuard=createDraftWriteGuard(storage);draftWriteGuard.load();
+    if(finishSave==='conflict')saveDraft(storage,{lines:[],stations:[]},{simTime:0,budget:4e9},1);
+    writes.length=0;
+    const scene={getSource:()=>activeLinesSource};
     ctx={NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
         prepareTrackAlignment(...args){prepares++;return prepareTrackAlignment(...args);},
         reviewTrackBlueprint,trackGuidance,surveyCaption,QUOTE_FORMATTER,formatDraftSpeed,trackSpeedColor,
@@ -47,17 +57,20 @@ function fixture(city,copies,{handles,importFile=false}={}){
         document:{activeElement:null,querySelector:get,createElement(tag){assert.equal(tag,'input');return {click(){input=this;}};}},
         buildMethod:'tbm',elevation:importFile?-18:-15,trackCount:importFile?'single':'parallel',
         MAX_IMPORT_BYTES,normalizeLayout,ARL_MODE:false,CAREER_MODE:false,RUSH_MODE:false,suppressSave:false,
-        draftStatus:{},selectedStationId:null,hoveredStationId:null,clearStationService:()=>false,
-        leftPanelMode:'construction',panelOpen:true,renderRouteDetailsPanel:noop,
+        draftStatus:{},draftWriteGuard,manualSaveMessage,lastProgressSave:0,lastSavedTimestamp:0,savedMinute:-1,
+        selectedStationId:null,hoveredStationId:null,clearStationService:()=>false,
+        leftPanelMode:'construction',panelOpen:!finishSave,renderRouteDetailsPanel:noop,map:scene,dispatchGuide:finishSave?{setTrackSaveDetail:msg=>notices.push(msg)}:null,
+        uiContainer:{dataset:{mapReady:'true',panel:'map'}},mapActions:{contains:node=>node===hint},matchMedia:()=>({matches:true}),
         FileReader:class{readAsText(file){readers.push(()=>this.onload({target:{result:file.text}}));}},
-        simulationProgress:{budget:5e9},costDisplay:get('cost'),mapPrice:get('amount'),modeHint:get('mode'),mapHint:get('hint'),
+        simulationProgress:{simTime:0,budget:5e9},costDisplay:get('cost'),mapPrice:get('amount'),modeHint:get('mode'),mapHint:hint,
         quickFinish:get('quick'),finishLineBtn:get('finish'),formatCurrency:n=>'$'+n,
         payForConstruction(n){paid.push(n);ctx.simulationProgress.budget-=n;},
-        setMode:m=>{ctx.mode=m;},updateDataSource(id,fc){order.push([id,fc]);sources.set(id,fc);},
-        updateSimulationNetwork(...args){network.push(args);if(importFile)ctx.simulationRevision++;return 'saved';}};
+        setMode:m=>{ctx.mode=m;if(finishSave&&m==='none')hint.textContent='Tap a station or line to inspect it';},updateDataSource(id,fc){order.push([id,fc]);sources.set(id,fc);},
+        updateSimulationNetwork(...args){network.push(args);if(importFile||finishSave)ctx.simulationRevision++;
+            return finishSave?ctx.actions.storeLayout():'saved';}};
     vm.runInNewContext(code,ctx);
     const readout=get('cost');
-    return {ctx,points,paid,network,order,sources,queries,readout,
+    return {ctx,points,paid,network,order,sources,queries,readout,hint,writes,notices,addPeer(){saveDraft({getItem:storage.getItem,setItem:(key,raw)=>records.set(key,raw)},{lines:[],stations:[]},{simTime:0,budget:4e9},1);},allowSave(){quota=false;},replaceLinesSource(){activeLinesSource={};},
         get keys(){return keys;},get prepares(){return prepares;},
         pickFile(layout){
             const text=JSON.stringify(layout);ctx.actions.handleImportScenario();
@@ -199,4 +212,66 @@ test('canceled, invalid, superseded and parked cases do not reprice an open draf
   assert.deepEqual(f.order.slice(orders).map(x=>x[0]),choice==='parked'?['lines','stations']:[]);
   assert.equal(f.paid.length,0);
  }
+});
+
+
+test('accepted ordinary compact Finish reports actual save failure on the map and clears it only on an owned successful save',()=>{
+    const generic='Tap a station or line to inspect it';
+    for(const [city,fault] of [['bangkok','quota'],['new-york','quota'],['bangkok','conflict'],['new-york','healthy']]){
+        const f=fixture(city,1,{finishSave:fault});
+        f.activateSurvey();f.reply(f.queries[0].revision);
+        const quote=f.expected().q.quote.total;
+        f.ctx.actions.handleFinishLineClick();
+        assert.deepEqual(f.paid,[quote]);assert.deepEqual(f.network,[[true,true]]);assert.equal(f.ctx.lines.features.length,1);
+        if(fault==='healthy')assert.equal(f.hint.textContent,generic);
+        else if(fault==='conflict'){
+            assert.match(f.hint.textContent,/Save changed elsewhere.*Export layout before reloading/);
+            assert.deepEqual(f.notices,[f.hint.textContent]);
+            assert.equal(f.writes.length,0);
+        }else{
+            assert.match(f.hint.textContent,/Track built, but couldn’t save it/);
+            assert.equal(f.writes.length,1);
+            f.allowSave();assert.equal(f.ctx.actions.storeLayout(),'saved');
+            assert.equal(f.hint.textContent,generic);
+            assert.equal(f.hint.dataset.finishSaveReceipt,undefined);
+            assert.equal(f.notices.at(-1),'');
+            assert.equal(f.ctx.draftStatus.reflectTrackFinishSave,undefined);
+            assert.deepEqual(f.paid,[quote]);assert.deepEqual(f.network,[[true,true]]);
+        }
+    }
+});
+
+test('later successful saves never overwrite another map hint or a retired scene, route, tool or drawer',()=>{
+    for(const lose of ['message','scene','source','line','revision','tool','drawer','workspace','node']){
+        const f=fixture('bangkok',1,{finishSave:'quota'});
+        f.activateSurvey();f.reply(f.queries[0].revision);f.ctx.actions.handleFinishLineClick();
+        assert.match(f.hint.textContent,/couldn’t save/);
+        if(lose==='message')f.hint.textContent='A different map notice.';
+        if(lose==='scene')f.ctx.map={...f.ctx.map};
+        if(lose==='source')f.replaceLinesSource();
+        if(lose==='line')f.ctx.lines.features[0]=structuredClone(f.ctx.lines.features[0]);
+        if(lose==='revision')f.ctx.simulationRevision++;
+        if(lose==='tool')f.ctx.mode='place-station';
+        if(lose==='drawer')f.ctx.panelOpen=true;
+        if(lose==='workspace')f.ctx.leftPanelMode='journey-planner';
+        if(lose==='node')f.ctx.mapHint={textContent:'Replacement'};
+        const text=f.hint.textContent;
+        f.allowSave();assert.equal(f.ctx.actions.storeLayout(),'saved');
+        assert.equal(f.hint.textContent,lose==='message'?text:'Tap a station or line to inspect it',lose);
+        assert.equal(f.notices.at(-1),'');
+        assert.equal(f.ctx.draftStatus.reflectTrackFinishSave,undefined);
+    }
+});
+
+test('owned Finish receipt distinguishes a later actual equal-time save conflict without another charge',()=>{
+    const f=fixture('bangkok',1,{finishSave:'quota'});
+    f.activateSurvey();f.reply(f.queries[0].revision);f.ctx.actions.handleFinishLineClick();
+    assert.match(f.hint.textContent,/couldn’t save/);
+    f.addPeer();f.allowSave();
+    assert.equal(f.ctx.actions.storeLayout(),'updated-elsewhere');
+    assert.match(f.hint.textContent,/Save changed elsewhere.*Export layout before reloading/);
+    assert.equal(f.notices.at(-1),f.hint.textContent);
+    assert.equal(f.writes.length,1); assert.equal(f.paid.length,1);
+    const count=f.notices.length;
+    assert.equal(f.ctx.actions.storeLayout(),'updated-elsewhere');assert.equal(f.notices.length,count);
 });

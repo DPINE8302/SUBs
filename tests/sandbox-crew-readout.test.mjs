@@ -5,7 +5,7 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {indexTrackStops} from '../rail-stop-index.ts';
 import ts from 'typescript';
-import {normalizeLayout} from '../scenario-storage.ts';
+import {normalizeLayout,isPersistableExpressParentId} from '../scenario-storage.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {connectedStopCount} from '../shared-service.ts';
 import {rushStarterLayout} from '../rush-advisor.ts';
@@ -125,7 +125,7 @@ function renderCosts(board,tick,id,{
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
     const context={
-        CAREER_MODE:career,RUSH_MODE:rush,rushStarted,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
+        CAREER_MODE:career,RUSH_MODE:rush,isPersistableExpressParentId,rushStarted,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:confirmedRevision,
         indexTrackStops,routePanelSignature:'',servicePanelRender:0,renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
@@ -518,7 +518,7 @@ test('ordinary Add Express describes the existing feature cap at 1,000; 999 stil
             assert.equal(unchanged.expressDisabled,false);
         }
         const actions=[];
-        const context={lines:{features:normalized.lines},stations:{features:normalized.stations},connectedStopCount,
+        const context={lines:{features:normalized.lines},stations:{features:normalized.stations},connectedStopCount,isPersistableExpressParentId,
             RUSH_MODE:false,isPlaying:false,nextLineId:2,simulationProgress:{budget:tick.budget},
             updateDataSource(){actions.push('map');},updateSimulationNetwork(){actions.push('update');},
             setSelectedLine(){actions.push('select');},showErrorBanner(){actions.push('notice');},payForConstruction(){actions.push('debit');}};
