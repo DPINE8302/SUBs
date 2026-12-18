@@ -142,14 +142,15 @@ function parseDraft(raw:string|null):Draft|undefined {
 function encodeDraft(layout:Layout,progress:Progress,savedAt:number){
     const record:Draft={version:2,savedAt,layout,progress:normalizeProgress(progress)};
     const raw=JSON.stringify(record);
-    if(raw.length>MAX_IMPORT_BYTES)throw new Error('Saved draft is too large.');
-    return raw;
+    return raw.length>MAX_IMPORT_BYTES?null:raw;
 }
 export function saveDraft(storage: Storage, layout: Layout, progress: Progress, savedAt = Date.now()) {
-    storage.setItem(DRAFT_KEY,encodeDraft(layout,progress,savedAt));
+    const raw=encodeDraft(layout,progress,savedAt);
+    if(raw===null)throw new Error('Saved draft is too large.');
+    storage.setItem(DRAFT_KEY,raw);
 }
 
-export type DraftGuardOutcome={kind:'saved';savedAt:number}|{kind:'conflict'}|{kind:'unavailable'};
+export type DraftGuardOutcome={kind:'saved';savedAt:number}|{kind:'conflict'}|{kind:'unavailable'}|{kind:'too-large'};
 
 /**
  * An opt-in writer for the active city/mode. Call load only when actually
@@ -184,6 +185,7 @@ export function createDraftWriteGuard(storage:Pick<Storage,'getItem'|'setItem'>)
             // Check after normalization/serialization as well. This shrinks
             // the stale window but is not an atomic cross-tab CAS.
             if(observed!==baseline||storage.getItem(DRAFT_KEY)!==baseline.raw)return {kind:'conflict'};
+            if(next===null)return {kind:'too-large'};
             storage.setItem(DRAFT_KEY,next);
             observed={raw:next,savedAt};
             return {kind:'saved',savedAt};

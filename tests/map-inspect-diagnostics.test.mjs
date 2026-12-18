@@ -49,6 +49,11 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
         ['demand-grid',{data:{features:[sample]}}]]);
     const ctx={CAREER_MODE:false,mode,camera,pointer,canvas,layerTable,sources,lines,stations,CITY:city,DEG_M,corridorMetrics,corridorHitRadius,
       trackPath,speedPath,speedParent,platformFootprint,STATION_DOT_CORE_RADIUS,
+      // This map-only fixture mounts neither a dialog nor the compact Layers panel.
+      document:{querySelector:selector=>{
+          assert.ok(selector==='dialog[open],.modal-backdrop[style*="flex"]'||selector==='#network-layers.open:not([inert],[hidden])');
+          return null;
+      }},
       matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,
       featureStates,states,inspectorWatch:'',inspectorTelemetry:null,renderLiveInspector:()=>{},
       tracksToggle:{checked:tracks},stationsToggle:{checked:stationsOn},demandToggle:{checked:demand},

@@ -16,12 +16,13 @@ const body=name=>{const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n
 const controller=ts.transpile(['nearestBuildStation','inspectMapHit','onMapClick','requestCohort'].map(body).join('\n'),{target:ts.ScriptTarget.ES2022});
 const phra=[100.50369,13.747482],rak=[100.52898,13.723084],brooklyn=[-73.9303436,40.7171351];
 
-function fixture({nyc=false,open=false,workspace='construction',send=()=>{},sample}={}){
+function fixture({nyc=false,open=false,workspace='construction',send=()=>{},sample,compact=false}={}){
     const CITY=CITY_PROFILES[nyc?'new-york':'bangkok'],network=nyc?nycCorridorLayout():blueCorridorLayout(),camera=new CityCamera();
     camera.update(CITY.center,CITY.scale,CITY.longitudeScale,0,0,390,740);
     const query=[],frames=[],history=[],packets=[],sampled=[];
     const source={data:[]},demandDetailsPanel={innerHTML:'unchanged'};
     let tapped,owner;
+    const overlay={dialog:false,layers:false,layersInert:false};
     function surface(){
         return {source,getLayer:id=>id==='lines-main'||id==='demand-bubbles'?{}:null,
             getSource(id){return id==='demand-grid'?this.source:undefined;},
@@ -38,14 +39,19 @@ function fixture({nyc=false,open=false,workspace='construction',send=()=>{},samp
         NYC_MODE:nyc,cohortOverlayActive:nyc&&open,cohortRequest:20,cohortRequestRevision:undefined,simulationRevision:1,demandDetailsPanel,
         tracksToggle:{checked:false},stationsToggle:{checked:false},demandToggle:{checked:true},
         tracks:{features:network.lines},lines:{features:network.lines},stations:{features:network.stations},
-        SNAP_THRESHOLD:15,matchMedia:()=>({matches:false}),editTrackDraft,
+        SNAP_THRESHOLD:15,matchMedia:q=>({matches:compact&&q==='(max-width:700px)'}),editTrackDraft,
+        document:{querySelector(selector){
+            if(selector==='dialog[open],.modal-backdrop[style*="flex"]')return overlay.dialog?{}:null;
+            if(selector==='#network-layers.open:not([inert],[hidden])')return overlay.layers&&!overlay.layersInert?{}:null;
+            return null;
+        }},
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,refreshDraftEditor(){history.push('draft-edited');},
         setLeftPanelMode(next){history.push(next);ctx.leftPanelMode=next;ctx.panelOpen=true;},
         showPanel(value){ctx.panelOpen=value;},requestAnimationFrame:fn=>frames.push(fn),
         simulationWorker:{postMessage(msg){const record=JSON.parse(JSON.stringify(msg));packets.push(record);send(record);}}};
     vm.runInNewContext(controller,ctx);
     function tap(coords){tapped=coords;const point=camera.project(coords);ctx.onMapClick({point,lngLat:{lng:coords[0],lat:coords[1]}});}
-    return {ctx,network,tap,frames,history,query,packets,sampled,owner,surface,
+    return {ctx,network,tap,frames,history,query,packets,sampled,owner,surface,overlay,
         flush(){for(const fn of frames.splice(0))fn(11);}};
 }
 
@@ -177,4 +183,37 @@ test('a plotted Bangkok bubble uses its exact sample instead of an earlier neigh
     const quiet=await packagedWorker('bangkok',blueCorridorLayout());
     assert.equal(city.replay(15),quiet.replay(15),'inspecting a bubble may not change any simulation packet');
     assert.deepEqual(picked.hourlyDistribution,[6,6,22,62,83,46,40,55,92,68,31,9]);
+});
+
+
+test('a current dialog or active compact Layers prevents a deferred Demand tap from taking over in either city',{timeout:10000},async()=>{
+    for(const city of ['bangkok','new-york']){
+        const nyc=city==='new-york',site=nyc?brooklyn:phra;
+        const worker=await packagedWorker(city,nyc?nycCorridorLayout():blueCorridorLayout());
+        const type=nyc?'GET_NYC_COHORT':'GET_DEMAND_DETAILS';
+        for(const [field,compact,expected] of [
+            ['dialog',true,0],['dialog',false,0],['layers',true,0],['layers',false,1],
+            ['inert',true,1],['none',true,1],
+        ]){
+            const f=fixture({nyc,compact,send:worker.send});
+            f.tap(site);assert.equal(f.frames.length,1);
+            if(field==='dialog')f.overlay.dialog=true;
+            if(field==='layers'||field==='inert')f.overlay.layers=true;
+            if(field==='inert')f.overlay.layersInert=true;
+            f.flush();
+            assert.equal(f.packets.length,expected);
+            assert.equal(f.ctx.leftPanelMode,expected?'demand-details':'construction');
+            assert.equal(f.ctx.panelOpen,!!expected);
+            if(!expected){
+                assert.equal(f.ctx.selectedDemandPointCoords,null);
+                assert.deepEqual(f.history,[]);
+                f.overlay.dialog=false;f.overlay.layers=false;
+                f.tap(site);f.flush();
+                assert.equal(f.packets.length,1);assert.equal(f.ctx.leftPanelMode,'demand-details');
+            }
+            assert.equal(f.packets[0].type,type);
+            const result=worker.packets.get(nyc?'NYC_COHORT_RESULT':'DEMAND_DETAILS_RESULT');
+            assert.equal(nyc?result.cohort.home.id:result.district.name,nyc?'36047044902':'Phra Nakhon');
+        }
+    }
 });
