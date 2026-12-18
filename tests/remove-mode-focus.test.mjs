@@ -295,12 +295,12 @@ test('Journey cancel does not reopen through unrelated, hidden, synthetic, modal
 });
 
 
-test('NYC Sandbox warns of a possible service reset without weakening Bangkok’s existing warning',()=>{
+test('Both Sandbox cities warn of a possible service reset before a Remove hit',()=>{
     for(const width of [320,768]){
         const newYork=exercise({nyc:true,width}),bangkok=exercise({width});
         assert.equal(newYork.entered.mode,'delete');
         assert.match(newYork.entered.hint,/can restart trains and clear waiting and onboard riders/);
-        assert.match(bangkok.entered.hint,/Any remaining trains restart.*waiting and onboard riders are cleared/);
+        assert.match(bangkok.entered.hint,/can restart trains and clear waiting and onboard riders/);
         assert.notEqual(newYork.exited.hint,newYork.entered.hint);
         assert.deepEqual([newYork.lineCount,newYork.stationCount,newYork.budget],[1,6,5e9]);
     }

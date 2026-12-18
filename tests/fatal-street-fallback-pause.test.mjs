@@ -33,7 +33,7 @@ const code=ts.transpile([
     app.split('\n').find(line=>line.includes("mapModeButton.textContent='City atlas';mapModeButton.onclick=")),
     cut(app,'function removeActiveRenderer(){','async function reloadMap('),
     cut(app,'async function handleSaveApiConfig(', 'function showApiConfigPanel('),
-    cut(app,'function showApiConfigPanel()', 'function showAboutPanel('),
+    cut(app,'function showApiConfigPanel(', 'function showAboutPanel('),
     app.split('\n').find(line=>line.includes("settingsBtn.onclick = showApiConfigPanel;")),
     app.split('\n').find(line=>line.includes("document.getElementById('save-api-config').onclick = handleSaveApiConfig;")),
     cut(app,'async function reloadMap(', 'function showMapUnavailable('),

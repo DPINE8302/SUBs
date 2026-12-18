@@ -48,7 +48,7 @@ function fixture(query='',custom=''){
     class Street extends Renderer{constructor(options){super(options.container);this.options=options;instances.push(this);}}
     const ctx={URL,URLSearchParams,AbortSignal,location,localStorage,createDraftWriteGuard,captureMapView,SchematicMap,maplibregl:{Map:Street},
       CITY:{center:[100.5,13.75]},NYC_MODE:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,ordinaryResetComplete:false,isPlaying:false,
-      uiContainer,mapModeButton:modeBtn,
+      uiContainer,mapModeButton:modeBtn,apiConfigModal:new Node(),
       document:{querySelector:q=>q==='#map'?root:q==='#save-now-btn'?saveBtn:null,
         getElementById:k=>k==='map'?root:k==='style-url-input'?copy:k==='access-token-input'?token:null,createElement:()=>new Node()},
       window:{addEventListener:noop},draftStatus,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',

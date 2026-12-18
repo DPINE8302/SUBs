@@ -205,10 +205,13 @@ let estimateFare=emptyFareComparison();
 let fareFleetRequest=0;
 type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'fleet';count:number}|{kind:'interval';interval:number});
 let pendingFareReset:FareResetReceipt|undefined;
-let pendingRetainedFare:{revision:number;stationId:number}|undefined;
+type RetainedStationObservation={revision:number;stationId:number};
+let pendingRetainedFare:RetainedStationObservation|undefined;
+let pendingRetainedCatchment:RetainedStationObservation|undefined;
 let mappedBuildings:unknown;
 let nextBangkokDemandRetry=0,bangkokDemandRetry:number|undefined;
-let catchmentDemand:{stops:number;attempts:number;rail:number;source:string;readyCoverage?:{revision:number;mappedStops:0|1}}=
+type CatchmentObservation={stops:number;attempts:number;rail:number;source:string};
+let catchmentDemand:CatchmentObservation&{readyCoverage?:{revision:number;mappedStops:0|1}}=
     {stops:0,attempts:0,rail:0,source:"loading"};
 let operatingSpend=0;
 let stationOverhead=0;
@@ -1162,6 +1165,13 @@ function syncBangkokDemandSource(source:'ready'|'unavailable',retry=false){
     if(panelOpen&&leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
 
+function applyCatchmentObservation({stops,attempts,rail,source}:CatchmentObservation,revision:number){
+    // A ready-pack message or a topology's cleared counters do not measure current stop access.
+    const readyCoverage=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&source==='ready'&&(stops===0||stops===1)?
+        {revision,mappedStops:stops as 0|1}:undefined;
+    catchmentDemand={stops,attempts,rail,source,...(readyCoverage?{readyCoverage}:{})};
+}
+
 function renderFirstService(topologyChanged=false) {
     if (!missionMarkup) return;
     if (demoButton) demoButton.hidden = !!(lines.features.length || stations.features.length);
@@ -1258,6 +1268,8 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         lineRidership=null;
     }
     pendingRetainedFare=removedStation===undefined?undefined:{revision:simulationRevision,stationId:removedStation};
+    // A later fleet/timetable edit can reset fare samples without changing station access.
+    pendingRetainedCatchment=!NYC_MODE?pendingRetainedFare:undefined;
     const joinedSave=careerStopAccepted?storeLayout():undefined;
     replaceStationQueueObservation(null);
     if(!careerStopAccepted)simulationWorker.postMessage({
@@ -1345,8 +1357,7 @@ function updateDrawingUIState(removeHintOnly=false) {
     const ownsFinishReceipt=mapHint?.keepTrackFinishSave?.();
     const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     const ordinaryRemove=sandbox
-        ? (NYC_MODE?'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.':
-            'Tap a track or station to remove it. Any remaining trains restart, and waiting and onboard riders are cleared.')
+        ? 'Tap a track or station to remove it. This can restart trains and clear waiting and onboard riders.'
         : 'Tap an existing track or station to remove it.';
     const sharedNotice=ordinaryRemove+' Removing a track also removes any Express service that uses it.';
     const sharedTrack=mode==='delete'&&sandbox&&lines.features.some(line=>{
@@ -2712,7 +2723,7 @@ function onMapClick(e: any) {
         } else if (sourceName === 'stations') {
             stations.features = stations.features.filter(f => f.properties.id !== featureId);
             updateDataSource('stations', stations);
-            if(typeof featureId==='number'&&NYC_MODE&&!RUSH_MODE&&!ARL_MODE&&!CAREER_MODE){
+            if(typeof featureId==='number'&&!RUSH_MODE&&!ARL_MODE&&!CAREER_MODE){
                 updateSimulationNetwork(true,false,featureId);
                 return;
             }
@@ -2776,24 +2787,60 @@ async function handleSaveApiConfig(event?:MouseEvent) {
         apiConfigModal.style.display==='flex'&&apiConfigModal.contains(control)&&visibleLayerControl(control)&&
         getComputedStyle(control).visibility==='visible';
 
-    localStorage.setItem('mapStyleUrl', styleUrlInput.value.trim());
-    localStorage.setItem('mapAccessToken', accessTokenInput.value.trim());
+    const modal=apiConfigModal;
+    try{
+        localStorage.setItem('mapStyleUrl', styleUrlInput.value.trim());
+        localStorage.setItem('mapAccessToken', accessTokenInput.value.trim());
+    }catch{
+        const status=modal.querySelector<HTMLElement>('#map-settings-save-status');
+        if(status&&modal===apiConfigModal&&modal.isConnected&&modal.style.display==='flex'){
+            status.textContent='Couldn’t save all map settings. The current map was not reloaded.';
+            status.hidden=false;
+        }
+        return;
+    }
 
     hideApiConfigPanel();
     await reloadMap(undefined,false,'settings',explicit);
 }
 
-function showApiConfigPanel() {
+let settingsKeyboardReturn:{opener:HTMLButtonElement;modal:HTMLDivElement}|null=null;
+function showApiConfigPanel(event?:MouseEvent) {
     const styleUrlInput = document.getElementById('style-url-input') as HTMLInputElement;
     const accessTokenInput = document.getElementById('access-token-input') as HTMLInputElement;
+    const opener=document.getElementById('map-source-settings');
+    const owned=event?.isTrusted&&event.detail===0&&event.currentTarget===opener&&opener instanceof HTMLButtonElement&&
+        document.activeElement===opener&&visibleLayerControl(opener)&&getComputedStyle(opener).visibility==='visible'&&!ordinaryResetComplete;
+    if(owned&&apiConfigModal.style.display==='flex')return;
+    const otherDialog=owned&&document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
 
     styleUrlInput.value = localStorage.getItem('mapStyleUrl') || '';
     accessTokenInput.value = localStorage.getItem('mapAccessToken') || '';
-    apiConfigModal.style.display = 'flex';
+    settingsKeyboardReturn=null;
+    const modal=apiConfigModal;
+    modal.style.display = 'flex';
+    if(owned&&!otherDialog&&document.activeElement===opener&&apiConfigModal===modal&&modal.contains(styleUrlInput)&&
+        visibleLayerControl(styleUrlInput)&&getComputedStyle(styleUrlInput).visibility==='visible'){
+        styleUrlInput.focus({preventScroll:true});
+        if(apiConfigModal===modal&&modal.style.display==='flex'&&document.activeElement===styleUrlInput)
+            settingsKeyboardReturn={opener,modal};
+    }
 }
 
 function hideApiConfigPanel() {
-    apiConfigModal.style.display = 'none';
+    const modal=apiConfigModal, owner=settingsKeyboardReturn;
+    const before=owner?document.activeElement:null;
+    const owned=owner?.modal===modal&&modal.style.display==='flex'&&!!before&&modal.contains(before);
+    settingsKeyboardReturn=null;
+    modal.style.display='none';
+    const status=modal.querySelector<HTMLElement>('#map-settings-save-status');
+    if(status){status.hidden=true;status.textContent='';}
+    if(!owned||apiConfigModal!==modal||ordinaryResetComplete)return;
+    const active=document.activeElement;
+    if(active&&active!==before&&active!==document.body)return;
+    if(document.getElementById('map-source-settings')===owner.opener&&visibleLayerControl(owner.opener)&&
+        getComputedStyle(owner.opener).visibility==='visible'&&!document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))
+        owner.opener.focus({preventScroll:true});
 }
 
 function showAboutPanel() {
@@ -2807,10 +2854,12 @@ function createApiConfigPanel() {
     apiConfigModal = document.createElement('div');
     apiConfigModal.className = 'modal-backdrop';
     apiConfigModal.style.display = 'none';
-    
+    apiConfigModal.setAttribute('role','dialog');
+    apiConfigModal.setAttribute('aria-labelledby','map-source-settings-title');
+
     apiConfigModal.innerHTML = `
         <div class="panel modal-content">
-            <h3>Map source settings</h3>
+            <h3 id="map-source-settings-title">Map source settings</h3>
             <p class="modal-description">Provide a MapLibre-compatible style URL and an optional access token for high-detail map tiles.</p>
             <label for="style-url-input">Map Style URL</label>
             <input type="text" id="style-url-input" placeholder="e.g., mapbox://styles/mapbox/dark-v11">
@@ -2820,6 +2869,7 @@ function createApiConfigPanel() {
                 <button id="cancel-api-config">Cancel</button>
                 <button id="save-api-config" class="primary">Save & Reload</button>
             </div>
+            <p id="map-settings-save-status" class="mode-hint" role="alert" hidden></p>
         </div>
     `;
 
@@ -2827,6 +2877,22 @@ function createApiConfigPanel() {
 
     document.getElementById('save-api-config').onclick = handleSaveApiConfig;
     document.getElementById('cancel-api-config').onclick = hideApiConfigPanel;
+    const modal=apiConfigModal;
+    modal.onkeydown=event=>{
+        const active=document.activeElement;
+        if(!event.isTrusted||event.defaultPrevented||event.isComposing||apiConfigModal!==modal||
+            modal.style.display!=='flex'||!active||!modal.contains(active))return;
+        if(event.key==='Escape'){
+            event.preventDefault();event.stopPropagation();hideApiConfigPanel();return;
+        }
+        if(event.key!=='Tab'||event.ctrlKey||event.metaKey||event.altKey||settingsKeyboardReturn?.modal!==modal)return;
+        const controls=Array.from(modal.querySelectorAll<HTMLElement>('input,button')).filter(control=>
+            control.tabIndex>=0&&!control.matches(':disabled')&&visibleLayerControl(control)&&getComputedStyle(control).visibility==='visible');
+        const first=controls[0],last=controls.at(-1);
+        if(!first||!last)return;
+        const wrapped=event.shiftKey&&active===first?last:!event.shiftKey&&active===last?first:null;
+        if(wrapped){event.preventDefault();wrapped.focus({preventScroll:true});}
+    };
     apiConfigModal.onclick = (e) => {
         if (e.target === apiConfigModal) {
             hideApiConfigPanel();
@@ -3642,7 +3708,9 @@ function changeInterval(line:Feature<LineString>,value:number){
         pendingFareReset={kind:'interval',...edit};
     }
     if(changed)invalidateTrip();
-    storeLayout();renderRush();
+    const outcome=storeLayout();
+    if(CAREER_MODE&&edit&&panelOpen&&leftPanelMode==='route-details')serviceScheduleFeedback.recordSave(edit,outcome);
+    renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
 }
 function updateFundingDisplay(){
@@ -3763,9 +3831,10 @@ function renderRouteDetailsPanel() {
                 <button type="button" data-fleet="1" aria-label="Add one train">+</button></div></div>
                 <p class="mode-hint" data-fleet-live></p>
                 <p class="mode-hint" role="status" data-fleet-message${RUSH_MODE?' id="rush-fleet-help"':''}></p>
-                <label class="fleet-picker schedule-picker">Departures <select aria-label="Departure interval">
+                <label class="fleet-picker schedule-picker">Departures <select aria-label="Departure interval"${CAREER_MODE?' aria-describedby="career-interval-save"':''}>
                 ${INTERVAL_OPTIONS.map(n=>`<option value="${n}"${n===departureInterval(line.properties.interval)?' selected':''}>${n?`Every ${n/60} min`:'As trains arrive'}</option>`).join('')}
                 </select></label>
+                ${CAREER_MODE?'<p id="career-interval-save" class="mode-hint" role="status" hidden></p>':''}
                 <dl class="fleet-metrics"><div><dt>Target headway</dt><dd data-headway></dd></div>
                 <div><dt${CAREER_MODE?' title="Based on assigned trains only. Track and station upkeep are separate. Withdrawing trains still incur costs until they leave service."':''}>${CAREER_MODE?'Planned train cost / hr':ARL_MODE?'Planned crew / hr':'Crew / hr'}</dt><dd data-fleet-cost></dd></div>
                 <div><dt>Measured headway</dt><dd data-measured-headway></dd></div>
@@ -3983,6 +4052,18 @@ function renderRouteDetailsPanel() {
     }
     setText('[data-headway]',targetHeadway);
     const feedback=serviceScheduleFeedback.state(simulationRevision,line.id);
+    if(CAREER_MODE){
+        const note=container.querySelector<HTMLElement>('#career-interval-save');
+        if(note){
+            const failure=!servicePicker.disabled&&line.id!==undefined?serviceScheduleFeedback.saveFailure(simulationRevision,line.id,interval):undefined;
+            const text=failure==='updated-elsewhere'?'The departure interval changed here, but this tab did not save it because another tab updated this Career save.':
+                failure==='too-large'?'The departure interval changed here, but the layout was too large to save.':
+                failure==='unavailable'?'The departure interval changed here, but this save failed. Keep this tab open.':'';
+            const hidden=!text;
+            if(note.hidden!==hidden)note.hidden=hidden;
+            if(note.textContent!==text)note.textContent=text;
+        }
+    }
     const timetableKnown=feedback==='current'&&observedService!==undefined;
     const waiting=feedback==='schedule-pending'?'Updating timetable…':'Waiting for current service data.';
     setText('[data-measured-headway]',!timetableKnown||running.headway==null?'—':formatJourneyTime(running.headway));
@@ -4936,7 +5017,7 @@ function renderUI() {
     document.addEventListener('keydown', event => {
         if(ordinaryResetComplete||event.defaultPrevented||event.key!=='Escape'||!rightPanel.classList.contains('open')||
            document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
-        event.preventDefault();event.stopPropagation();dismissLayer(true);
+        event.preventDefault();event.stopPropagation();if(!event.repeat)dismissLayer(true);
     });
     const rightPanelHeader = document.createElement('div');
     rightPanelHeader.className = 'panel-header';
@@ -4952,6 +5033,8 @@ function renderUI() {
 
     const settingsBtn = document.createElement('button');
     settingsBtn.className = 'icon-btn';
+    settingsBtn.id='map-source-settings';
+    settingsBtn.setAttribute('aria-haspopup','dialog');
     settingsBtn.textContent = 'Settings';
     settingsBtn.onclick = showApiConfigPanel;
     headerButtons.appendChild(settingsBtn);
@@ -5960,11 +6043,19 @@ function initSimulationWorker() {
             clearTrainsFromCurrentServiceSnapshot(payload);
             const edit=pendingFareReset;
             // Only a worker-confirmed, still-owned unused-stop removal can retain these estimates.
-            const retained=e.data.retainedFareComparison;
+            const observation=e.data.retainedFareComparison;
+            const retained=observation?.catchmentDemand&&(owner!==simulationWorker||ordinaryResetComplete)?undefined:observation;
             if(retained&&!edit&&pendingRetainedFare?.revision===e.data.revision&&
                 pendingRetainedFare.stationId===retained.stationId){
                 estimateFare=retained.comparison;
                 pendingRetainedFare=undefined;
+            }
+            if(retained?.catchmentDemand&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&
+                pendingRetainedCatchment?.revision===e.data.revision&&pendingRetainedCatchment.stationId===retained.stationId&&
+                catchmentDemand.source===retained.catchmentDemand.source){
+                pendingRetainedCatchment=undefined;
+                applyCatchmentObservation(retained.catchmentDemand,e.data.revision);
+                renderFirstService();
             }
             if(edit&&edit.revision===e.data.revision){
                 const ack=edit.kind==='fleet'?e.data.fleetAck:e.data.scheduleAck;
@@ -5988,11 +6079,8 @@ function initSimulationWorker() {
             if(payload.nycDemand)nycConnectedChoices=payload.nycDemand.mappedAlternatives===true;
             if(payload.sandboxModes)sandboxModes=payload.sandboxModes;
             if(payload.catchmentDemand){
-                const {stops,attempts,rail,source}=payload.catchmentDemand;
-                // A ready-pack message or a topology's cleared counters do not measure current stop access.
-                const readyCoverage=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&source==='ready'&&(stops===0||stops===1)?
-                    {revision:payload.revision,mappedStops:stops as 0|1}:undefined;
-                catchmentDemand={stops,attempts,rail,source,...(readyCoverage?{readyCoverage}:{})};
+                pendingRetainedCatchment=undefined;
+                applyCatchmentObservation(payload.catchmentDemand,payload.revision);
             }
             if(NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE){
                 const current=payload.nycDemand,limit=current?.maxSampleAccessStops;
@@ -6169,7 +6257,9 @@ function offerEditionMigration() {
         const summary=`${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
         const replacement=' This replaces your current Bangkok Sandbox save. A new recovery copy is made only if none exists when you switch. An existing copy will be kept instead. Export layout keeps tracks and stations, not balance or clock.';
         info.textContent=summary+(current?replacement:'');
+        let committed=false;
         button.onclick = () => {
+            if(committed)return;
             try {
                 const revision=draftWriteGuard?.revisionStatus();
                 if(revision==='conflict')throw new Error('Another tab updated your network. No switch was made.');
@@ -6196,8 +6286,12 @@ function offerEditionMigration() {
                 if(switched?.kind!=='saved')throw new Error('The current save could not be checked. No switch was made.');
                 // The next page must adopt the migrated layout. The still-open old one must not autosave over it.
                 suppressSave=true;
+                committed=true;
+                button.setAttribute('aria-disabled','true');
+                button.textContent='Earlier network saved';
+                info.textContent='Earlier layout saved. Reload the page to open the current save; this tab cannot autosave the old layout.';
                 try{localStorage.setItem(MIGRATION_KEY,'yes');}catch{/* Network already migrated. */}
-                try{window.location.reload();}catch{info.textContent='Earlier layout saved. Reload the page to open it; this tab cannot autosave the old layout.';}
+                try{window.location.reload();}catch{/* Keep the completed receipt while this page remains open. */}
             }catch(error){info.textContent=error instanceof Error?error.message:'Could not switch networks.';}
         };
         card.open = new URLSearchParams(location.search).has('continue');

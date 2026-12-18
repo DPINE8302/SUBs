@@ -27,7 +27,7 @@ assert.ok(start>0&&end>start);
 const appCode=new vm.Script(ts.transpile([
     'let latestImportSelection=0;',scope,
     ...['handleImportScenario','loadScenario','updateSimulationNetwork','updateDataSource',
-        'clearTrainsFromCurrentServiceSnapshot','onMapClick','removableMapHit','setPlaying'].map(name=>node(name).getText(ast)),
+        'clearTrainsFromCurrentServiceSnapshot','applyCatchmentObservation','onMapClick','removableMapHit','setPlaying'].map(name=>node(name).getText(ast)),
     'function seedTrains(){'+seed.getText(ast)+'}',
     'function receive(e){const {type,payload}=e.data;if(false){'+index.slice(start,end)+'}}',
     'function lineLegs(id){const line={id};let text;const setText=(_key,value)=>{text=value;};'+ridershipRow+'return text;}',
@@ -78,7 +78,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         nextStationId:7,nextLineId:2,simulationProgress:{simTime:opening,budget:5e9,fareCents:60},draftStatus:{},
         CAREER_MODE:false,ARL_MODE:false,NYC_MODE:city==='new-york',RUSH_MODE:rush,suppressSave:false,isPlaying:false,rushStarted:false,rushState:{done:false},
         Error,MAX_IMPORT_BYTES,normalizeLayout,normalizeProgress,normalizeFunding,fundingEarned,emptyFareComparison,connectedTrackCount,
-        pendingDemandTap:null,pendingRetainedFare:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},constructionPanel:{scrollTop:0},
+        pendingDemandTap:null,pendingRetainedFare:undefined,pendingRetainedCatchment:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},constructionPanel:{scrollTop:0},
         estimateFare:{},pendingFareReset:undefined,pendingImportedLineRidership:undefined,catchmentDemand:{source:'mapped'},inspectorWatch:'',
         rushResetErased:false,stationRidership:{},lineRidership:{},serviceCounts:{},confirmedServiceRevision:-1,
         transfersDelivered:0,fareReceipts:0,operatingSpend:0,stationOverhead:0,lineAccounts:{},servicePayments:0,
