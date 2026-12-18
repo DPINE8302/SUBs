@@ -34,7 +34,7 @@ const branch=part("        } else if (type === 'SERVICE_STATE') {","        } el
 const controller=ts.transpile(part('function currentLayout()','function runManualSave()')+
     part('function changeInterval(','function updateFundingDisplay(')+
     '\nfunction shelf(){return '+String.fromCharCode(96)+markup+String.fromCharCode(96)+';}'+
-    '\nfunction wire(){'+bind+'}\nfunction renderRouteDetailsPanel(){const interval=departureInterval(line.properties.interval);'+render+'}'+
+    '\nfunction wire(){const displayedRevision=simulationRevision;'+bind+'}\nfunction renderRouteDetailsPanel(){const interval=departureInterval(line.properties.interval);'+render+'}'+
     '\n'+part('function takeExpressMarkerReset(', 'function clearTrainsFromCurrentServiceSnapshot(')+
     '\nfunction receive(data){const owner=simulationWorker,e={data},payload=data.payload;'+branch+"}\nglobalThis.probe={shelf,wire,receive,renderRouteDetailsPanel};",
     {target:ts.ScriptTarget.ES2022});
@@ -66,10 +66,10 @@ function slot(city){
 function service(w,layout,storageApi,storage,progress,career=true){
     const draftWriteGuard=storageApi.createDraftWriteGuard(storage);
     assert.ok(draftWriteGuard.load());
-    const line=layout.lines[0],note={hidden:true,textContent:''},servicePicker={value:'',disabled:false};
+    const line=layout.lines[0],note={hidden:true,textContent:''},servicePicker={value:'',disabled:false,isConnected:true};
     const find=s=>s===picker?servicePicker:s==='#career-interval-save'?note:null;
     const container={querySelector:find},messages=[],draftStatus={textContent:''};
-    const ctx={pendingExpressMarkerReset:undefined,line,servicePicker,container,draftStatus,simulationProgress:progress,simulationRevision:1,
+    const ctx={pendingExpressMarkerReset:undefined,line,servicePicker,container,routeDetailsPanel:container,draftStatus,simulationProgress:progress,simulationRevision:1,
         CAREER_MODE:career,ARL_MODE:false,RUSH_MODE:false,panelOpen:true,leftPanelMode:'route-details',
         rushStarted:false,pendingCareerStop:null,pendingCareerTrack:undefined,CAREER_STOP_PENDING:'Pending Career Stop',showErrorBanner(){},lines:{features:layout.lines},stations:{features:layout.stations},currentService:()=>line,
         serviceScheduleFeedback:createServiceScheduleFeedback(),normalizeLayout,draftWriteGuard,manualSaveMessage,
@@ -104,6 +104,7 @@ for(const [city,failure,reloadDeparture] of [['bangkok','quota',26160],['new-yor
         if(!failure){
             ui.servicePicker.disabled=true;ui.change(120);ui.servicePicker.disabled=false;
             ui.ctx.pendingCareerStop={};ui.change(120);ui.ctx.pendingCareerStop=null;
+            assert.equal(ui.servicePicker.value,'240');
             assert.equal(ui.messages.length,0);
             assert.equal(attempts,0);
             ui.ctx.CAREER_MODE=false;assert.doesNotMatch(ui.shelf(),/career-interval-save/);ui.ctx.CAREER_MODE=true;
