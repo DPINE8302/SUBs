@@ -12,7 +12,7 @@ import {indexTrackStops,walkTrackChainage} from '../rail-stop-index.ts';
 import {servedStops} from '../shared-service.ts';
 
 const source=ts.createSourceFile('index.tsx',readFileSync(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
-const targets=['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','showNYCExtensionReceipt','turfDistance','nycLayoutInterchanges'];
+const targets=['captureNYCCappedDraftRefresh','selectAndFitNYCExtension','canExtendNYCSave','addNewYorkSix','addNewYorkQ','showNYCExtensionReceipt','turfDistance','nycLayoutInterchanges'];
 const functions=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&targets.includes(node.name?.text));
 assert.equal(functions.length,targets.length);
 const badge=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(source)==='mappedRouteBadge'));

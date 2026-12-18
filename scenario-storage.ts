@@ -17,6 +17,7 @@ export const CAREER_CITY=ACTIVE_CITY;
 export const DRAFT_KEY=ACTIVE_CHALLENGE==='rush'?RUSH_DRAFT_KEY:ACTIVE_CHALLENGE==='arl2018'?ARL_DRAFT_KEY:CAREER_MODE?careerSaveKey(CAREER_CITY):ACTIVE_CITY==='new-york'?CITY_SANDBOX_NYC:SANDBOX_DRAFT_KEY;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_FEATURES = 1000;
+const MAX_SAVED_FEATURE_ID = 10_000_000;
 const MAX_POINTS_PER_LINE = 500;
 const COLOURS = ['#007AFF', '#FF3B30', '#34C759', '#FFD60A', '#AF52DE', '#FF9500'];
 
@@ -54,11 +55,14 @@ function numberIn(value: unknown, min: number, max: number, fallback: number) {
 function idOf(raw: unknown, fallback: number, used: Set<number>): number {
     // Older exported scenarios included IDs either on the feature or its properties.
     const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
-    let id = numberIn(value, 0, 10_000_000, fallback);
+    let id = numberIn(value, 0, MAX_SAVED_FEATURE_ID, fallback);
     if (!Number.isInteger(id)) id = fallback;
     while (used.has(id)) id++;
     used.add(id);
     return id;
+}
+export function isPersistableExpressParentId(value:unknown):value is number{
+    return typeof value==='number'&&Number.isInteger(value)&&value>0&&value<=MAX_SAVED_FEATURE_ID;
 }
 export function normalizeLayout(value: unknown): Layout {
     const data = value as Record<string, any>;
@@ -84,7 +88,7 @@ export function normalizeLayout(value: unknown): Layout {
         const id = idOf(feature.properties?.id ?? feature.id, i + 1, usedLines);
         const p = feature.properties ?? {};
         // An express inherits the parent's track and every physical limit below.
-        const shared=Number.isInteger(p.sharedWith)&&p.sharedWith>0&&p.sharedWith<=10_000_000;
+        const shared=isPersistableExpressParentId(p.sharedWith);
         const speedZones=shared?[]:normalizeSpeedZones(p.speedZones,points.length);
         return { type:'Feature',id,geometry:{type:'LineString',coordinates:points.map(coord)}, properties:{
             id,color:typeof p.color === 'string' && /^#[a-f\d]{6}$/i.test(p.color) ? p.color : COLOURS[i % COLOURS.length],

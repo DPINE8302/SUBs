@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {isPersistableExpressParentId} from '../scenario-storage.ts';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -47,7 +48,7 @@ const mercator=([lng,lat])=>maplibre.MercatorCoordinate.fromLngLat([lng,lat]);
 const noop=()=>{};
 const depth=getPaint("map.addLayer({\n        id: 'lines-depth'","    map.addLayer({id:'lines-speed',type:");
 for(const [city,layout] of [['bangkok',blueCorridorLayout()],['new-york',nycCorridorLayout()]])test(city+' differentiates a real Express service from its home track in the native Speed query',()=>{
- const form={lines:{features:layout.lines},stations:{features:layout.stations},connectedStopCount,trackSpeedColor,SERVICE_SPEED,
+ const form={lines:{features:layout.lines},stations:{features:layout.stations},connectedStopCount,isPersistableExpressParentId,trackSpeedColor,SERVICE_SPEED,
     RUSH_MODE:false,isPlaying:false,setSelectedLine:noop,speedToggle:{checked:true},tracksToggle:{checked:true},stationsToggle:{checked:false},
     updateDataSource(i,d){if(i==='lines-speed')forms=d.features;},updateSimulationNetwork:noop,
     map:{getSource:()=>({}),getLayer:id=>id==='lines-speed'?{}:null}};

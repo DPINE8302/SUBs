@@ -16,7 +16,7 @@ import {stationServiceContext,activeStationService} from '../station-service-con
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {terminalSummary,departureTiming} from '../dispatch-summary.ts';
-import {createDraftWriteGuard,loadDraft,normalizeLayout,MAX_IMPORT_BYTES} from '../scenario-storage.ts';
+import {createDraftWriteGuard,isPersistableExpressParentId,loadDraft,normalizeLayout,MAX_IMPORT_BYTES} from '../scenario-storage.ts';
 import {MAX_FLEET,TRAIN_CREW_PER_HOUR,INTERVAL_OPTIONS,departureInterval,estimatedHeadway,fleetSize} from '../service-fleet.ts';
 import {TRAIN_PURCHASE,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,emptyRush,rushReport,rushShareText,rushChallengeLine,rushNetworkKey,rushOpeningProgress,rushCapitalAfterBuild} from '../rush-hour.ts';
 import {rushStarterLayout,previewRushSetup} from '../rush-advisor.ts';
@@ -104,7 +104,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
   },
   querySelectorAll(){return [this.querySelector('button[data-fleet="-1"]'),this.querySelector(plus)];},
  };
- const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,MAX_IMPORT_BYTES,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
+ const ctx={routeDetailsPanel,trains:{features:[]},indexTrackStops,normalizeLayout,isPersistableExpressParentId,MAX_IMPORT_BYTES,normalizeProgress:rushStorage.normalizeProgress,draftWriteGuard,draftStatus:{},simulationProgress:{simTime:25200,budget},
   simulationWorker:{postMessage:m=>{const packet=JSON.parse(JSON.stringify(m));messages.push(packet);onPost?.(packet);}},
   stationServiceContext,activeStationService,sandboxCrewReadout,createServiceScheduleFeedback,map:renderer??(expressControls?{getLayer:()=>true,getSource:()=>true,setFeatureState:noop}:null),uiContainer:{dataset:{}},hoveredStationId:null,trainsCountDisplay:{},
   inspectorWatch:'',inspectorTelemetry:null,watchInspector(){if(renderer)ctx.probe.watchInspectorOnApp();},serviceLive,atlasLabels:{station:String},mode:'none',pendingMapView:null,stationRidership:null,
@@ -737,3 +737,36 @@ for(const [city,mappedLayout] of [['bangkok',blueCorridorLayout],['new-york',nyc
   stale.pairPacket('INSPECTOR_TELEMETRY',obs);assert.equal(stale.pairRender(),rev+1,'first unmatched reply consumed the one-shot');
  });
 }
+
+
+test('a built local beyond the persisted ID range stays playable but refuses Express, while the inclusive maximum still round-trips',()=>{
+    const layout=sample(4,240,'Boundary control');
+    const above=10_000_001,maximum=10_000_000;
+    const outside=structuredClone(layout);
+    outside.lines[0].id=outside.lines[0].properties.id=above; // In-memory ID immediately after a real Finish.
+    const fx=fixture({expressControls:true});
+    fx.adopt(outside);fx.select(above);
+    const control='button[data-express-action]',caption='[data-service-pattern]';
+    assert.equal(fx.node(control).disabled,true);
+    assert.match(fx.routeDetailsPanel.markup,/data-express-action aria-describedby="express-add-context"/);
+    assert.match(fx.node(caption).textContent,/outside the range for saved express services/);
+    fx.setPlaying(true);
+    const messages=fx.messages.slice();
+    fx.node(control).onclick();fx.tryExpressParent(above);
+    assert.deepEqual(fx.messages,messages,'no new Pause or UPDATE_NETWORK for an unpersistable parent');
+    assert.deepEqual(fx.writes,[]);
+    assert.equal(outside.lines.length,1);
+
+    const valid=structuredClone(layout);
+    valid.lines[0].id=valid.lines[0].properties.id=maximum;
+    const inside=fixture({expressControls:true});
+    inside.adopt({lines:[],stations:[]});inside.chooseFile(valid);inside.select(maximum);
+    assert.equal(inside.node(control).disabled,false);
+    inside.node(control).onclick();
+    const reopened=inside.stored();
+    assert.equal(reopened.layout.lines.length,2);
+    assert.equal(reopened.layout.lines[0].id,maximum);
+    assert.equal(reopened.layout.lines[1].properties.sharedWith,maximum);
+    assert.deepEqual(reopened.layout.lines[1].geometry,reopened.layout.lines[0].geometry);
+    assert.equal(reopened.progress.budget,5e9);
+});

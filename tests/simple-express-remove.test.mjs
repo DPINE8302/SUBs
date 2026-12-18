@@ -10,7 +10,7 @@ import {corridorHitRadius,corridorMetrics,paintCorridor,paintPlatform,paintSpeed
     speedParent,speedPath,trackPath,STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
 import {connectedTrackCount} from '../first-service.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
-import {normalizeLayout} from '../scenario-storage.ts';
+import {normalizeLayout,isPersistableExpressParentId} from '../scenario-storage.ts';
 import {SERVICE_SPEED} from '../service-fleet.ts';
 import {connectedStopCount} from '../shared-service.ts';
 import {trackElevationColor} from '../track-elevation.ts';
@@ -56,7 +56,7 @@ function scene(city,pointer,{view='normal',native=false}={}){
         stroke(){strokes.push({points:path,width:this.lineWidth,color:this.strokeStyle});}};
     const ctx=new Proxy(painter,{get:(o,k)=>o[k]??noop});
     const updates=[],modelPackets=[];
-    const env={CITY,ACTIVE_CITY:city,NYC_MODE:city==='new-york',ctx,connectedStopCount,
+    const env={CITY,ACTIVE_CITY:city,NYC_MODE:city==='new-york',ctx,connectedStopCount,isPersistableExpressParentId,
         window:{devicePixelRatio:1,setTimeout:()=>0,clearTimeout:noop},darkAtlas:()=>false,clamp,
         DEG_M,corridorHitRadius,corridorMetrics,paintCorridor,paintPlatform,paintSpeedPaths,platformFootprint,speedParent,speedPath,trackPath,
         STATION_DOT_CORE_RADIUS,trackElevationColor,RUSH_MODE:false,CAREER_MODE:false,ARL_MODE:false,isPlaying:false,

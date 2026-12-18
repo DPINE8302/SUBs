@@ -35,7 +35,7 @@ const program=new vm.Script(ts.transpile([
     'class SchematicMap {draw(){} getLayer(id){return this.layers.get(id)} getSource(id){return this.sources.get(id)}',
     ...methods,'}\n globalThis.Simple=SchematicMap;',
     ...['unionL','samePoint','matchesQ','usesUnion','mappedRouteBadge'].map(name=>binding(app,name)),
-    ...['selectAndFitNYCExtension','canExtendNYCSave','addNewYorkQ','addNewYorkSix','showNYCExtensionReceipt','turfDistance','nycLayoutInterchanges'].map(name=>fn(app,name)),
+    ...['captureNYCCappedDraftRefresh','selectAndFitNYCExtension','canExtendNYCSave','addNewYorkQ','addNewYorkSix','showNYCExtensionReceipt','turfDistance','nycLayoutInterchanges'].map(name=>fn(app,name)),
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 
 const qPack=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
