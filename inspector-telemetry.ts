@@ -4,10 +4,17 @@ export type InspectId=number|string;
 export type FlowCounts={boarded:number;alighted:number;denied:number;transfersBoarded:number;transferWaitSeconds:number};
 export type StopEvent={kind:'arrival'|'departure';at:number;trainId:number;lineId:InspectId;toward:InspectId;load:number;boarded:number;alighted:number;denied:number};
 export type DepartureEstimate={trainId:number;lineId:InspectId;toward:InspectId;at:number;estimated:true};
-export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number};
-export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];waiting:number;waitingTransfers:number};
-export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[]};
-export type InspectorSnapshot={at:number;day:number;station:StationInspect|null;line:LineInspect|null};
+// The worker has observed a physical hold, but release depends on another
+// train clearing. No ETA or departure time belongs on this row.
+export type HeldDeparture={trainId:number;lineId:InspectId;toward:InspectId;heldAt:InspectId};
+/** A staged ordinary Auto train cannot use the next physical release. This is not a signal hold or an ETA. */
+export type AutoDepartureSpace={count:number;lineId?:InspectId;toward?:InspectId};
+export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number;withdrawing?:true};
+export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];heldDepartures?:HeldDeparture[];autoDepartureSpace?:AutoDepartureSpace;waiting:number;waitingTransfers:number};
+export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[];
+    /** Complete ready next-leg bookings for this service, omitted when not observed. */
+    readyForService?:number};
+export type InspectorSnapshot={revision:number;at:number;day:number;station:StationInspect|null;line:LineInspect|null};
 export type InspectorWatch={stationId?:InspectId|null;lineId?:InspectId|null};
 const zero=():FlowCounts=>({boarded:0,alighted:0,denied:0,transfersBoarded:0,transferWaitSeconds:0});
 const MAX_EVENTS=12;
@@ -57,13 +64,15 @@ function approachTime(distance:number,speed:number,maxSpeed:number,a:number){
  * terminal turnback but invents no future cycles. Excludes retiring trains.
  * Slots at a scheduled terminal are assigned once per train, not repeated for
  * every set staged there. Countdown is always an estimate, not a live timetable. */
-export function estimateDepartures(now:number,station:InspectId,trains:readonly Vehicle[],getLine:(id:InspectId)=>LineState|undefined,p:Physics):DepartureEstimate[]{
+export function estimateDepartures(now:number,station:InspectId,trains:readonly Vehicle[],getLine:(id:InspectId)=>LineState|undefined,p:Physics,hideEta?:ReadonlySet<number>):DepartureEstimate[]{
     const align=(at:number)=>now+p.tick*Math.max(1,Math.ceil((at-now)/p.tick));
     const nextSlot=(line:LineState,end:number,earliest:number,last:number)=>
         Math.max((line.service.slot[end]??-1)+1,last+1,Math.floor((align(earliest)-p.tick)/line.interval)+1);
+    // Held nominees already have a current reservation (or an Auto hold).
+    // Omit their unknown release from both the downstream and terminal estimates.
     const stages=new Map<string,{train:Vehicle;line:LineState;end:number;ready:number}[]>(),fromStaging=new Map<number,number>();
     for(const train of trains){
-        if(train.state!=='dwelling'||train.retiring||train.retired)continue;
+        if(train.state!=='dwelling'||train.retiring||train.retired||hideEta?.has(train.id))continue;
         const line=getLine(train.lineId);
         if(!line||line.interval<=0||line.stationDistances.length<2)continue;
         const end=train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
@@ -80,7 +89,7 @@ export function estimateDepartures(now:number,station:InspectId,trains:readonly 
     }
     const rows:{row:DepartureEstimate;line:LineState;end:number;earliest:number}[]=[];
     for(const t of trains){
-        if(t.retiring||t.retired)continue;
+        if(t.retiring||t.retired||hideEta?.has(t.id))continue;
         const line=getLine(t.lineId);if(!line)continue;
         const stops=line.stationDistances,last=stops.length-1,idx=stops.findIndex(s=>s.id===station);
         if(last<1||idx<0)continue;

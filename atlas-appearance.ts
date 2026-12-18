@@ -1,4 +1,5 @@
 import './atlas-appearance.css';
+import {TOGGLE_LAYERS,DISMISS_LAYERS} from './layers-focus';
 
 const ink={
  map:'<path d="m3 5 6-2 6 2 6-2v15l-6 3-6-3-6 3zM9 3v15m6-13v16"/>',
@@ -31,7 +32,7 @@ export function installAtlasAppearance({parent,skin,city,mode}:ShellOptions){
  const find=parent.querySelector<HTMLButtonElement>('.station-find-trigger')!;
  find.classList.add('ap-util');find.insertAdjacentHTML('afterbegin',svg('search'));top.append(find);tip(find,'Find station · Ctrl / ⌘ K');
  const layers=parent.querySelector<HTMLButtonElement>('#layers-trigger')!;
- const layer=make('layers','Map layers','map',()=>layers.click());layer.setAttribute('aria-controls','network-layers');
+ const layer=make('layers','Map layers','map',()=>layers.dispatchEvent(new CustomEvent(TOGGLE_LAYERS,{detail:layer})));layer.setAttribute('aria-controls','network-layers');
  const syncLayer=()=>layer.setAttribute('aria-expanded',String(layers.getAttribute('aria-expanded')==='true'));
  syncLayer();new MutationObserver(syncLayer).observe(layers,{attributes:true,attributeFilter:['aria-expanded']});
  // User-activated optional UI sounds, synthesized locally. No network/audio files, looping or autoplay.
@@ -49,14 +50,14 @@ export function installAtlasAppearance({parent,skin,city,mode}:ShellOptions){
  });
  sound.setAttribute('aria-pressed','false');sound.title='Interface sounds: off';
  if(typeof AudioContext==='undefined')sound.hidden=true;
- parent.addEventListener('click',e=>{if(enabled&&e.target instanceof Element&&e.target.closest('.transit-dock button, #play-btn, #pause-btn, [data-map-finish]'))ping(!e.target.closest('#pause-btn'));});
+ parent.addEventListener('click',e=>{if(enabled&&e.target instanceof Element&&e.target.closest('.transit-dock button, #ap-layers, #play-btn, #pause-btn, [data-map-finish]'))ping(!e.target.closest('#pause-btn'));});
  const theme=make('theme','Day or night map','moon',()=>skin.click());theme.setAttribute('aria-pressed','false');
  const syncTheme=()=>{const day=html.dataset.mapPaper==='day';theme.setAttribute('aria-pressed',String(day));theme.innerHTML=svg(day?'sun':'moon');tip(theme,day?'Switch to night map':'Switch to day map');};
  syncTheme();new MutationObserver(syncTheme).observe(html,{attributes:true,attributeFilter:['data-map-paper']});
  const menu=document.createElement('section');menu.className='ap-menu';menu.id='ap-main-menu';menu.hidden=true;menu.setAttribute('aria-label','Game menu');parent.append(menu);
  const trigger=make('menu','Game menu','menu',()=>setMenu(menu.hidden));trigger.setAttribute('aria-controls',menu.id);trigger.setAttribute('aria-expanded','false');
  const setMenu=(open:boolean,restore=false)=>{
-   if(open){if(layers.getAttribute('aria-expanded')==='true')layers.click();menu.hidden=false;trigger.setAttribute('aria-expanded','true');menu.querySelector('button')?.focus({preventScroll:true});}
+   if(open){if(layers.getAttribute('aria-expanded')==='true')layers.dispatchEvent(new Event(DISMISS_LAYERS));menu.hidden=false;trigger.setAttribute('aria-expanded','true');menu.querySelector('button')?.focus({preventScroll:true});}
    else {menu.hidden=true;trigger.setAttribute('aria-expanded','false');if(restore)trigger.focus({preventScroll:true});}
  };
  const head=document.createElement('header');head.innerHTML='<strong>Metro Atlas</strong><small></small>';head.querySelector('small')!.textContent=mode;menu.append(head);

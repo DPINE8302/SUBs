@@ -487,12 +487,19 @@ button,input,select { font-family: var(--font-text); }
 #ui-container:has(#map-unavailable) { display:grid; place-items:center; padding:24px; }
 #ui-container:has(#map-unavailable)>:not(#map-unavailable){display:none}
 #map-unavailable{pointer-events:auto;position:relative;width:min(100%,390px);padding:clamp(24px,5vw,38px);border:1px solid #425966;border-radius:24px;background:#13242e;color:#f3f8fa;box-shadow:0 16px 55px #0a181e}
+#map-unavailable[data-layout-recovery]{max-height:calc(100dvh - 48px);overflow:auto}
 #map-unavailable .map-error-kicker{color:#9fd5c9;letter-spacing:.12em;font-size:.72rem;font-weight:700}
 #map-unavailable h1{font-size:clamp(1.95rem,8vw,2.6rem);letter-spacing:-.055em;line-height:1.02;margin:12px 0}
 #map-unavailable p:not(.map-error-kicker){color:#c3d3dc;line-height:1.55}
 #map-unavailable button{min-height:44px;background:#b3e4d8;color:#0e3027;border:0;border-radius:10px;padding:9px 15px;font-weight:700;cursor:pointer}
+#ordinary-reset-recovery:not([hidden]){position:fixed;inset:0;z-index:80;display:grid;place-items:center;overflow:auto;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:#0b1d2d;color:#f3f8fa}
+#ordinary-reset-recovery>div{width:min(100%,390px);padding:clamp(16px,5vw,30px);border:1px solid #425966;border-radius:16px;background:#13242e;line-height:1.5}
+#ordinary-reset-recovery h2{margin:0;color:inherit}
+#ordinary-reset-recovery button{min-height:44px;padding:8px 14px;border:0;border-radius:9px;background:#b3e4d8;color:#0e3027;font:inherit;font-weight:700;cursor:pointer}
+#ordinary-reset-recovery button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 
 .local-draft-note { font-size:.77rem; line-height:1.45; margin:8px 0 0; color:#b5c9c9; }
+#layout-export-notice:empty { margin:0; }
 
 .mission-card{display:grid;gap:7px;padding:10px;border:1px solid #3c645e;border-radius:12px;background:#102e30;color:#e4f6f1}
 .mission-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -507,6 +514,7 @@ button,input,select { font-family: var(--font-text); }
 .mission-row .practice-button[hidden]{display:none}
 .mission-card[data-stage="commuter"],.mission-card[data-stage="complete"]{border-color:#579d84;background:#14382f}
 .practice-pin{z-index:3;min-width:44px;min-height:44px;padding:0;border:2px dashed #a8e1d6;border-radius:50%;background:#12372f;color:#e7fff9;font-size:1rem;font-weight:750;cursor:pointer;box-shadow:0 2px 16px #0c1b22}
+.practice-pin[inert]{pointer-events:none;opacity:.45}
 @media(max-width:700px){
  .left-panel{height:clamp(172px,34dvh,274px)}
  .mission-card{padding:8px}
@@ -630,6 +638,8 @@ button,input,select { font-family: var(--font-text); }
 .rush-card[data-outcome="pass"] .rush-setup,.rush-card[data-outcome="fail"] .rush-setup { display:none }
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="pass"]) #play-btn,
 #ui-container[data-experience="rush"]:has(.rush-card[data-outcome="fail"]) #play-btn { visibility:hidden }
+#ui-container[data-experience="arl"] #play-btn:disabled { opacity:.48;cursor:not-allowed }
+#ui-container[data-experience="arl"] .transit-dock button[data-dock-tool]:disabled { opacity:.48;cursor:not-allowed }
 
 /* Map-first controls: the inspector is a temporary sheet, never a permanent sidebar. */
 #map-inspector[hidden] { display:none!important; }
@@ -853,7 +863,8 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .arl-grid div{display:grid;gap:3px;padding:6px 7px;background:#faf6e9;border:1px solid #c7cebe;border-radius:7px}
 .arl-grid strong{font-variant-numeric:tabular-nums}
 .arl-links{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#006250}
-#ui-container[data-experience="arl"] [data-map-tool],#ui-container[data-experience="arl"] .map-actions,
+#ui-container[data-experience="arl"] [data-map-tool],
+#ui-container[data-experience="arl"]:not([data-tool="set-origin"],[data-tool="set-destination"]) .map-actions,
 #ui-container[data-experience="arl"] #construction-panel>.tool-grid,
 #ui-container[data-experience="arl"] #construction-panel>.blue-corridor-card,
 #ui-container[data-experience="arl"] #construction-panel>.demo-button,
@@ -888,8 +899,8 @@ body:has(#ui-container[data-panel="open"]) .atlas-credit{top:62px;bottom:auto}
 .metro-city-card>small{font-size:.65rem;letter-spacing:.08em;font-weight:750}
 .metro-city-card p{margin:0;font-size:.78rem;line-height:1.4}
 .metro-city-links{display:flex;gap:6px}
-.metro-city-links a{display:inline-grid;place-items:center;min-height:44px;padding:0 12px;color:#23453a;border:1px solid #aabcae;border-radius:9px;text-decoration:none;background:#faf8ed}
-.metro-city-links a[aria-current]{background:#12674f;color:#fff;border-color:#12674f}
+.metro-city-links>:is(a,span){display:inline-grid;place-items:center;min-height:44px;padding:0 12px;color:#23453a;border:1px solid #aabcae;border-radius:9px;text-decoration:none;background:#faf8ed}
+.metro-city-links>span[aria-current=location]{background:#12674f;color:#fff;border-color:#12674f}
 .subway-title small{color:#426259;font-size:.59em;margin-inline-start:4px;font-weight:650;letter-spacing:0}
 html[data-city=new-york] #map-inspector :is(.practice-options,.first-service,.express-demo){display:none}
 .walk-plan{background:#edf1e2;border-color:#bbc6a9;color:#35503d}

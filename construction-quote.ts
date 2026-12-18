@@ -33,7 +33,7 @@ export function surveyCaption(q:Quote):string{
     const bore=q.method==='tbm';
     if(q.coverage==='outside'||q.coverage==='unavailable'){
         const why=q.coverage==='outside'?'Outside the footprint map.':'Footprint data unavailable.';
-        return why+' Base civil works only; site impacts are unknown.'+(bore?' Shafts and portals excluded.':'');
+        return why+' Building impacts are unknown and not priced.'+(bore?' Shafts and portals excluded.':'');
     }
     const source=q.sourceKind==='nyc-oti'?'NYC municipal':q.sourceKind==='mapped'?'mapped':'OSM';
     const area=q.coverage==='partial'?'Partial '+source+' coverage; unobserved sites not priced.':'Sampled '+source+' footprints; unobserved sites not priced.';

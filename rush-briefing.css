@@ -1,0 +1,92 @@
+/* Rush Hour dispatch notes and end-of-morning tally. Isolated to challenge card. */
+.rush-card .rush-rules {
+    margin: 9px 0 12px;
+    padding-block: 2px;
+    border-block: 1px solid #5e8179;
+}
+.rush-card .rush-rules summary {
+    cursor: pointer;
+    padding: 7px 0;
+    font: 720 .72rem/1.3 system-ui, sans-serif;
+}
+.rush-card .rush-rules p { margin: 3px 0 10px; }
+.rush-card :is(summary, [data-rush-title], [data-rush-run]):focus-visible {
+    outline: 2px solid #39a986;
+    outline-offset: 3px;
+}
+.rush-card .rush-metrics { gap: 6px; }
+.rush-card [data-rush-goal] { padding: 4px 0; min-width: 0; }
+.rush-card [data-rush-check] {
+    font-size: .66rem;
+    font-weight: 800;
+    display: block;
+    margin-top: 2px;
+}
+.rush-card [data-rush-goal][data-met=true] [data-rush-check] { color: #8de5b9; }
+.rush-card [data-rush-goal][data-met=false] [data-rush-check] { color: #ffc39b; }
+.rush-card .rush-rundown { margin-top: 9px; border-block: 1px solid #5e8179; padding: 5px 0; }
+.rush-card .rush-rundown small { font: 700 .67rem/1.25 system-ui, sans-serif; }
+.rush-card .rush-rundown p { margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+.rush-card .rush-debrief { margin-top: 8px; border-inline-start: 2px solid #7bbca8; padding: 3px 8px; }
+.rush-card .rush-debrief strong { font-size: .74rem; }
+.rush-card .rush-debrief p { margin: 2px 0; }
+:root[data-map-paper="day"] #map-inspector .rush-card [data-rush-goal][data-met=true] [data-rush-check] { color: #13503a; }
+:root[data-map-paper="day"] #map-inspector .rush-card [data-rush-goal][data-met=false] [data-rush-check] { color: #922d16; }
+#map-inspector .rush-card .rush-debrief,
+#map-inspector .rush-card .rush-rundown,
+#map-inspector .rush-card .rush-rules { border-color: #91aaa0; }
+
+@media(min-width: 701px) {
+    html.atlas-console #ui-container[data-experience="rush"][data-panel="open"][data-inspector="construction"] #map-inspector {
+        width: clamp(300px, 24vw, 340px);
+    }
+}
+@media(max-width: 700px) {
+    html.atlas-console #ui-container[data-experience="rush"][data-panel="open"][data-inspector="construction"] #map-inspector {
+        height: min(500px, 62dvh);
+    }
+    #ui-container[data-experience="rush"][data-panel="open"][data-inspector="construction"] [aria-label="Map camera"] { display: none; }
+}
+
+.rush-card .rush-two-plans { margin: 6px 0 0; font-size: .72rem; }
+.rush-card .rush-two-plans div {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 8px;
+    padding: 3px 0;
+    border-top: 1px solid #646c6a;
+}
+.rush-card .rush-two-plans dt { font-weight: 700; min-width: 50px; }
+.rush-card .rush-two-plans dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.rush-card .rush-trial { padding: 6px 0; margin: 5px 0 2px; border-block: 1px solid #91aaa0; }
+.rush-card .rush-trial small { font: 700 .66rem/1.3 system-ui,sans-serif; }
+.rush-card .rush-trial-goals { font-weight: 740; }
+.rush-card .rush-trial p { overflow-wrap: anywhere; }
+.rush-card .rush-coach { width: 100%; min-height: 44px; padding: 5px 8px; margin: 5px 0 0; font-weight: 700; }
+.rush-card .rush-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Before the player's first run: show a rehearsal separately from live counts. */
+.rush-card .rush-preflight {
+    border-block: 1px solid #91aaa0;
+    margin-block: 10px 4px;
+    padding-block: 7px 6px;
+}
+.rush-card .rush-preflight h4 { margin: 0; font: 750 .76rem/1.25 system-ui,sans-serif; }
+.rush-card .rush-test-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 8px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+}
+.rush-card .rush-test-cash { overflow-wrap: anywhere; }
+.rush-card .rush-test-cash b { display: block; }
+.rush-card .rush-metrics[hidden] { display: none; }
+.rush-card :is([data-rush-interval],[data-rush-add]):focus-visible { outline: 2px solid #39a986; outline-offset: 3px; }
+.rush-card .rush-preflight > small { display: block; font: 560 .67rem/1.3 system-ui,sans-serif; margin-top: 3px; }
+
+.rush-card .rush-coverage { margin-block: 9px 0; }
+.rush-card .rush-coverage small { display: block; font: 620 .67rem/1.35 system-ui, sans-serif; }
+.rush-card .rush-coverage .rush-two-plans div { justify-content: space-between; }

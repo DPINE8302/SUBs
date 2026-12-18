@@ -1,0 +1,13 @@
+# Sandbox Service: crew cost while an express train withdraws
+
+The official [Subway Builder changelog](https://www.subwaybuilder.com/changelog) documents a route reliability view and distinguishes platform wait from onboard delay. Its [Game State documentation](https://www.subwaybuilder.com/docs/api-reference/game-state) exposes observed per-route reliability. These support showing the difference between a plan and its actual effect. They do not establish that the reference game withdraws trains or bills crews on the same rules as Metro Atlas.
+
+## Actual Metro Atlas result
+
+Run `node --experimental-strip-types --test tests/sandbox-crew-readout.test.mjs`. The genuine Sandbox worker, seed 627, dispatches two locals and four express trains on a shared three-stop corridor. At 07:06, the operator assigns three instead of four to the express while its retiring train is moving with 23 people aboard. The worker immediately reports **four dispatched, one withdrawing**. Its following 12-second tick bills the same $500/hr equivalent, while the previous Service panel already displayed $375/hr because it multiplied the assigned target instead of the observed train count. At 07:10, the retiring train leaves at the terminal; the next tick's crew rate is actually $375/hr. Local crew remains $250/hr.
+
+A paired unedited run from the same seed gave a visible trade-off about 30 simulated minutes after the choice: the reduced express had spent $54.58 less on crew but taken $49.20 less in express fares, with 6 versus 2 canceled express slots and 1,322 versus 1,363 arrivals across both lines. These are synthetic, fixture-specific outcomes, not a universal savings rule; ticket revenue alone is not total operating net.
+
+The existing Sandbox Crew / hr display now uses the confirmed dispatched count, including any withdrawing trains, and the existing status explains when those trains stop incurring crew cost. If a layout has changed since the last matching worker tick, or a particular service is missing, the display stays `—` rather than claiming $0. A confirmed zero is still $0. The Career, Rush Hour and historical replay displays, worker, routes, saves, and actual accounting are unchanged. No browser capture or shared preview write.
+
+The Service renderer harness also confirmed `$250` for a live two-train line, `—` after importing another layout with that same line ID, and `$625` after a current five-train observation. The withdraw/readout path gives `$500` while active/retiring, `$375` only after actual retirement, and no lingering withdrawal note. Portfolio confirmed no overlapping Service markup edits. TypeScript, all 313 tests, and the production build passed on `1ce436b` plus this patch.

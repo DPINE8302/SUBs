@@ -25,3 +25,26 @@
 @media(min-width:1100px){
  body:has(#ui-container[data-panel="open"]:not([data-inspector="route-details"])) .schematic-zoom{left:auto;right:14px}
 }
+
+@media (max-width:1099px){
+ .station-finder{width:min(440px,calc(100vw - 20px));max-height:min(520px,78dvh);padding:12px 15px}
+ .station-finder .sf-close{width:44px;height:44px;flex:none}
+ .station-finder #station-finder-list{max-height:min(33dvh,290px)}
+ .station-finder #station-finder-list [role=option]{box-sizing:border-box;display:flex;align-items:center;min-height:44px}
+ .station-finder footer{display:none}
+ #map-inspector .sf-pick,#map-inspector #station-details-panel .sf-plan,#map-inspector .sf-fit[data-compact-fit],#map-inspector .sf-plan[data-station-return]{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font:650 .8rem system-ui}
+ #map-inspector .sf-pick{width:auto;flex:none}
+ #map-inspector #station-details-panel .sf-plan,#map-inspector .sf-fit[data-compact-fit]{margin-top:8px}
+}
+
+[data-journey-fit-state]:empty,[data-fit-service-status]:empty{display:none}
+
+#map-inspector .sf-plan[data-station-return]{
+ align-self:start;max-inline-size:100%;min-height:44px;margin-top:0;text-align:start;overflow-wrap:anywhere;
+}
+#map-inspector .sf-plan[data-station-return]:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+
+/* Do not resize the camera when a portrait phone drills down from a selected stop. */
+@media(max-width:700px) and (orientation:portrait){
+ html.atlas-console body:has(#ui-container[data-inspector="route-details"][data-panel="open"][data-station-drilldown]) #map{bottom:0}
+}

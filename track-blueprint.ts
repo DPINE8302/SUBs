@@ -21,6 +21,8 @@ export interface AlignmentCurve {
 }
 export interface TrackAlignment {
     coordinates:Point[];meters:number;curves:AlignmentCurve[];problems:string[];notes:string[];
+    /** Valid raw handles for the editor when an alignment exceeds the saved-vertex limit. Never bill these. */
+    editGuide?:Point[];
 }
 const blank=(why:string):TrackAlignment=>({coordinates:[],meters:0,curves:[],problems:[why],notes:[]});
 /** Circular fillets in a city-scale local metric frame. Endpoints and pinned station anchors retain their
@@ -65,7 +67,8 @@ export function prepareTrackAlignment(placed:readonly Geo[],opt:AlignmentOptions
         const cx=tx-uy*side*radius,cy=ty+ux*side*radius,start=Math.atan2(ty-cy,tx-cx);
         const stepMax=Math.min(8*RAD,2*Math.acos(Math.max(-1,1-.3/radius)));
         const n=Math.max(2,Math.ceil(angle/stepMax));
-        if(out.coordinates.length+n+1+(xy.length-i-1)>LIMIT)return blank('Curves need more than 500 saved points. Split this blueprint or remove handles.');
+        if(out.coordinates.length+n+1+(xy.length-i-1)>LIMIT)
+            return {...blank('Curves need more than 500 saved points. Split this blueprint or remove handles.'),editGuide:input};
         append(ll([tx,ty]));const fromMeters=out.meters,fromIndex=out.coordinates.length-1;
         const onArc=(f:number):Point=>ll([cx+radius*Math.cos(start+turn*f),cy+radius*Math.sin(start+turn*f)]);
         for(let j=1;j<n;j++)append(onArc(j/n));

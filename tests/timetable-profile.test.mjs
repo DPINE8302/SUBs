@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseTimetableJourney,forecastRuns,indexTimetable} from '../timetable-profile.ts';
+import {chooseTimetableJourney,forecastRuns,hasForecastBoarding,indexTimetable,forecastCallComponents} from '../timetable-profile.ts';
 const run=(line,train,stops)=>({line,train,calls:stops.map(([stop,at],i)=>({stop,at,vertex:i*3}))});
+test('a fallback clock marker needs the same ride on a modeled departure, not another line or direction',()=>{
+ const ride={lineId:'L',fromStationId:'B',toStationId:'A',fromIndex:3,toIndex:0};
+ const timed=(line,train,calls)=>({line,train,calls:calls.map(([stop,vertex,at])=>({stop,vertex,at}))});
+ const wrong=[timed('Q',1,[['B',3,120],['A',0,132]]),timed('L',2,[['A',0,108],['B',3,120],['C',6,132]]),
+    timed('L',3,[['B',15,120],['A',0,132]]),timed('L',4,[['B',3,120],['A',12,132]]),
+    timed('L',5,[['B',3,132],['A',0,144]])];
+ assert.equal(hasForecastBoarding(indexTimetable(wrong),ride,120),false);
+ const table=indexTimetable([...wrong,timed('L',6,[['B',3,120],['X',1,132],['A',0,144]])]);
+ assert.equal(hasForecastBoarding(table,ride,120),true);
+ assert.equal(hasForecastBoarding(table,ride,119.99999999),false);
+ assert.equal(hasForecastBoarding(table,{...ride,fromStationId:'A',toStationId:'B',fromIndex:0,toIndex:3},120),false);
+});
 test('examines every actual origin boarding, including simultaneous events and a winning 25th later express',()=>{
  const runs=Array.from({length:26},(_,i)=>run('L'+i,i,[['A',10+i*3],['D',1200+i]]));
  runs[24]=run('Express',24,[['A',82],['D',115]]);
@@ -76,4 +88,53 @@ test('bounded algorithm agrees with exhaustive boarding-by-boarding search on ge
   const r=chooseTimetableJourney(origin,dest,ready,indexTimetable(runs),limit);
   if(best===Infinity)assert.equal(r,null);else assert.ok(r&&Math.abs(best-(.4*r.homeWait+1.37*r.waitTime+1.39*r.transferTime+r.rideTime))<1e-5);
  }
+});
+
+test('a moving train past the last platform can reverse at either real track end and rejoin its timed service',()=>{
+ const line={id:1,length:400,interval:120,stationDistances:[{id:'A',distance:120,index:1},{id:'B',distance:280,index:2}],service:{slot:[-1,-1]}};
+ const starts=[{id:1,lineId:1,state:'moving',dwellTimeRemaining:0,currentStationIndex:-1,speed:0,distanceAlongLine:320,direction:1},
+    {id:2,lineId:1,state:'moving',dwellTimeRemaining:0,currentStationIndex:-1,speed:0,distanceAlongLine:80,direction:-1}];
+ const now=4,table=indexTimetable(forecastRuns([line],starts,now,12,240));
+ const outbound=chooseTimetableJourney('A','B',now,table),returning=chooseTimetableJourney('B','A',now,table);
+ assert.deepEqual([outbound?.legs[0].forecastBoarding,returning?.legs[0].forecastBoarding],[124,124]);
+ assert.deepEqual([outbound?.legs[0].rideTime,returning?.legs[0].rideTime],[36,36]);
+ assert.equal(outbound.legs[0].scheduledBoarding,undefined,'train is still moving on unserved track at planning time');
+ assert.equal(table.get('A')[0].run.train,2);assert.equal(table.get('B')[0].run.train,1);
+ assert.deepEqual([...table.keys()].sort(),['A','B'],'physical track ends are not invented stops');
+ assert.equal(starts[0].direction,1);assert.equal(starts[1].distanceAlongLine,80);assert.deepEqual(line.service.slot,[-1,-1]);
+ const {length,...unknownTail}=line;
+ assert.equal(forecastRuns([unknownTail],starts,now,12,240).length,0,'without track length do not invent a finite turnback');
+ assert.equal(forecastRuns([{...line,length:Infinity}],starts,now,12,240).length,0);
+});
+
+
+test('forecast call components retain last-call arrivals, same-line reboarding, and current directed transfers',()=>{
+    const line=[{line:1,train:1,calls:[{stop:0,vertex:0,at:120},{stop:1,vertex:1,at:240}]},
+        {line:1,train:2,calls:[{stop:1,vertex:1,at:360},{stop:2,vertex:2,at:480}]},
+        {line:2,train:3,calls:[{stop:3,vertex:0,at:720},{stop:4,vertex:1,at:840}]},
+        {line:3,train:4,calls:[{stop:5,vertex:0,at:144},{stop:6,vertex:1,at:360}]}];
+    const table=indexTimetable(line);
+    const transfer=id=>id===2?[{to:3,seconds:180},{to:99,seconds:15}]:[];
+    const components=forecastCallComponents(table,transfer);
+    assert.ok(components);
+    assert.equal(table.has(4),false,'arrival-only stations are not boarding table keys');
+    assert.equal(components.get(0),components.get(4));
+    assert.equal(components.get(5),components.get(6));
+    assert.notEqual(components.get(0),components.get(6));
+    assert.equal(components.has(99),false,'a published neighbor without any actual finite calls is not made a station');
+    const trip=chooseTimetableJourney(0,4,0,table,4,transfer);
+    assert.deepEqual(trip.legs.map(l=>[l.lineId,l.fromStationId,l.toStationId,l.transferTime]),[[1,0,1,0],[1,1,2,45],[2,3,4,180]]);
+    assert.equal(chooseTimetableJourney(4,0,0,table,4,transfer),null,'weak connectivity does not turn a directed journey into a reverse route');
+    const changed=forecastCallComponents(table);
+    assert.notEqual(changed.get(0),changed.get(4),'closed/retired platform corridors are not inherited into a new snapshot');
+});
+
+test('forecast call components fail open beyond the station memory cap, including a last-only arrival',()=>{
+    const indexed=(n)=>indexTimetable([{line:'one',train:1,calls:Array.from({length:n},(_,i)=>({stop:i,vertex:i,at:i*12}))}]);
+    const known=forecastCallComponents(indexed(1000));
+    assert.equal(known.size,1000);
+    assert.equal(known.get(0),known.get(999));
+    const over=indexed(1001);
+    assert.equal(over.size,1000,'the extra arrival is not a boarding key');
+    assert.equal(forecastCallComponents(over),null,'use the actual existing solver rather than truncating possible arrivals');
 });

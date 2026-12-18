@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createWaterSurvey,waterQuote,settleWaterBlueprint} from '../water-survey.ts';
+import {prepareTrackAlignment,reviewTrackBlueprint} from '../track-blueprint.ts';
+import {trackGuidance} from '../track-guidance.ts';
 const pack=city=>JSON.parse(readFileSync(new URL('../assets/cities/'+city+'/water.json',import.meta.url)));
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const water=createWaterSurvey({meta:{bbox:[0,0,.001,.001],originE6:[0,0]},polygons:[
@@ -61,4 +63,27 @@ test('only civil distance receives water premiums; no build/debit for blocked gr
   assert.equal(unknown.total,Math.round(base)+buildings);assert.equal(unknown.coverage,'unavailable');
   assert.throws(()=>createWaterSurvey({meta:{bbox:[0,0,1,1],originE6:[0,0]},polygons:[]}));
   assert.throws(()=>settleWaterBlueprint(w,'viaduct',12,base,-1));
+});
+
+
+test('mapped Bangkok crossing: the blocked-level guidance lists all existing ways to quote it',()=>{
+  const alignment=prepareTrackAlignment([[100.49,13.744],[100.505,13.744]]);
+  const wet=createWaterSurvey(pack('BKK'))(alignment.coordinates);
+  assert.equal(wet.coverage,'inside');
+  assert.ok(Math.abs(wet.wetMeters-209.990437)<.1);
+  const at=(method,elevation)=>reviewTrackBlueprint(alignment,{method,elevation,tracks:'single'},'unavailable',wet);
+  const blocked=at('cut-and-cover',0);
+  assert.equal(blocked.breakdown.total,null);
+  assert.equal(blocked.ready,false);
+  assert.equal(at('viaduct',0).ready,false);
+  assert.equal(at('tbm',0).ready,false);
+  const guidance=trackGuidance({points:2,waterBlocked:blocked.quote.crossing.blocked,surveyPending:false,overBudget:false,ready:blocked.ready});
+  assert.equal(guidance.priceLabel,'Water crossing blocked');
+  assert.match(guidance.instructions,/blocked at this elevation/);
+  assert.match(guidance.instructions,/In Options, lower Cut & Cover below 0 m, choose Bored tunnel, or raise Viaduct above 0 m/);
+  for(const [method,elevation,total] of [['cut-and-cover',-1,10710771],['tbm',-12,24842324],['viaduct',12,21673700]]){
+    const q=at(method,elevation);
+    assert.equal(q.ready,true);
+    assert.equal(q.breakdown.total,total);
+  }
 });

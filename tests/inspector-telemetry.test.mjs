@@ -26,3 +26,20 @@ test('no phantom departure/train: staged units spread over actual service slots;
  assert.deepEqual(estimateDepartures(24,'B',[],()=>line,physics),[]);
  assert.deepEqual(estimateDepartures(24,'Z',[moving],()=>line,physics),[]);
 });
+
+
+test('a held nominee consumes no future station estimate slot before or after real release',()=>{
+ const trains=[unit(1),unit(2),unit(3)],holding=new Set([1]);
+ const terminal=estimateDepartures(120,'A',trains,()=>line,physics,holding);
+ assert.deepEqual(terminal.map(r=>[r.trainId,r.at]),[[2,240],[3,360]]);
+ const downstream=estimateDepartures(120,'B',trains,()=>line,physics,holding);
+ const unheld=estimateDepartures(120,'B',trains.slice(1),()=>line,physics);
+ assert.deepEqual(downstream,unheld);
+ assert.equal(downstream[1].at-downstream[0].at,120);
+ const previousReleased={...line,service:{slot:[1,-1]}};
+ assert.deepEqual(estimateDepartures(156,'A',trains.slice(1),()=>previousReleased,physics)
+     .map(r=>[r.trainId,r.at]),[[2,240],[3,360]]);
+ const auto={...line,interval:0};
+ assert.deepEqual(estimateDepartures(120,'A',trains,()=>auto,physics,holding),
+     estimateDepartures(120,'A',trains.slice(1),()=>auto,physics));
+});

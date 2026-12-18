@@ -1,0 +1,35 @@
+/* These controls and placards belong to the offline renderer only. */
+.schematic-canvas:focus-visible{outline:3px solid #087765;outline-offset:-4px}
+.schematic-labels .atlas-map-label{
+    box-sizing:border-box;display:block;overflow:hidden;text-overflow:ellipsis;
+    text-align:center;font:600 11px/18px system-ui,sans-serif;letter-spacing:0;
+    color:#253b37;background:#fbf7eae8;text-shadow:none;border:0;border-radius:3px;
+}
+.schematic-labels .atlas-map-label.district-label{font-weight:750;background:#f5efdfeb;color:#3e524d}
+.schematic-labels .atlas-map-label.river-label{font-style:italic;background:#dbedebef;color:#1f4b53}
+.schematic-labels .atlas-map-label.station-label{
+    font-weight:650;line-height:18px;padding:0;border:1px solid #8ca79a;
+    background:#faf9ee;color:#123844
+}
+.schematic-labels .atlas-map-label[data-priority="selected"]{background:#163c35;color:#fff9e9;border-color:#31765e;font-weight:750}
+.schematic-labels[data-night] .atlas-map-label{background:#253a3a;color:#dceeed}
+.schematic-labels[data-night] .atlas-map-label.river-label{background:#223b47;color:#c4ecee}
+.schematic-labels[data-night] .atlas-map-label.station-label{background:#142e36;color:#ecf7f0;border-color:#688b83}
+.schematic-labels[data-night] .atlas-map-label[data-priority="selected"]{background:#a9e7ce;color:#13332e;border-color:#c9f9e9}
+
+/* The dashed treatment matches the map's unbuilt alignment; no simulated stations are added. */
+.schematic-labels .atlas-map-label.proposed-map-stop{
+    border:1px dashed #739389;background:#f1f2e6;color:#284e45
+}
+.schematic-labels[data-night] .atlas-map-label.proposed-map-stop{
+    border-color:#82a99c;background:#253e3d;color:#d5efe1
+}
+
+/* Written endpoint keys survive grayscale. They never become editable stop targets. */
+.schematic-labels .atlas-map-label.journey-label{
+    border:1px solid #2d4650;background:#fff9e6;color:#1c3037;font-weight:750;
+    line-height:18px;box-shadow:0 1px 2px #12192285
+}
+.schematic-labels[data-night] .atlas-map-label.journey-label{
+    background:#fff9e6;color:#1c3037;border-color:#242d32
+}
