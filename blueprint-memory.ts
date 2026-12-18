@@ -15,6 +15,8 @@ export class BlueprintMemory{
             moveHandle:d.moveHandle>=0&&d.moveHandle<d.points.length?d.moveHandle:-1};
         return true;
     }
+    // Identity only: a paid request may consume its own parked draft, never an equal newer one.
+    get owner():object|undefined{return this.#held;}
     get summary(){
         const d=this.#held;
         return d?{points:d.points.length,canUndo:!!d.undo.length,canRedo:!!d.redo.length}:null;

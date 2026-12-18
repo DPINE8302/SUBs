@@ -43,7 +43,9 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
     const transfers=byLine.reduce((s,[,c])=>s+c.transfersBoarded,0);
     const transferWait=byLine.reduce((s,[,c])=>s+c.transferWaitSeconds,0);
     const row=(k:string,v:string)=>`<div class="ai-stat"><span>${k}</span><strong>${v}</strong></div>`;
-    const held=info?.heldDepartures??[];
+    const held=info?.heldDepartures??[],autoSpace=ended?undefined:info.autoDepartureSpace;
+    const autoWait=autoSpace&&Number.isSafeInteger(autoSpace.count)&&autoSpace.count>0?autoSpace.count:0;
+    const autoRoute=autoSpace?.lineId===undefined?null:labels.route(autoSpace.lineId);
     const heldIds=new Set(held.map(train=>train.trainId));
     const upcoming=(ended?[]:info.upcoming??[]).filter(train=>!heldIds.has(train.trainId)),departures=info?.recent.filter(x=>x.kind==='departure').slice(0,3)??[];
     const actual=departures.map(d=>({
@@ -72,7 +74,8 @@ export function stationLive(el:HTMLElement,info:LiveStation|null,at:number,label
         const label=String(train.heldAt)===String(info?.id)?'Held at signal':'Held upstream';
         return row(badge(route)+' '+name+' · Train '+n(train.trainId),label);
       }).join('')}${ended?'':'<p class="mode-hint">Release time is not known.</p>'}</div>`:''}
-      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):ended||held.length?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
+      ${autoWait?`<p class="mode-hint" data-auto-departure-space>${autoRoute?badge(autoRoute)+' '+esc(autoRoute.name)+' · ':''}<strong>Waiting for space to depart</strong> · ${n(autoWait)} ${autoWait===1?'Auto train':'Auto trains'}${autoSpace?.toward===undefined?'':' toward '+esc(labels.station(autoSpace.toward))}.</p>`:''}
+      ${groups.size?[...groups].map(([id,dirs])=>`<div class="ai-departures"><strong>${badge(labels.route(id))} ${esc(labels.route(id)?.name??'Line '+id)}</strong>${[...dirs].map(([toward,events])=>row(esc(labels.station(toward)),events.map(e=>when(e.at,at)).join(', '))).join('')}</div>`).join(''):ended||held.length||autoWait?'':'<p class="mode-hint">No departures to estimate yet.</p>'}
       ${groups.size?'<p class="mode-hint">Estimated from active trains. Signals, dwell and capacity may change times.</p>':''}
       ${history?`<details><summary>Recent actual departures</summary><p class="mode-hint">Recorded game time</p>${history}</details>`:''}</section>
       <section aria-label="Station ridership"><h4>Ridership</h4>

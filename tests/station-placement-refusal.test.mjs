@@ -37,7 +37,7 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
     const status=name=>{let text='';return {dataset:{},isConnected:true,get textContent(){return text;},
         set textContent(value){text=value;announced.push([name,value]);}};};
     const layout=network?structuredClone(network):{lines:[],stations:[]};
-    const ctx={ordinaryResetComplete:false,careerStopRequest:0,pendingCareerStop:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',updateProgressDisplay:noop,practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
+    const ctx={ordinaryResetComplete:false,careerStopRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',updateProgressDisplay:noop,practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,querySelectorAll:()=>[],getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
         lines:{features:layout.lines},stations:{features:layout.stations},
         map:{getLayer:()=>true,getCanvas:()=>canvas,setLayoutProperty:(id,key,value)=>layers.set(id,{[key]:value})},leftPanelContainer,

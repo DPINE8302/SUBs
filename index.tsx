@@ -39,7 +39,7 @@ import { BANGKOK_MODE_LINK } from './launch-selection';
 import { captureGameReset, createDraftWriteGuard, isPersistableExpressParentId, resetGameProgress, ResetConfirmationChanged, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
-import {STATION_BUILD_COST,type CareerStopReceipt} from './career-stop-command';
+import {STATION_BUILD_COST,type CareerStopReceipt,type CareerTrackReceipt} from './career-stop-command';
 import {CAREER_MODE} from './scenario-storage';
 import {TOGGLE_LAYERS,DISMISS_LAYERS,pickLayerFocus,visibleLayerControl} from './layers-focus';
 import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
@@ -201,6 +201,14 @@ let ordinaryResetComplete=false;
 let careerStopRequest=0;
 let pendingCareerStop:{owner:Worker;request:number;baseRevision:number;station:Feature<Point>}|undefined;
 const CAREER_STOP_PENDING='Checking construction funds for this station…';
+const CAREER_TRACK_PENDING='Checking funds for the submitted track…';
+type CareerTrackDraft={points:number[][];undo:number[][][];redo:number[][][];move:number;
+    method:BuildMethod;height:number;tracks:TrackCount};
+type PendingCareerTrack={owner:Worker;request:number;baseRevision:number;line:Feature<LineString>;costCents:number;
+    draft:CareerTrackDraft;parked?:object;paint:{scene:typeof map;generation:number;source:unknown};
+    focus?:HTMLButtonElement;timer?:number};
+let careerTrackRequest=0,pendingCareerTrack:PendingCareerTrack|undefined;
+const careerFinishSpace=new WeakMap<HTMLButtonElement,'fresh'|'blocked'>();
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
@@ -552,6 +560,8 @@ function updateCostDisplay() {
         if(RUSH_MODE&&guidance.reason==='ready'&&!trackLayoutAtLimit()&&simulationWorker&&
             uiContainer.dataset.mapReady==='true'&&typeof map?.getSource?.('lines')?.setData==='function')
             instructions+=' During an attempt, Finish restarts Rush Hour at 07:00, even if paused.';
+        if(CAREER_MODE&&pendingCareerTrack)instructions=CAREER_TRACK_PENDING+
+            (ownsCareerTrackDraft(pendingCareerTrack.draft)?'':' New edits won’t change the submitted track.');
         if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
         if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
     }
@@ -825,7 +835,7 @@ function fitCompactBangkokOpening(scene:SchematicMap,points:number[][],maxZoom:n
     return scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2,null,northUp);
 }
 function startDemo(express=false) {
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
     if(!RUSH_MODE&&!ARL_MODE&&draftWriteGuard?.revisionStatus()==='conflict'){
@@ -884,7 +894,7 @@ function startDemo(express=false) {
 
 function startNewYork():StarterResult{
     const fail=(message:string):StarterResult=>{if(modeHint)modeHint.textContent=message;return {built:false,message};};
-    if(CAREER_MODE&&pendingCareerStop)return fail(CAREER_STOP_PENDING);
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack))return fail(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);
     if(!NYC_MODE||!map?.getSource('lines'))return fail('The map is not ready yet.');
     if(lines.features.length||stations.features.length)return fail('This starter needs an empty New York layout. Your existing layout was kept.');
     if(draftWriteGuard?.revisionStatus()==='conflict')
@@ -1021,7 +1031,7 @@ function showNYCExtensionReceipt(message:string,saved:SaveOutcome,timeout:number
         'info-banner',note?'error-banner':'info-banner',timeout);
 }
 async function addNewYorkQ(){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!NYC_MODE)return;
     const scene=map,source=scene?.getSource('lines');
     if(!scene||!source||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
@@ -1068,7 +1078,7 @@ async function addNewYorkQ(){
     refreshDraft?.();
 }
 function addNewYorkSix(){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!NYC_MODE)return;
     const scene=map,source=scene?.getSource('lines');
     if(!scene||!source||!usesUnion(unionL)||usesUnion(unionSix))return;
@@ -1194,7 +1204,7 @@ function canStartBlueCorridor() {
 
 function startBlueCorridor():StarterResult {
     const fail=(message:string):StarterResult=>{blueCorridorError.textContent=message;return {built:false,message};};
-    if(CAREER_MODE&&pendingCareerStop)return fail(CAREER_STOP_PENDING);
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack))return fail(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);
     if (!map?.getSource('lines')) return fail('The map is not ready yet.');
     if (!canStartBlueCorridor()) return fail('This starter needs an empty Bangkok layout. Your existing layout was kept.');
     if(draftWriteGuard?.revisionStatus()==='conflict')return fail(BANGKOK_STARTER_SAVE_CONFLICT);
@@ -1344,7 +1354,7 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false,
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, workerBuildAccepted=false,
     origin?:'express-edit', addedStation?:number):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
@@ -1367,9 +1377,9 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         addedStation!==undefined?{revision:simulationRevision,stationId:addedStation,addition:true}:undefined;
     // A later fleet/timetable edit can reset fare samples without changing station access.
     pendingRetainedCatchment=!NYC_MODE?pendingRetainedFare:undefined;
-    const joinedSave=careerStopAccepted?storeLayout():undefined;
+    const joinedSave=workerBuildAccepted?storeLayout():undefined;
     replaceStationQueueObservation(null);
-    if(!careerStopAccepted){
+    if(!workerBuildAccepted){
         simulationWorker.postMessage({
             type: 'UPDATE_NETWORK',
             payload: {
@@ -1780,6 +1790,7 @@ function renderMapActions(){
     mapPrice=mapActions.querySelector('[data-map-price]')!;
     quickFinish=mapActions.querySelector('[data-map-finish]')!;quickUndo=mapActions.querySelector('[data-map-undo]')!;
     quickFinish.onclick=handleFinishLineClick;quickUndo.onclick=handleUndoPointClick;
+    if(CAREER_MODE)bindCareerTrackFinishKeys(quickFinish);
     mapActions.querySelector<HTMLButtonElement>('[data-map-options]')!.onclick=()=>{
         showPanel(true);
         const options=document.getElementById('construction-options');
@@ -1858,7 +1869,7 @@ function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
     if(newMode==='journey-planner')resumeTripView();
 }
 
-function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
+function setMode(newMode: Mode,intent:'workspace'|'resume'|'paid-track'|'normal'='normal') {
     if (!map) return;
     if(ARL_MODE&&['place-station','draw-track','delete'].includes(newMode))return;
     if(newMode==='draw-track'&&intent!=='resume'&&blueprintMemory.summary){
@@ -1870,13 +1881,29 @@ function setMode(newMode: Mode,intent:'workspace'|'resume'|'normal'='normal') {
         return;
     }
     if(mode==='draw-track'&&newMode!=='draw-track'){
-        if(intent==='workspace'||newMode!=='none')blueprintMemory.suspend({points:drawingLinePoints,undo:draftUndo,redo:draftRedo,moveHandle:moveDraftHandle});
-        else blueprintMemory.discard();
+        const submission=CAREER_MODE&&pendingCareerTrack&&!pendingCareerTrack.parked&&ownsCareerTrackDraft(pendingCareerTrack.draft)
+            ?pendingCareerTrack:undefined;
+        if(intent==='workspace'||newMode!=='none'){
+            if(blueprintMemory.suspend({points:drawingLinePoints,undo:draftUndo,redo:draftRedo,moveHandle:moveDraftHandle})&&submission)
+                submission.parked=blueprintMemory.owner;
+        }else{
+            // A submitted payment is not cancelled by closing the draft.
+            if(submission)return;
+            if(intent!=='paid-track')blueprintMemory.discard();
+        }
     }
     if(intent==='resume'){
+        const submission=CAREER_MODE&&pendingCareerTrack?.parked&&pendingCareerTrack.parked===blueprintMemory.owner
+            ?pendingCareerTrack:undefined;
         const draft=blueprintMemory.resume();
         if(!draft)return;
         drawingLinePoints=draft.points;draftUndo=draft.undo;draftRedo=draft.redo;moveDraftHandle=draft.moveHandle;
+        if(submission){
+            const sent=submission.draft;
+            submission.parked=undefined;
+            if(sent.method===buildMethod&&sent.height===elevation&&sent.tracks===trackCount)
+                submission.draft=captureCareerTrackDraft();
+        }
     }
     
     clearStationHover();
@@ -1932,8 +1959,28 @@ function setBuildToolFromInspector(source:HTMLButtonElement,target:'draw-track'|
         dock.focus({preventScroll:true});
 }
 
+function bindCareerTrackFinishKeys(button:HTMLButtonElement){
+    if(!CAREER_MODE)return;
+    button.onkeydown=event=>{
+        if(event.key!=='Enter'&&event.key!==' ')return;
+        if(event.key===' '){
+            if(pendingCareerTrack||event.repeat&&!careerFinishSpace.has(button))careerFinishSpace.set(button,'blocked');
+            else if(!careerFinishSpace.has(button))careerFinishSpace.set(button,'fresh');
+        }
+        if(event.repeat||pendingCareerTrack||careerFinishSpace.get(button)==='blocked')event.preventDefault();
+    };
+    button.onkeyup=event=>{
+        if(event.key!==' ')return;
+        const blocked=careerFinishSpace.get(button)==='blocked';
+        careerFinishSpace.delete(button);
+        if(blocked)event.preventDefault();
+    };
+    button.onblur=()=>{careerFinishSpace.delete(button);};
+}
+
 function handleFinishLineClick(event?:MouseEvent) {
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&pendingCareerTrack)return;
     if (drawingLinePoints.length < 2) return;
     const source=event?.currentTarget;
     if(source&&source!==quickFinish&&source!==finishLineBtn)return;
@@ -1971,8 +2018,7 @@ function handleFinishLineClick(event?:MouseEvent) {
         !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&mapActions?.contains(mapHint)&&uiContainer.dataset.mapReady==='true'&&
         matchMedia('(max-width:700px)').matches
         ?{hint:mapHint,scene:map,linesSource:map?.getSource('lines'),revision:simulationRevision}:null;
-    payForConstruction(cost);
-
+    if(!CAREER_MODE)payForConstruction(cost);
     const newLine: Feature<LineString> = {
         type: 'Feature',
         geometry: {
@@ -1990,6 +2036,11 @@ function handleFinishLineClick(event?:MouseEvent) {
         },
         id: nextLineId,
     };
+    if(CAREER_MODE){
+        newLine.properties.id=newLine.id;
+        requestCareerTrack(newLine,{scene,generation,source:linesSource},focusedFinish?source as HTMLButtonElement:undefined);
+        return;
+    }
     lines.features.push(newLine);
     updateDataSource('lines', lines);
     nextLineId++;
@@ -2832,7 +2883,7 @@ function onMapClick(e: any) {
             refreshDraftEditor(snappedStation,next[move<0?next.length-1:move]);
         }catch{modeHint.textContent='That point could not be placed on the blueprint.';}
     } else if (mode === 'place-station') {
-        if(CAREER_MODE&&pendingCareerStop)return;
+        if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack))return;
         if(lines.features.length+stations.features.length>=1000){
             const message='Layout limit reached. Remove something before placing a station.';
             if(RUSH_MODE||ARL_MODE||modeHint.textContent!==message)modeHint.textContent=message;
@@ -2876,7 +2927,7 @@ function onMapClick(e: any) {
         updateSimulationNetwork(true,true,undefined,false,false,undefined,!RUSH_MODE&&!ARL_MODE?newStation.properties.id:undefined);
         updateDrawingUIState();
     } else if (mode === 'delete') {
-        if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+        if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
         const hit=removableMapHit(e.point);
         if(!hit)return;
         const {source:sourceName,id:featureId}=hit;
@@ -2897,7 +2948,7 @@ function onMapClick(e: any) {
 }
 
 function requestCareerStop(station:Feature<Point>){
-    if(ordinaryResetComplete||pendingCareerStop||!simulationWorker)return;
+    if(ordinaryResetComplete||pendingCareerStop||pendingCareerTrack||!simulationWorker)return;
     const owner=simulationWorker,request=++careerStopRequest,baseRevision=simulationRevision;
     pendingCareerStop={owner,request,baseRevision,station};
     try{
@@ -2910,6 +2961,106 @@ function requestCareerStop(station:Feature<Point>){
     }
     if(modeHint)modeHint.textContent=CAREER_STOP_PENDING;
     if(mapHint){delete mapHint.dataset.stationBudgetRefusal;mapHint.textContent=CAREER_STOP_PENDING;}
+}
+
+function captureCareerTrackDraft():CareerTrackDraft{
+    return {points:drawingLinePoints,undo:[...draftUndo],redo:[...draftRedo],move:moveDraftHandle,
+        method:buildMethod,height:elevation,tracks:trackCount};
+}
+function ownsCareerTrackDraft(d:CareerTrackDraft){
+    return mode==='draw-track'&&d.points===drawingLinePoints&&d.move===moveDraftHandle&&
+        d.method===buildMethod&&d.height===elevation&&d.tracks===trackCount&&
+        draftUndo.length===d.undo.length&&draftUndo.every((p,i)=>p===d.undo[i])&&
+        draftRedo.length===d.redo.length&&draftRedo.every((p,i)=>p===d.redo[i]);
+}
+function requestCareerTrack(line:Feature<LineString>,paint:PendingCareerTrack['paint'],focus?:HTMLButtonElement){
+    if(ordinaryResetComplete||suppressSave||!simulationWorker||pendingCareerTrack||mode!=='draw-track')return;
+    if(draftWriteGuard?.revisionStatus()==='conflict'){
+        showErrorBanner('Another tab changed this save. Export any built work before reloading; this track was not built.');
+        return;
+    }
+    const costCents=line.properties.cost*100;
+    if(!Number.isSafeInteger(costCents)||costCents<=0){
+        showErrorBanner('Could not check this construction price. Nothing was charged.');
+        return;
+    }
+    const owner=simulationWorker,request=++careerTrackRequest,baseRevision=simulationRevision;
+    const submission:PendingCareerTrack={owner,request,baseRevision,line,costCents,paint,focus,draft:captureCareerTrackDraft()};
+    pendingCareerTrack=submission;
+    try{
+        owner.postMessage({type:'BUILD_CAREER_TRACK',payload:{request,baseRevision,line,lines:lines.features,stations:stations.features}});
+    }catch{
+        pendingCareerTrack=undefined;
+        showErrorBanner('Could not check construction funds. Nothing was charged.');
+        return;
+    }
+    for(const button of [finishLineBtn,quickFinish])if(button){
+        if(careerFinishSpace.has(button))careerFinishSpace.set(button,'blocked');
+        button.setAttribute('aria-disabled','true');
+    }
+    for(const hint of [modeHint,mapHint])if(hint)hint.textContent=CAREER_TRACK_PENDING;
+    // A timeout is not proof that a paid message was rejected. Never retry it.
+    submission.timer=window.setTimeout(()=>{
+        if(pendingCareerTrack===submission)
+            showErrorBanner('No track result has arrived. Do not submit it again. Check this mode’s save if you reload; unfinished drafts are not saved.');
+    },6000);
+}
+function receiveCareerTrack(owner:Worker,reply:CareerTrackReceipt){
+    const sent=pendingCareerTrack;
+    if(!CAREER_MODE||ordinaryResetComplete||!sent||owner!==simulationWorker||sent.owner!==owner||
+        reply?.request!==sent.request||reply.baseRevision!==sent.baseRevision||reply.lineId!==sent.line.id||
+        reply.costCents!==sent.costCents||simulationRevision!==sent.baseRevision)return;
+    if(reply.result==='accepted'){
+        const p=reply.progress;
+        if(reply.revision!==sent.baseRevision+1||!p||!Number.isSafeInteger(p.simTime)||p.simTime<simulationProgress.simTime||
+            !Number.isSafeInteger(Math.round(p.budget*100))||p.budget<0||p.careerClock?.at!==p.simTime)return;
+    }else if(reply.result==='funds'){
+        if(!Number.isSafeInteger(reply.availableCents)||reply.availableCents>=sent.costCents)return;
+    }else if(reply.result!=='unavailable')return;
+
+    pendingCareerTrack=undefined;
+    window.clearTimeout(sent.timer);
+    for(const button of [finishLineBtn,quickFinish])button?.removeAttribute('aria-disabled');
+    const ours=ownsCareerTrackDraft(sent.draft);
+    const ownedFocus=ours&&sent.focus&&document.activeElement===sent.focus;
+    if(reply.result!=='accepted'){
+        if(mode==='draw-track')updateCostDisplay();
+        const message=reply.result==='funds'?
+            `Track costs ${QUOTE_FORMATTER.format(sent.costCents/100)}. ${formatLedger((sent.costCents-reply.availableCents)/100)} short. Nothing was charged.`:
+            'Could not build this track on the current layout. Nothing was charged.';
+        if(ours){for(const hint of [modeHint,mapHint])if(hint)hint.textContent=message;}
+        else showErrorBanner(message);
+        return;
+    }
+    // The receipt, not the painted renderer, owns the already-committed track and cents.
+    simulationProgress=normalizeProgress(reply.progress);
+    lines.features.push(sent.line);
+    nextLineId++;
+    const saved=updateSimulationNetwork(true,true,undefined,false,true);
+    if(ours){
+        if(map)setMode('none','paid-track');
+        else{
+            // Renderer recovery will paint a cleared editor, not sell the same draft again.
+            mode='none';drawingLinePoints=[];draftUndo=[];draftRedo=[];moveDraftHandle=-1;trackAnchorCue=undefined;
+            if(costDisplay)delete costDisplay.dataset.quoteTotal;
+        }
+    }else if(sent.parked&&blueprintMemory.owner===sent.parked){
+        blueprintMemory.discard();renderBlueprintMemory();
+    }
+    updateDataSource('lines',lines);
+    updateProgressDisplay();
+    if(mode==='draw-track')updateCostDisplay();
+    if(saved==='updated-elsewhere')showErrorBanner('Track built in this tab, but another tab changed this save. Export layout before reloading.');
+    else if(saved==='unavailable'||saved==='too-large')showErrorBanner('Track built in this tab, but could not be saved. See Build for recovery.');
+
+    const source=sent.focus,{scene,generation,source:linesSource}=sent.paint;
+    const active=document.activeElement;
+    if(ownedFocus&&source&&map===scene&&mapGeneration===generation&&scene?.getSource('lines')===linesSource&&
+        uiContainer.dataset.mapReady==='true'&&(active===source||active===document.body||active===null)){
+        const dockTrack=uiContainer.querySelector<HTMLButtonElement>('button[data-dock-tool="draw-track"]');
+        const targets=source===finishLineBtn?[buildTrackBtn,dockTrack]:[dockTrack,buildTrackBtn];
+        pickLayerFocus(visibleLayerControl,...targets,map?.getCanvas?.())?.focus({preventScroll:true});
+    }
 }
 
 function receiveCareerStop(owner:Worker,reply:CareerStopReceipt){
@@ -3234,7 +3385,7 @@ function handleImportScenario() {
 }
 
 function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'):SaveOutcome {
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return 'skipped';}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return 'skipped';}
     const fileImport=origin==='file-import'&&!restoring&&!RUSH_MODE;
     const priorDraft=fileImport&&mode==='draw-track'&&costDisplay&&drawingLinePoints.length>=2?
         {handles:drawingLinePoints,alignment:JSON.stringify(seekAlignment()),capped:trackLayoutAtLimit(),
@@ -3299,7 +3450,7 @@ function escapeHtml(text: unknown): string {
 }
 
 function changeFleet(line:Feature<LineString>,delta:number){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
     const current=fleetSize(line.properties.fleet),count=current+delta;
     if(!Number.isSafeInteger(count)||count===current||count<1||count>MAX_FLEET||rushState.done)return;
@@ -3925,7 +4076,7 @@ function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!isPersistableExpressParentId(line.id))return;
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
         connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
@@ -3942,7 +4093,7 @@ function createExpress(line:Feature<LineString>){
     setSelectedLine(id);
 }
 function removeExpress(line:Feature<LineString>){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!line.properties.sharedWith)return;
     const owned=lines.features.includes(line);
     if(isPlaying)setPlaying(false);
@@ -3952,7 +4103,7 @@ function removeExpress(line:Feature<LineString>){
     setSelectedLine(line.properties.sharedWith);
 }
 function changeInterval(line:Feature<LineString>,value:number){
-    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
+    if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
     const changed=departureInterval(line.properties.interval)!==interval;
@@ -5130,6 +5281,7 @@ function renderUI() {
     finishBtn.title = 'Finish the track (Enter)';
     finishLineBtn = finishBtn;
     finishBtn.onclick = handleFinishLineClick;
+    if(CAREER_MODE)bindCareerTrackFinishKeys(finishBtn);
 
     undoPointBtn = document.createElement('button');
     undoPointBtn.textContent = 'Undo';
@@ -5543,7 +5695,7 @@ function renderUI() {
             }
             setMode('none');
             if(returnToJourney)showPanel(true,true); // Same retained Journey as the map's Done action.
-            else if(restore)map.getCanvas()?.focus({preventScroll:true});
+            else if(restore&&(mode as Mode)==='none')map.getCanvas()?.focus({preventScroll:true});
             return;
         }
         if(event.key==='Escape'&&panelOpen){dismissInspector();return;}
@@ -6299,6 +6451,8 @@ function initSimulationWorker() {
         pairedServiceTick=undefined;
         if(type==='CAREER_STOP_RESULT'){
             receiveCareerStop(owner,payload);
+        } else if(type==='CAREER_TRACK_RESULT'){
+            receiveCareerTrack(owner,payload);
         } else if (type === 'CHECKPOINT') {
             if (payload.revision !== simulationRevision) return;
             if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
@@ -6712,6 +6866,11 @@ function addProgressReset(){
     };
     confirm.onclick=()=>{
         if(erased||!confirmed||!dialog.open)return;
+        if(CAREER_MODE&&pendingCareerTrack){
+            errorBox.textContent=CAREER_TRACK_PENDING;
+            errorBox.hidden=false;
+            return;
+        }
         const activeStatus=draftWriteGuard?.revisionStatus();
         if(activeStatus==='conflict'){
             errorBox.textContent='Another tab changed this save. Reload before resetting.';

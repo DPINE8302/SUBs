@@ -110,7 +110,7 @@ function game({careerMode=false,forQ=false,deferQ=false,failure='none'}={}){
     };
     let hitStation;
     const layers=new Map(),noticeMetadata=[];
-    const view={...saves,pendingCareerStop:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
+    const view={...saves,pendingCareerStop:undefined,pendingCareerTrack:undefined,tracksToggle:{checked:true},stationsToggle:{checked:true},NYC_MODE:true,RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:careerMode,ACTIVE_CITY:'new-york',CITY:{name:'New York'},
         NYC_PLATFORM,NYC_Q_HEADER,NYC_CORRIDOR_COST,NYC_SIX_COST,nycSixLayout,buildQProposal,emptyFareComparison,connectedTrackCount,
         nycInterchanges,nycInterchangeServedIds,samePlatformPoint,indexTrackStops,walkTrackChainage,servedStops,manualSaveMessage,
         URL,Blob,Response,TextDecoder,DecompressionStream,fetch:fetchQ,

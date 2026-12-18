@@ -71,7 +71,7 @@ function service(w,layout,storageApi,storage,progress,career=true){
     const container={querySelector:find},messages=[],draftStatus={textContent:''};
     const ctx={pendingExpressMarkerReset:undefined,line,servicePicker,container,draftStatus,simulationProgress:progress,simulationRevision:1,
         CAREER_MODE:career,ARL_MODE:false,RUSH_MODE:false,panelOpen:true,leftPanelMode:'route-details',
-        rushStarted:false,pendingCareerStop:null,CAREER_STOP_PENDING:'Pending Career Stop',showErrorBanner(){},lines:{features:layout.lines},stations:{features:layout.stations},currentService:()=>line,
+        rushStarted:false,pendingCareerStop:null,pendingCareerTrack:undefined,CAREER_STOP_PENDING:'Pending Career Stop',showErrorBanner(){},lines:{features:layout.lines},stations:{features:layout.stations},currentService:()=>line,
         serviceScheduleFeedback:createServiceScheduleFeedback(),normalizeLayout,draftWriteGuard,manualSaveMessage,
         departureInterval,INTERVAL_OPTIONS,emptyFareComparison,estimateFare:{},pendingFareReset:undefined,
         suppressSave:false,lastSavedTimestamp:0,savedMinute:0,lastProgressSave:0,serviceCounts:{},

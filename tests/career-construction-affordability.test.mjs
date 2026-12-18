@@ -10,6 +10,10 @@ import {CAREER_RULES} from '../career-finance.ts';
 import {nycCorridorLayout,nycSixLayout,NYC_CORRIDOR_COST} from '../nyc-corridor.ts';
 import {loadDraft,normalizeLayout,normalizeProgress,saveDraft} from '../scenario-storage.ts';
 import {fleetSize,MAX_FLEET} from '../service-fleet.ts';
+import {BlueprintMemory} from '../blueprint-memory.ts';
+import {prepareTrackAlignment,reviewTrackBlueprint} from '../track-blueprint.ts';
+import {createWaterSurvey} from '../water-survey.ts';
+import {QUOTE_FORMATTER} from '../construction-quote.ts';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
 
 const wp=new URL('../simulation.worker.ts',import.meta.url),src=readFileSync(wp,'utf8'),imports=new Map();
@@ -98,8 +102,9 @@ const actualSaveSlot=city=>{
 
 const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','practicePinsAreDecorative','changeFleet',
     'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance',
-    'requestCareerStop','receiveCareerStop','addProgressReset','handleFinishLineClick','createExpress','removeExpress','changeInterval','addNewYorkSix','startDemo','startBlueCorridor','addNewYorkQ'];
-const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text))
+    'requestCareerStop','receiveCareerStop','requestCareerTrack','receiveCareerTrack','captureCareerTrackDraft','ownsCareerTrackDraft','bindCareerTrackFinishKeys','addProgressReset','handleFinishLineClick','createExpress','removeExpress','changeInterval','addNewYorkSix','startDemo','startBlueCorridor','addNewYorkQ'];
+const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text)||
+    ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText()==='ROUTE_COLORS'))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
 const nyc=NYC+CAREER;
 async function screen({progress,network=EMPTY,packaged=true,city='new-york',writable=false}={}){
@@ -107,29 +112,32 @@ async function screen({progress,network=EMPTY,packaged=true,city='new-york',writ
     const live=await runtime(`?city=${city}${CAREER}`,{network,progress,packaged});
     live.outbox.length=0;
     const packets=[],nodes=[],writes=[],banners=[],noop=()=>{};
+    let denyWrite=false;
     const records=new Map(),store={getItem:key=>records.get(key)??null,removeItem:key=>records.delete(key),
-        setItem:(key,value)=>{records.set(key,value);writes.push(value);}};
+        setItem:(key,value)=>{if(denyWrite)throw Error('fixture quota');records.set(key,value);writes.push(value);}};
     const saveSlot=actualSaveSlot(city);
     let guard;
     if(writable){saveSlot.saveDraft(store,network,live.checkpoint(),1000);guard=saveSlot.createDraftWriteGuard(store);guard.load();writes.length=0;}
     const copy=x=>structuredClone(x);
-    const button=()=>({style:{},classList:{toggle(){}},setAttribute(){},focus(){nodes.push('unexpected focus');}});
-    const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}};
+    const button=()=>({style:{},attrs:{},classList:{toggle(){}},setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},focus(){nodes.push('unexpected focus');}});
+    const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}},lineSource={setData(){}};
     const ctx={
         practiceMarkers:[],NYC_MODE:isNyc,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
         normalizeProgress,normalizeLayout,nycCorridorLayout,NYC_CORRIDOR_COST,STATION_BUILD_COST:stationCost,
         fleetSize,MAX_FLEET,loadDraft:()=>null,localStorage:{getItem:()=>null},lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,
         lines:{features:copy(network.lines)},stations:{features:copy(network.stations)},simulationProgress:live.checkpoint(),
         draftWriteGuard:guard,draftStatus:{},suppressSave:false,simulationRevision:1,ordinaryResetComplete:false,
-        careerStopRequest:0,pendingCareerStop:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',
+        careerStopRequest:0,careerTrackRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,
+        CAREER_TRACK_PENDING:'Checking funds for the submitted track…',careerFinishSpace:new WeakMap(),QUOTE_FORMATTER,trackAnchorCue:undefined,
+        window:{setTimeout(fn){ctx.lateTrack=fn;return 1;},clearTimeout(){}},CAREER_STOP_PENDING:'Checking construction funds for this station…',
         showErrorBanner:message=>banners.push(message),
-        stationsToggle:{checked:true},map:{getLayer:()=>true,getSource:()=>true,getCanvas:()=>canvas},
+        stationsToggle:{checked:true},mapGeneration:1,map:{getLayer:()=>true,getSource:()=>lineSource,getCanvas:()=>canvas},
         document:{querySelector:()=>null,getElementById:()=>options,activeElement:canvas},matchMedia:()=>({matches:false}),
         panelOpen:true,leftPanelMode:'construction',mode:'none',modeHint,mapHint,
         nextStationId:1+Math.max(0,...network.stations.map(s=>s.id)),nextLineId:1+Math.max(0,...network.lines.map(l=>l.id)),drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,costDisplay:null,
         playBtn:button(),pauseBtn:button(),buildTrackBtn:button(),buildStationBtn:button(),deleteBtn:button(),
-        blueCorridorCard:null,blueCorridorError:{},blueprintMemory:{summary:null},finder:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,mapActions:null,
-        uiContainer:{dataset:{panel:'open'},querySelectorAll:()=>[]},
+        blueCorridorCard:null,blueCorridorError:{},blueprintMemory:new BlueprintMemory(),finder:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,mapActions:null,
+        uiContainer:{dataset:{panel:'open',mapReady:'true'},querySelectorAll:()=>[],querySelector:()=>null},
         isPlaying:false,rushStarted:false,rushState:{done:false},fleetChangeMessage:'',serviceCounts:{},
         hoveredStationId:null,selectedStationId:null,selectedLineId:null,stationService:null,
         simulationWorker:{postMessage(m){packets.push(copy(m));live.send(m.type,copy(m.payload));}},
@@ -139,19 +147,20 @@ async function screen({progress,network=EMPTY,packaged=true,city='new-york',writ
         emptyFareComparison:()=>({}),invalidateTrip:noop,refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop,
         updateCostDisplay:noop,clearStationHover:noop,startNycConstructionSurvey:noop,fitCityCorridor:noop,
         replaceStationQueueObservation:noop,clearStationService:()=>false,renderArl:noop,renderRush:noop,
-        renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,pendingFareReset:undefined,catchmentDemand:null,inspectorWatch:'',
+        renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,pendingFareReset:undefined,catchmentDemand:{source:packaged?'ready':'loading'},inspectorWatch:'',
     };
     vm.createContext(ctx);vm.runInContext(uiCode,ctx);
     const owner=ctx.simulationWorker;
     const receive=m=>{
         if(m.type==='CAREER_STOP_RESULT')ctx.receiveCareerStop(owner,m.payload);
+        if(m.type==='CAREER_TRACK_RESULT')ctx.receiveCareerTrack(owner,m.payload);
         if(m.type==='TICK'&&m.payload.revision===ctx.simulationRevision){
             ctx.simulationProgress=normalizeProgress(m.payload);
         }
     };
     const drain=()=>{const sent=live.outbox.splice(0);for(const m of sent)receive(m);return sent;};
     return {ctx,owner,live,packets,nodes,canvas,drain,receive,writes,store,banners,saveSlot,
-        readSave:()=>saveSlot.loadDraft(store),overwrite:(layout,progress,stamp)=>saveSlot.saveDraft(store,layout,progress,stamp),
+        readSave:()=>saveSlot.loadDraft(store),blockWrites(){denyWrite=true;},overwrite:(layout,progress,stamp)=>saveSlot.saveDraft(store,layout,progress,stamp),
         build:()=>ctx.startNewYork(),
         enterStation:()=>ctx.setMode('place-station'),
         station({coords=isNyc?[-73.985,40.74]:[100.50,13.77],defer=false}={}){
@@ -584,4 +593,165 @@ test('a real earlier accepted reply cannot resolve a second owned Career Stop re
     assert.equal(f.writes.length,1);
     f.drain();assert.equal(f.writes.length,2);
     assert.deepEqual([f.readSave().progress.budget,f.readSave().layout.stations.length],[0,8]);
+});
+
+const trackCheck='BUILD_CAREER_TRACK',trackResult='CAREER_TRACK_RESULT';
+function readyCareerTrack(f,city,coords){
+    const water=createWaterSurvey(JSON.parse(readFileSync(
+        new URL('../assets/cities/'+(city==='bangkok'?'BKK':'NYC')+'/water.json',import.meta.url))));
+    const c=f.ctx;
+    const alignment=prepareTrackAlignment(coords);
+    const review=reviewTrackBlueprint(alignment,{method:'cut-and-cover',elevation:0,tracks:'single'},'unavailable',water(alignment.coordinates));
+    assert.ok(review.ready);
+    c.setMode('draw-track');
+    c.drawingLinePoints=coords.map(p=>p.slice());c.draftUndo=[[]];c.draftRedo=[];
+    c.buildMethod='cut-and-cover';c.elevation=0;c.trackCount='single';
+    c.trackLayoutAtLimit=()=>c.lines.features.length+c.stations.features.length>=1000;
+    c.seekAlignment=()=>prepareTrackAlignment(c.drawingLinePoints);
+    c.constructionSurvey={set(){}};
+    c.placedQuote=a=>reviewTrackBlueprint(a,{method:c.buildMethod,elevation:c.elevation,tracks:c.trackCount},'unavailable',water(a.coordinates),c.simulationProgress.budget);
+    c.finishLineBtn={attrs:{},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];}};
+    c.quickFinish={attrs:{},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];}};
+    c.bindCareerTrackFinishKeys(c.finishLineBtn);c.bindCareerTrackFinishKeys(c.quickFinish);
+    return review.quote.total;
+}
+const trackCases={
+    bangkok:{network:blueCorridorLayout,coords:[[100.5197,13.7357],[100.522,13.737]],netToBill:1168.73,nextLegitimate:-.04},
+    'new-york':{network:nycCorridorLayout,coords:[[-73.9628,40.7169],[-73.9599,40.7184]],netToBill:-27923.83,nextLegitimate:-.05},
+};
+function baseCareerQuote(city,coords){
+    const water=createWaterSurvey(JSON.parse(readFileSync(
+        new URL('../assets/cities/'+(city==='bangkok'?'BKK':'NYC')+'/water.json',import.meta.url))));
+    const alignment=prepareTrackAlignment(coords);
+    return reviewTrackBlueprint(alignment,{method:'cut-and-cover',elevation:0,tracks:'single'},'unavailable',water(alignment.coordinates)).quote.total;
+}
+for(const [city,fixture] of Object.entries(trackCases)){
+    for(const variant of ['posted first','exact cents','build first'])test(city+' Career Track adjudicates actual fleet billing: '+variant,async()=>{
+        const {network,coords,netToBill,nextLegitimate}=fixture;
+        const quote=baseCareerQuote(city,coords);
+        const start=usd(quote-netToBill-Number(variant!=='exact cents')*.01);
+        const f=await screen({city,writable:true,network:network(),progress:{simTime:OPENING,budget:start}});
+        const c=f.ctx;
+        c.setPlaying(true);f.tick(74);c.setPlaying(false);f.drain();
+        const firstCash=c.simulationProgress.budget;
+        f.addTrain();
+        assert.equal(c.simulationProgress.budget,firstCash);
+        assert.equal(readyCareerTrack(f,city,coords),quote);
+        assert.ok(c.placedQuote(c.seekAlignment()).ready);
+        if(variant!=='build first'){
+            c.setPlaying(true);
+            assert.equal(f.live.run(1).budget,quote-Number(variant!=='exact cents')*.01);
+            c.setPlaying(false); // Hold both real post-bill packets from the foreground.
+        }
+        const n=f.packets.length,writeCount=f.writes.length,points=c.drawingLinePoints,undo=c.draftUndo;
+        c.handleFinishLineClick({currentTarget:c.finishLineBtn});
+        c.handleFinishLineClick({currentTarget:c.quickFinish});
+        assert.deepEqual(f.packets.slice(n).map(m=>m.type),[trackCheck]);
+        assert.equal(c.finishLineBtn.attrs['aria-disabled'],'true');assert.equal(c.quickFinish.attrs['aria-disabled'],'true');
+        assert.equal(c.simulationProgress.budget,firstCash);
+        assert.equal(c.lines.features.length,1);assert.equal(f.writes.length,writeCount);
+        assert.equal(c.drawingLinePoints,points);assert.equal(c.draftUndo,undo);
+        const key=(name,repeat=false)=>({key:name,repeat,prevented:false,preventDefault(){this.prevented=true;}});
+        for(const button of [c.finishLineBtn,c.quickFinish]){
+            const space=key(' ');button.onkeydown(space);assert.equal(space.prevented,true);
+        }
+        const next=f.live.outbox.findLast(m=>m.type===trackResult);
+        const pending=f.packets.at(-1);
+        assert.equal(pending.payload.line.properties.cost,quote);
+        f.live.send(trackCheck,pending.payload); // Duplicate transport.
+        assert.equal(f.live.outbox.filter(m=>m.type===trackResult).length,1);
+        c.receiveCareerTrack({},next.payload);
+        c.receiveCareerTrack(f.owner,{...next.payload,costCents:next.payload.costCents+1});
+        assert.equal(f.writes.length,writeCount);assert.equal(c.lines.features.length,1);
+        f.drain();f.receive(next); // Duplicate foreground receipt.
+        assert.equal(c.finishLineBtn.attrs['aria-disabled'],undefined);
+        for(const button of [c.finishLineBtn,c.quickFinish]){
+            const release=key(' ');button.onkeyup(release);assert.equal(release.prevented,true);
+            const repeatEnter=key('Enter',true);button.onkeydown(repeatEnter);assert.equal(repeatEnter.prevented,true);
+            const freshPress=key('Enter');button.onkeydown(freshPress);assert.equal(freshPress.prevented,false);
+        }
+        assert.equal(f.packets.length,n+1);
+        if(variant==='posted first'){
+            assert.equal(next.payload.result,'funds');
+            assert.equal(next.payload.availableCents,quote*100-1);
+            assert.equal(c.drawingLinePoints,points);assert.equal(c.draftUndo,undo);assert.equal(c.lines.features.length,1);
+            assert.match(c.mapHint.textContent,/\$0\.01 short/);
+            assert.equal(f.writes.length,writeCount);
+            return;
+        }
+        assert.equal(next.payload.result,'accepted');assert.equal(c.mode,'none');assert.equal(c.drawingLinePoints.length,0);
+        assert.equal(f.writes.length,writeCount+1);
+        assert.equal(f.readSave().layout.lines.at(-1).properties.cost,quote);
+        assert.equal(f.readSave().progress.budget,variant==='exact cents'?0:usd(firstCash-quote));
+        if(variant==='build first'){
+            assert.equal(f.readSave().progress.simTime,26088);
+            c.setPlaying(true);
+            const bill=f.live.run(1);
+            assert.equal(bill.revision,2);assert.equal(bill.simTime,26100);
+            assert.equal(bill.budget,nextLegitimate,'later accrual, not the purchase, creates debt');
+            f.drain();c.storeLayout();assert.equal(f.readSave().progress.budget,nextLegitimate);
+        }else{
+            // A new deliberate Career track is also canonical without reloading the first.
+            const sameId=c.lines.features.at(-1).id;
+            assert.equal(c.lines.features.at(-1).properties.id,sameId);
+            const durable=f.readSave();
+            assert.deepEqual(structuredClone(durable.layout.lines.at(-1).geometry.coordinates),coords);
+        }
+    });
+}
+
+test('a paid Career Track receipt survives a retired renderer or newer editor, with one guarded save and no Focus theft',async()=>{
+    const city='bangkok',fixture=trackCases[city];
+    for(const lane of ['renderer','worker replaced','newer draft','parked','resumed','peer','quota','next Track']){
+        const f=await screen({city,writable:true,network:fixture.network(),progress:{simTime:OPENING,budget:CASH},packaged:false});
+        const c=f.ctx,quote=readyCareerTrack(f,city,fixture.coords);
+        c.handleFinishLineClick({currentTarget:c.quickFinish});
+        const message=f.live.outbox.findLast(m=>m.type===trackResult);
+        assert.equal(message.payload.result,'accepted');
+        const issued=f.packets.length;
+        c.lateTrack();assert.match(f.banners.at(-1),/No track result/);
+        c.changeFleet(c.lines.features[0],1);c.handleFinishLineClick();
+        assert.equal(f.packets.length,issued);
+        const outside={};c.document.activeElement=outside;
+        if(lane==='renderer'){c.map=null;c.uiContainer.dataset.mapReady='false';c.mapGeneration++;}
+        if(lane==='newer draft')c.drawingLinePoints=[...c.drawingLinePoints,[100.524,13.739]];
+        const newer=c.drawingLinePoints;
+        if(lane==='parked'||lane==='resumed'){
+            c.setMode('none','workspace');assert.equal(c.blueprintMemory.summary.points,2);
+            if(lane==='resumed')c.setMode('draw-track','resume');
+        }
+        const before=f.readSave();
+        if(lane==='peer'){
+            f.overwrite(before.layout,{...before.progress,budget:CASH+20},before.savedAt);f.writes.length=0;
+        }
+        if(lane==='quota')f.blockWrites();
+        if(lane==='worker replaced')c.simulationWorker={postMessage(){assert.fail('a retired receipt must not send to a replacement');}};
+        f.drain();f.receive(message);
+        if(lane==='worker replaced'){
+            assert.equal(f.writes.length,0);assert.equal(c.lines.features.length,1);
+            assert.equal(c.simulationProgress.budget,CASH);assert.equal(c.drawingLinePoints,newer);
+            continue;
+        }
+        assert.equal(c.lines.features.length,2);
+        assert.equal(c.simulationProgress.budget,CASH-quote);
+        assert.equal(c.document.activeElement,outside);
+        assert.equal(f.writes.length,lane==='peer'||lane==='quota'?0:1);
+        if(lane==='newer draft'){assert.equal(c.drawingLinePoints,newer);assert.equal(c.mode,'draw-track');}
+        else{assert.equal(c.drawingLinePoints.length,0);assert.equal(c.mode,'none');}
+        if(lane==='parked'||lane==='resumed')assert.equal(c.blueprintMemory.summary,null);
+        if(lane==='peer'){assert.equal(f.readSave().progress.budget,CASH+20);assert.match(f.banners.at(-1),/another tab/);}
+        else if(lane==='quota'){assert.equal(f.readSave().layout.lines.length,1);assert.match(f.banners.at(-1),/could not be saved/);}
+        else assert.equal(f.readSave().progress.budget,CASH-quote);
+        if(lane==='next Track'){
+            const nextQuote=readyCareerTrack(f,city,fixture.coords.map(([lon,lat])=>[lon+.001,lat+.0006]));
+            c.handleFinishLineClick({currentTarget:c.finishLineBtn});
+            const next=f.live.outbox.findLast(m=>m.type===trackResult);
+            assert.equal(next.payload.result,'accepted');assert.equal(next.payload.revision,3);
+            assert.equal(next.payload.request,message.payload.request+1);
+            f.receive(message);assert.equal(c.lines.features.length,2);
+            f.drain();
+            assert.equal(f.writes.length,2);assert.equal(c.simulationProgress.budget,CASH-quote-nextQuote);
+            assert.equal(f.readSave().layout.lines.length,3);
+        }
+    }
 });

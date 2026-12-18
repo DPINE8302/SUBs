@@ -89,7 +89,7 @@ function game({shared=false,stub=false,protectedMode,failPlaces=false}={}){
     const readout={textContent:''};
     const view={pendingExpressMarkerReset:undefined,trains:{features:[]},NYC_MODE:false,catchmentDemand:{source:'loading'},pendingRetainedCatchment:undefined,ordinaryResetComplete:false,
         routeDetailsPanel:{querySelector:n=>n==='[data-local-demand]'?readout:null},
-        RUSH_MODE:false,rushStarted:false,ARL_MODE:false,CAREER_MODE:false,pendingCareerStop:undefined,mode:'none',leftPanelMode:'construction',panelOpen:true,
+        RUSH_MODE:false,rushStarted:false,ARL_MODE:false,CAREER_MODE:false,pendingCareerStop:undefined,pendingCareerTrack:undefined,mode:'none',leftPanelMode:'construction',panelOpen:true,
         STATION_BUILD_COST:25e6,tracksToggle:{checked:true},stationsToggle:{checked:true},modeHint:{},mapHint:{dataset:{}},
         lines:{features:initial.lines},stations:{features:initial.stations},nextStationId:initial.stations.length+1,simulationRevision:1,pendingFareReset:undefined,
         map:{getLayer:n=>['lines-main','stations-points'].includes(n),queryRenderedFeatures:()=>[{source:'stations',properties:{id:hit}}]},

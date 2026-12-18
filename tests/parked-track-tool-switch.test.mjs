@@ -153,7 +153,7 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={},c
         dockItem:(button,label,_icon,click)=>{button.name=label;button.onclick=click;},
         setPlaying:value=>{ctx.isPlaying=value;commands.push({type:value?'START':'PAUSE'});},
         STARTER_LOCAL_TRAINS:2,STATION_BUILD_COST:25_000_000,SNAP_THRESHOLD:14,stationsToggle:{checked:false},tracksToggle:{checked:true},demandToggle:{checked:false},
-        RUSH_MODE:!!resumeCase.rush,rushStarted:false,ARL_MODE:historical,CAREER_MODE:career,NYC_MODE:city==='new-york',finder:null,suppressSave:false,ordinaryResetComplete:false,manualSaveKey:()=>false,
+        RUSH_MODE:!!resumeCase.rush,rushStarted:false,ARL_MODE:historical,CAREER_MODE:career,pendingCareerTrack:undefined,NYC_MODE:city==='new-york',finder:null,suppressSave:false,ordinaryResetComplete:false,manualSaveKey:()=>false,
         blueCorridorCard:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,modeHint,mapHint,
         editTrackDraft,normalizeProgress,updateCostDisplay:noop,startNycConstructionSurvey:noop,updateProgressDisplay:noop,refreshTrackSpeeds:noop,refreshSix:noop,
         storeLayout:()=>writes.push({lines:ctx.lines.features.length,stations:ctx.stations.features.length}),

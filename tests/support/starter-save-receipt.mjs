@@ -110,7 +110,7 @@ async function run(mode){
     const noop=()=>{};
     doc={createElement:tag=>new El(tag),querySelector:key=>key==='.right-panel'?inspector:null,
         getElementById:id=>rootUI.findId(id)??(withBlueprint&&id==='construction-options'?new El(id):null),get activeElement(){return active;}};
-    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,...construction,pendingCareerStop:undefined,CAREER_RULES:finance.CAREER_RULES,
+    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,...construction,pendingCareerStop:undefined,pendingCareerTrack:undefined,CAREER_RULES:finance.CAREER_RULES,
         ACTIVE_CITY:city.ACTIVE_CITY,Worker,URL,URLSearchParams,window:{addEventListener:(event,fn)=>storageEvents.set(event,fn)},DRAFT_KEY:saves.DRAFT_KEY,
         localStorage:store,location:{search},uiContainer:rootUI,leftPanelContainer:inspector,draftStatus:footer,
         map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},
