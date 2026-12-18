@@ -1,3 +1,4 @@
+import {connectedStopCount} from '../shared-service.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -83,7 +84,7 @@ function fixture(city='bangkok'){
  constructionPanel.append(constructionOptions);items.set('construction-options',constructionOptions);
  const document={addEventListener:(k,fn)=>listeners.set(k,fn),createElement:tag=>new Node(tag),getElementById:id=>items.get(id),get activeElement(){return focus;},querySelector:q=>q.startsWith('#')?items.get(q.slice(1)):constructionOptions.querySelector(q)};
  const camera=new CityCamera();camera.update([100.499,13.745],30000,.97,0,0,390,740);
- const ctx={...style,...elev,prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,SNAP_THRESHOLD:15,Option,Event,
+ const ctx={connectedStopCount,...style,...elev,prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,SNAP_THRESHOLD:15,Option,Event,
      NYC_MODE:city==='new-york',ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
      bkkWater:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),nycWater:JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))),
      nycSurveyStarted:true,constructionSurvey:{get:()=> 'unavailable',set:noop},simulationProgress:{budget:balance},lines:sources.get('lines'),stations:sources.get('stations'),

@@ -477,6 +477,18 @@ function trackLayoutAtLimit(){
     return lines.features.length+stations.features.length>=1000;
 }
 const TRACK_LAYOUT_CAP_HINT='Layout limit reached. Remove a station or track before building.';
+function closedStationTrackHint(coordinates:number[][]){
+    const first=coordinates[0],last=coordinates.at(-1);
+    if(!first||!last||first[0]!==last[0]||first[1]!==last[1]||CAREER_MODE||RUSH_MODE||ARL_MODE||!map?.getSource('stations'))return '';
+    const {stationsById,anchors}=serviceStopIndex();
+    const start=anchors.get(first.join(','));
+    const name=start&&stationsById[start.id]?.properties.name;
+    if(!start||typeof name!=='string'||!name.trim()||!coordinates.some(point=>{
+        const anchor=anchors.get(point.join(','));
+        return anchor&&anchor.id!==start.id;
+    }))return '';
+    return ' Same stop at both ends. Trains turn back, not loop. Removing the last point may cost less.';
+}
 function updateCostDisplay() {
     if(!costDisplay)return;
     // Share the current alignment for this synchronous review, not across editor events.
@@ -492,8 +504,19 @@ function updateCostDisplay() {
     const breakdown=document.querySelector<HTMLElement>('[data-site-breakdown]');
     if(breakdown)breakdown.textContent=hasLine&&!pending&&!blocked?'Civil '+QUOTE_FORMATTER.format(q.civil)+' · Mapped mitigation '+QUOTE_FORMATTER.format(q.mappedMitigation)+(q.crossing.surcharge?' · Water '+QUOTE_FORMATTER.format(q.crossing.surcharge):''):'';
     const notes=document.querySelector<HTMLElement>('[data-site-survey]');
-    if(notes)notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+(q.crossing.coverage==='inside'?'':' Unmapped water impacts are unknown.'):
-        'Only placed points are billed. The cursor is a guide.';
+    const outside=q.crossing.coverage==='partial'?q.crossing.unknownMeters:null;
+    const waterCoverage=outside!==null&&outside>0&&Number.isFinite(outside)
+        ? (outside<1?' Less than 1 m lies':' About '+Math.round(outside).toLocaleString('en-US')+' m lie')+
+            ' outside the water map. Impacts there are unknown.'
+        : q.crossing.coverage==='inside'?'':' Unmapped water impacts are unknown.';
+    if(notes){
+        const roofFlags=review.conflicts.filter(c=>c.clearance==='rail-at-or-below-reported-roof').length;
+        const roofNote=roofFlags?' At '+roofFlags+' crossed footprint'+(roofFlags===1?'':'s')+
+            ', planned rail is at or below the reported roof height. Modeled comparison, not an engineering clearance check.':'';
+        notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+
+            waterCoverage+roofNote:
+            'Only placed points are billed. The cursor is a guide.';
+    }
     const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:alignment.problems[0],
         waterBlocked:blocked,surveyPending:pending,overBudget:over,ready:review.ready});
     if(mapPrice){mapPrice.textContent=guidance.reason==='budget'?guidance.priceLabel+' · '+formatCurrency(q.total):guidance.priceLabel||formatCurrency(q.total);
@@ -518,6 +541,13 @@ function updateCostDisplay() {
             instructions+=' 500-point limit. Undo to add more.';
         }
         if(layoutCapped)instructions=TRACK_LAYOUT_CAP_HINT+(instructions?' '+instructions.trimStart():'');
+        else if(guidance.reason==='ready'){
+            const stops=map?.getSource?.('stations')&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&moveDraftHandle<0&&drawingLinePoints.length<500
+                ?connectedStopCount(stations.features,{geometry:{coordinates:alignment.coordinates}}):null;
+            instructions+=stops===0||stops===1
+                ?' This track connects '+(stops===0?'no stops':'one stop')+'. Trains need two stops on this track.'
+                :closedStationTrackHint(alignment.coordinates);
+        }
         if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
         if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
     }
@@ -774,18 +804,18 @@ function bangkokDemoBuildCost(){
     return demoCoordinates.length*STATION_BUILD_COST+
         demoCoordinates.slice(1).reduce((sum,point,i)=>sum+turfDistance(demoCoordinates[i],point)*5000,0);
 }
-function revealCompactBangkokDemo(scene:SchematicMap,points:number[][],maxZoom:number){
+function fitCompactBangkokOpening(scene:SchematicMap,points:number[][],maxZoom:number):boolean{
     const frame=scene.getCanvas().getBoundingClientRect();
     const dock=uiContainer.querySelector('.transit-dock')?.getBoundingClientRect();
     const masthead=uiContainer.querySelector('.subway-masthead')?.getBoundingClientRect();
     const utilities=uiContainer.querySelector('.ap-utilities')?.getBoundingClientRect();
     if(!dock?.width||!dock.height||dock.right<=frame.left||dock.left>=frame.right||
-        !masthead?.width||!masthead.height||!utilities?.width||!utilities.height)return;
+        !masthead?.width||!masthead.height||!utilities?.width||!utilities.height)return false;
     const padding={left:Math.max(28,masthead.left-frame.left+15),right:Math.max(57,frame.right-utilities.right+15),
         top:Math.max(78,Math.max(masthead.bottom,utilities.bottom)-frame.top+22),bottom:Math.max(12,frame.bottom-dock.top+12)};
     if(![frame.width,frame.height,padding.left,padding.right,padding.top,padding.bottom].every(Number.isFinite)||
-        frame.width-padding.left-padding.right<64||frame.height-padding.top-padding.bottom<64)return;
-    scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2);
+        frame.width-padding.left-padding.right<64||frame.height-padding.top-padding.bottom<64)return false;
+    return scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2);
 }
 function startDemo(express=false) {
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
@@ -840,7 +870,7 @@ function startDemo(express=false) {
         isPlaying&&!panelOpen&&leftPanelContainer.hidden&&leftPanelContainer.inert&&leftPanelMode==='construction'&&mode==='none'&&
         simulationRevision===opening.revision&&lines.features===layout.lines&&stations.features===layout.stations&&
         selectedStationId===opening.selectedStop&&selectedLineId===opening.selectedRoute)
-        revealCompactBangkokDemo(compactScene,coordinates,maxZoom);
+        fitCompactBangkokOpening(compactScene,coordinates,maxZoom);
     if(isPlaying&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE)showStarterSaveReceipt(saved,true,'bangkok-demo');
     renderFirstService();
 }
@@ -2148,11 +2178,16 @@ function setPlaying(play: boolean) {
         rushPlan=line?.id!==undefined?{lineId:line.id,fleet:fleetSize(line.properties.fleet),interval:departureInterval(line.properties.interval),opening:rushCapitalBudget,network:rushNetworkKey(currentLayout())}:undefined;
         if(rushPlan&&!rushBaseline)rushFirstStudy=previewRushSetup(rushPlan);
     }
+    const arlOpening=ARL_MODE&&play&&!isPlaying?pendingArlOpeningCamera:null;
+    if(arlOpening)pendingArlOpeningCamera=null;
+    const ownsArlOpening=arlOpening&&panelOpen&&leftPanelMode==='construction'&&mode==='none'&&
+        selectedStationId===null&&selectedLineId===null&&simulationProgress.simTime===ARL_START;
     if(ARL_MODE&&play)arlHudPauseHandoff=false;
     isPlaying = play;
     const keepReplayOpen=ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&matchMedia('(min-width:701px)').matches;
     if(play&&!keepReplayOpen&&!(panelOpen&&leftPanelMode==='route-details'&&!RUSH_MODE&&matchMedia('(min-width:1100px)').matches))showPanel(false);
     else if(RUSH_MODE&&!rushState.done&&leftPanelMode==='construction')showPanel(true);
+    if(ownsArlOpening)revealArlOpeningAfterRun(arlOpening);
     renderFirstService();
     renderRush();
     renderArl();
@@ -3473,6 +3508,49 @@ function prepareRush(replay=false){
     else updateSimulationNetwork(false);
     storeLayout();renderRush();
 }
+type ArlOpeningCamera={scene:SchematicMap;canvas:HTMLCanvasElement;source:ReturnType<SchematicMap['getSource']>;
+    revision:number;view:NonNullable<ReturnType<typeof captureMapView>>;route:Feature<LineString>;stops:Feature<Point>[]};
+let arlMapOpened=false,pendingArlOpeningCamera:ArlOpeningCamera|null=null;
+
+function fitArlOpeningMap(scene:typeof map){
+    const route=lines.features[0],points=route.geometry.coordinates;
+    const bounds=new maplibregl.LngLatBounds();
+    for(const point of points)bounds.extend(point as [number,number]);
+    const phone=matchMedia('(max-width:700px)').matches;
+    const padding=phone?{top:95,bottom:380,left:24,right:28}:{top:95,bottom:110,left:355,right:72};
+    const eligible=!arlMapOpened&&!pendingMapView&&phone&&scene instanceof SchematicMap&&
+        panelOpen&&leftPanelMode==='construction'&&!isPlaying&&simulationProgress.simTime===ARL_START;
+    arlMapOpened=true;
+    const openingView=eligible?captureMapView(scene):null;
+    scene.fitBounds(bounds,{padding,duration:0});
+    if(!openingView||scene!==map||!sameHandoffCamera(openingView,captureMapView(scene)))return;
+    const canvas=scene.getCanvas(),source=scene.getSource('lines');
+    if(!source||!canvas.clientWidth||!canvas.clientHeight)return;
+    const alreadyFramed=scene.hasPaddedFitViewport(padding)&&points.every(point=>{
+        const {x,y}=scene.project(point);
+        return x>=padding.left&&x<=canvas.clientWidth-padding.right&&y>=padding.top&&y<=canvas.clientHeight-padding.bottom;
+    });
+    if(!alreadyFramed)pendingArlOpeningCamera={scene,canvas,source,revision:simulationRevision,view:openingView,route,stops:stations.features};
+}
+
+function revealArlOpeningAfterRun(opening:ArlOpeningCamera){
+    const {scene,canvas,source,revision,view,route,stops}=opening;
+    if(!isPlaying||!ARL_MODE||panelOpen||!leftPanelContainer.hidden||!leftPanelContainer.inert||
+        leftPanelMode!=='construction'||mode!=='none'||selectedStationId!==null||selectedLineId!==null||
+        uiContainer.dataset.mapReady!=='true'||map!==scene||scene.getCanvas()!==canvas||
+        scene.getSource('lines')!==source||simulationRevision!==revision||route!==lines.features[0]||
+        stops!==stations.features||!sameHandoffCamera(view,captureMapView(scene))||
+        document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])'))return;
+    const points=route.geometry.coordinates;
+    if(fitCompactBangkokOpening(scene,points,15))return;
+    // A narrow canvas cannot always hold the entire route at the current minimum zoom.
+    // Frame the opening section through the fourth real stop, without implying the airport is in view.
+    const first=stops[0]?.geometry.coordinates,fourth=stops[3]?.geometry.coordinates;
+    if(!first||!fourth||points[0]?.[0]!==first[0]||points[0]?.[1]!==first[1])return;
+    const end=points.findIndex(point=>point[0]===fourth[0]&&point[1]===fourth[1]);
+    if(end>0)fitCompactBangkokOpening(scene,points.slice(0,end+1),15);
+}
+
 function renderArl(){
     if(!arlCard)return;
     const entries:Record<string,number>={released:arlState.released,arrived:arlState.arrived,
@@ -3808,8 +3886,13 @@ function updateFundingDisplay(){
     const funding=normalizeFunding(simulationProgress.funding);
     const earned=fundingEarned(funding);
     const next=CITY_CONTRACTS.find(c=>funding[c.metric]<c.target);
+    // The arrivals award remains attainable before completing the transfer award.
+    const arrivals=next?.metric==='transfers'?CITY_CONTRACTS.find(c=>c.metric==='arrivals'&&funding.arrivals<c.target):undefined;
+    const describe=(c:(typeof CITY_CONTRACTS)[number])=>arrivals
+        ? (c.metric==='arrivals'?'Arrivals':'Transfers')+' '+funding[c.metric]+'/'+c.target+' ('+formatCurrency(c.award)+')'
+        : formatCurrency(c.award)+' at '+c.target+' '+c.metric+' · '+funding[c.metric]+'/'+c.target;
     const text=next
-        ? (earned?formatCurrency(earned)+' earned · ':'')+formatCurrency(next.award)+' at '+next.target+' '+next.metric+' · '+funding[next.metric]+'/'+next.target
+        ? (earned?formatCurrency(earned)+' earned · ':'')+describe(next)+(arrivals?' · '+describe(arrivals):'')
         : formatCurrency(earned)+' earned · All contracts complete';
     if(target.textContent!==text)target.textContent=text;
 }
@@ -5744,12 +5827,7 @@ function initializeLayers(keepCapturedJourney=false) {
     if(saveNow)saveNow.disabled=false;
     renderFirstService();
     if(NYC_MODE&&lines.features.length)fitCityCorridor();
-    if(ARL_MODE&&lines.features.length){
-        const bounds=new maplibregl.LngLatBounds();
-        for(const point of lines.features[0].geometry.coordinates)bounds.extend(point as [number,number]);
-        const phone=matchMedia('(max-width:700px)').matches;
-        map.fitBounds(bounds,{padding:phone?{top:95,bottom:380,left:24,right:28}:{top:95,bottom:110,left:355,right:72},duration:0});
-    }
+    if(ARL_MODE&&lines.features.length)fitArlOpeningMap(scene);
     if(RUSH_MODE){
         const bounds=new maplibregl.LngLatBounds();
         for(const stop of CORRIDOR)bounds.extend(stop.coords as [number,number]);

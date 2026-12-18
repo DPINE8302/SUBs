@@ -80,14 +80,22 @@ export function paintSpeedPaths(ctx:CanvasRenderingContext2D,ribbons:PaintedSpee
     };
     const list=ribbons.filter(r=>!r.selected).concat(ribbons.filter(r=>r.selected));
     if(!night){
-        // Light Day paper and water can swallow the pale bands. One backing stroke
-        // keeps ordinary ribbons distinct without changing shared dashes or selection.
+        // Light Day paper and water can swallow the pale bands.
+        // Give each shared dash its own backing without painting over its gaps.
         let hasCasing=false;
         for(const r of list)if(!r.selected&&!r.shared&&r.points.length>=2){
             if(!hasCasing){ctx.beginPath();hasCasing=true;}
             subpath(r.points);
         }
         if(hasCasing){ctx.setLineDash([]);ctx.lineWidth=5.2;ctx.strokeStyle='#183120';ctx.stroke();}
+        let cap:CanvasLineCap|undefined;
+        for(const r of list)if(!r.selected&&r.shared&&r.points.length>=2){
+            if(cap===undefined){cap=ctx.lineCap;ctx.lineCap='butt';}
+            // Leave one dark pixel on each side of the original pale 4.4px casing.
+            // Draw it under all existing highlights and limits.
+            trace(r.points,6.4,'#183120',[5,3.5]);
+        }
+        if(cap!==undefined)ctx.lineCap=cap;
     }
     // Paint outlines before coloured limits so the cap of one segment cannot erase the next.
     for(const r of list)if(r.selected)trace(r.points,8.4,night?'#a9eed3':'#145746');

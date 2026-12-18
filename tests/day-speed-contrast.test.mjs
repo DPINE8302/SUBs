@@ -29,11 +29,11 @@ const code=ts.transpile([
 function recorder(){
     let path=[],dash=[];
     const rows=[];
-    return {rows,setTransform(){},beginPath(){path=[];},closePath(){},
+    return {rows,lineCap:'round',setTransform(){},beginPath(){path=[];},closePath(){},
         moveTo(x,y){path.push([{x,y}]);},lineTo(x,y){path.at(-1).push({x,y});},
         setLineDash(value){dash=[...value];},
         fill(){rows.push({ink:this.fillStyle,path});},
-        stroke(){rows.push({ink:this.strokeStyle,width:this.lineWidth,dash:[...dash],path});}};
+        stroke(){rows.push({ink:this.strokeStyle,width:this.lineWidth,dash:[...dash],path,...(this.lineCap==='butt'?{cap:'butt'}:{})});}};
 }
 const inRing=({x,y},ring)=>{
     let inBounds=false;
@@ -95,18 +95,118 @@ const active={points:x(30),color:'#ed5152',shared:false,selected:true};
 const express={points:x(40),color:'#f2a34c',shared:true,selected:false};
 const stroke=(r,width,ink=r.color,dash=[])=>({path:[r.points],width,ink,dash});
 const fills=[stroke(first,3),stroke(second,3),stroke(express,3,express.color,[5,3.5]),stroke(active,3)];
-test('day speed outlines are one disconnected backdrop under the existing color and selection traces',()=>{
+test('day speed outlines stay behind the existing selection and keep the Express dash gaps',()=>{
     const day=recorder();
     paintSpeedPaths(day,[first,active,second,express],false);
     assert.deepEqual(day.rows,[{path:[first.points,second.points],width:5.2,ink:'#183120',dash:[]},
+        {...stroke(express,6.4,'#183120',[5,3.5]),cap:'butt'},
         stroke(active,8.4,'#145746'),stroke(express,4.4,'#faf8f5'),stroke(active,4.8,'#faf8f5'),...fills]);
+    assert.equal(day.lineCap,'round');
 });
-test('selected and shared-only Day, and ordinary Night, keep their exact traces',()=>{
-    // Shared center dashes retain the existing light casing/gap; do not paint the new dark casing under them.
-    const dayUnchanged=recorder(),night=recorder();paintSpeedPaths(dayUnchanged,[express,active],false);
-    assert.deepEqual(dayUnchanged.rows,[stroke(active,8.4,'#145746'),stroke(express,4.4,'#faf8f5'),
-        stroke(active,4.8,'#faf8f5'),...fills.slice(-2)]);
+test('selected Express in Day and all existing Night traces keep their prior paint',()=>{
+    const day=recorder(),night=recorder(),selected={...express,selected:true};paintSpeedPaths(day,[selected],false);
+    assert.deepEqual(day.rows,[stroke(selected,8.4,'#145746'),stroke(selected,4.8,'#faf8f5'),stroke(selected,3,selected.color,[5,3.5])]);
     paintSpeedPaths(night,[first,active,second,express],true);
     assert.deepEqual(night.rows,[stroke(active,8.4,'#a9eed3'),stroke(express,4.4,'#15191e'),
         stroke(active,4.8,'#15191e'),...fills]);
+});
+
+
+// Camera stamps from the actual Service Fit action with Stations disabled, on
+// the stock packed route + ordinary Express in 390×740 and 667×390 layouts.
+const fitted={
+    bangkok:[
+        [390,337,[100.49847184214003,13.736614212719553],7667.645253580106],
+        [358.52,288,[100.50334864849827,13.735643554797198],5656.319933499695],
+    ],
+    'new-york':[
+        [390,337,[-73.97686649593822,40.7289057982154],7527.508947521203],
+        [358.52,288,[-73.97684230949012,40.72900062134412],6819.97084606217],
+    ],
+};
+function distanceToPath(p,path){
+    let d=Infinity;
+    for(let i=1;i<path.length;i++){
+        const a=path[i-1],b=path[i],x=b.x-a.x,y=b.y-a.y,n=x*x+y*y;
+        const t=n?Math.max(0,Math.min(1,((p.x-a.x)*x+(p.y-a.y)*y)/n)):0;
+        d=Math.min(d,Math.hypot(p.x-a.x-x*t,p.y-a.y-y*t));
+    }
+    return d;
+}
+function outlineWitness(shared,local,water,frame){
+    const path=shared.path[0],period=shared.dash[0]+shared.dash[1];
+    let seen=0,wet=0,land=0,gaps=0;
+    for(let i=1;i<path.length;i++){
+        const a=path[i-1],b=path[i],x=b.x-a.x,y=b.y-a.y,d=Math.hypot(x,y);
+        if(!d)continue;
+        const step=Math.ceil(d/.25);
+        for(let j=0;j<step;j++){
+            const k=(j+.5)/step,phase=(seen+k*d)%period;
+            const p={x:a.x+x*k,y:a.y+y*k};
+            if(p.x<4||p.x>frame[0]-4||p.y<4||p.y>frame[1]-4)continue;
+            // Stay away from end caps; measure the visible edge, not a simulated raster.
+            if(phase>shared.dash[0]+.6&&phase<period-.6){gaps+=d/step;continue;}
+            if(phase<.6||phase>shared.dash[0]-.6)continue;
+            const deltaX=-y/d*2.7,deltaY=x/d*2.7;
+            for(const offset of [-1,1]){
+                const q={x:p.x+offset*deltaX,y:p.y+offset*deltaY};
+                const outer=distanceToPath(q,path);
+                if(outer<=2.2+.05||outer>=3.2-.05||distanceToPath(q,local.path[0])<=local.width/2+.05)continue;
+                if(water.path.some(r=>inRing(q,r)))wet+=d/step;else land+=d/step;
+            }
+        }
+        seen+=d;
+    }
+    return {wet,land,gaps};
+}
+for(const [city,getLayout,asset] of [
+    ['bangkok',blueCorridorLayout,'assets/bangkok-atlas.json.gz'],
+    ['new-york',nycCorridorLayout,'assets/cities/NYC/nyc-overview.json.gz'],
+])test(city+' fitted Day Express speed backing has a visible edge on river and land, without covering the primary service',()=>{
+    const lines={features:getLayout().lines},parent=lines.features[0],coords=parent.geometry.coordinates;
+    lines.features.push({...parent,id:2,properties:{...parent.properties,id:2,sharedWith:1,color:'#C44E25'}});
+    const atlas=JSON.parse(gunzipSync(read(asset))),camera=new CityCamera();
+    let speeds;
+    const env={ACTIVE_CITY:city,lines,SERVICE_SPEED,trackSpeedColor,paintSpeedPaths,speedPath,atlasInk,darkAtlas:()=>false,
+        map:{getSource:()=>({})},speedToggle:{checked:true},updateDataSource(id,data){assert.equal(id,'lines-speed');speeds=data.features;}};
+    vm.runInNewContext(code,env);env.refreshTrackSpeeds();
+    const before=JSON.stringify(speeds);
+    for(const [w,h,center,scale] of fitted[city]){
+        camera.update(center,scale,CITY_PROFILES[city].longitudeScale,0,15,w,h);
+        const background=recorder();
+        Object.assign(env.base,{atlas,atlasKey:'',atlasCamera:new CityCamera(),scale,center,pitch:0,bearing:15,
+            atlasLayer:{getContext:()=>background},camera,project:p=>camera.project(p)});
+        env.base.paintAtlas({drawImage(){}},w,h,1);
+        const water=background.rows.find(x=>x.ink==='#a8cfe7');
+        assert.ok(water);
+        const shape={features:()=>speeds,camera,speedParents:new Map([['1',speedParent(coords,2,false)],['2',speedParent(coords,2,true)]]),
+            states:new Map()};
+        const paint=(selected,night)=>{
+            shape.states.clear();shape.states.set('lines:'+selected,{selected:true});
+            const ctx=recorder();
+            env.speedPass.call(shape,{id:'lines-speed'},night,ctx);
+            assert.equal(ctx.lineCap,'round');return ctx.rows;
+        };
+        const day=paint(1,false),night=paint(1,true);
+        const backing=day.find(x=>x.ink==='#183120'&&x.dash.length),primary=day.find(r=>r.ink==='#145746');
+        const dashFill=day.find(r=>r.ink==='#65ca64'&&r.dash.length),other=day.find(r=>r.ink==='#faf8f5'&&r.width===4.4);
+        assert.ok(backing&&primary&&dashFill&&other);
+        assert.deepEqual(backing,{ink:'#183120',width:6.4,dash:[5,3.5],path:dashFill.path,cap:'butt'});
+        assert.equal(day.indexOf(backing)<day.indexOf(primary),true,'never paints over the current local highlight');
+        assert.deepEqual(other.path,dashFill.path);
+        assert.equal((backing.width-other.width)/2,1);
+        assert.ok(contrast(dashFill.ink,water.ink)<1.26&&contrast(other.ink,water.ink)<1.56);
+        assert.ok(contrast(backing.ink,water.ink)>8.5&&contrast(backing.ink,env.dayBase(false))>12.29);
+        const visible=outlineWitness(backing,primary,water,[w,h]);
+        assert.ok(visible.wet>5&&visible.land>30&&visible.gaps>25,JSON.stringify({city,w,h,visible}));
+        assert.ok(!night.some(r=>r.ink==='#183120'&&r.dash.length));
+        assert.deepEqual(night.find(r=>r.ink==='#65ca64'&&r.dash.length),dashFill);
+        const expressDay=paint(2,false),expressNight=paint(2,true);
+        for(const [strokes,highlight] of [[expressDay,'#145746'],[expressNight,'#a9eed3']]){
+            assert.ok(!strokes.some(r=>r.ink==='#183120'&&r.dash.length),'selected Express needs no added backing');
+            assert.deepEqual(strokes.find(r=>r.ink===highlight).path,dashFill.path);
+            assert.deepEqual(strokes.find(r=>r.ink==='#65ca64'&&r.dash.length),dashFill);
+        }
+        assert.equal(JSON.stringify(speeds),before);
+    }
 });

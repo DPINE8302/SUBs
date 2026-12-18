@@ -1712,7 +1712,7 @@ const demoGeometry=ts.transpile([
     app.match(/const demoCoordinates=[^;]+;/)?.[0],
     `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
     part('function turfDistance(', 'function updateDataSource('),
-    part('function bangkokDemoBuildCost(', 'function revealCompactBangkokDemo('),
+    part('function bangkokDemoBuildCost(', 'function fitCompactBangkokOpening('),
     'function stockDemo(express){',
     part("    const sites = [\n        {name:'Wang Burapha'", '    const saved=loadScenario(layout);'),
     'return layout;}globalThis.stockDemo=stockDemo;globalThis.points=demoCoordinates;',

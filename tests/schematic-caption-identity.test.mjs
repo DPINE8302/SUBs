@@ -6,6 +6,8 @@ import ts from 'typescript';
 import {CityCamera} from '../city-camera.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {paintPlatform,speedParent,STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {mapLabels,fittedTerminalBottom,stationLabelTarget} from '../schematic-label-layout.ts';
 import {editTrackDraft} from '../track-blueprint.ts';
@@ -19,6 +21,9 @@ const code=ts.transpile([
     part(renderer,'const LABELS:', 'const routeTints'),
     'class SchematicMap {',
     part(renderer,'    private consoleObstacles(', '    private paddedFitRect('),
+    part(renderer,'    private rebuildHeadings(', '    private drawCityVolumes('),
+    part(renderer,'    private displayedStationHeading(', '    // Remove may prefer'),
+    part(renderer,'    private paint(){', '    private paintLabels('),
     part(renderer,'    private paintLabels(', '    remove(){'),
     part(renderer,'    private emit(event:', '    private resetView('),
     '}',
@@ -32,14 +37,16 @@ const rect=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,hei
 const node=()=>({style:{values:new Map(),getPropertyValue(k){return this.values.get(k);},setProperty(k,v){this.values.set(k,v);}},
     dataset:{},append(){},remove(){},toggleAttribute(){}});
 const noop=()=>{};
-function fixture(reverse=false){
+function fixture(reverse=false,option={}){
     const stock=nycCorridorLayout(),six=nycSixLayout(7,2),active=stock.stations.find(s=>s.id===3);
     const alias=structuredClone(active);alias.id=103;alias.properties.id=103;alias.properties.name='Dormant Union Sq alias';
     const same=reverse?[alias,active]:[active,alias];
-    const layout=normalizeLayout({stations:[...stock.stations.filter(s=>s.id!==3),...six.stations,...same],lines:[...stock.lines,...six.lines]});
-    const w=390,h=740,city=CITY_PROFILES['new-york'],cam=new CityCamera(),frame=rect(0,0,w,h),credit=rect(7,57,74.8,73.4);
-    const ui={dataset:{tool:'none',panel:'map',inspector:'construction'},querySelector:k=>k.includes('camera')?{getBoundingClientRect:()=>rect(339,57,383,245)}:null};
-    const context={map:null,CAREER_MODE:false,ACTIVE_CITY:'new-york',mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
+    const layout=option.layout??normalizeLayout({stations:[...stock.stations.filter(s=>s.id!==3),...six.stations,...same],lines:[...stock.lines,...six.lines]});
+    const {w=390,h=740,city:cityId='new-york',top=57,pitch=0,bearing=0,scale=370000}=option;
+    const city=CITY_PROFILES[cityId],cam=new CityCamera(),frame=rect(0,0,w,h),credit=rect(7,top,74.8,top+16.4);
+    const controls=rect(w-51,top,w-7,top+188);
+    const ui={dataset:{tool:'none',panel:'map',inspector:'construction'},querySelector:k=>k.includes('camera')?{getBoundingClientRect:()=>controls}:null};
+    const context={map:null,CITY:city,CAREER_MODE:false,ACTIVE_CITY:cityId,mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
         planJourney(){calls.push('plan');},renderJourneyPlannerPanel:noop,showPanel:o=>{context.panelOpen=o;},
         setMode:m=>{context.mode=m;ui.dataset.tool=m;},
         stations:{features:layout.stations},lines:{features:layout.lines},selectedLineId:null,selectedStationId:null,pendingDemandTap:null,
@@ -51,27 +58,47 @@ function fixture(reverse=false){
         renderStationDetails:noop,editTrackDraft,turfDistance:(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*111320,
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
         refreshDraftEditor:noop,updateDataSource:()=>calls.push('source'),updateSimulationNetwork:()=>calls.push('network'),
-        fittedTerminalBottom,document:{createElement:node},mapLabels,stationLabelTarget};
+        fittedTerminalBottom,document:{createElement:node},mapLabels,stationLabelTarget,paintPlatform,speedParent,STATION_DOT_CORE_RADIUS,
+        window:{devicePixelRatio:option.dpr??1,clearTimeout:noop,setTimeout:()=>0},darkAtlas:()=>!!option.night};
     const calls=[],watch=[],events=[],featureStates=[];
     vm.runInNewContext(code,context);
     const map=context.p.make(),s=layout.stations.find(f=>f.id===3),layer={id:'stations-points',source:'stations',layout:{visibility:'visible'}};
-    cam.update(s.geometry.coordinates,370000,city.longitudeScale,0,0,w,h);
-    Object.assign(map,{canvas:{getBoundingClientRect:()=>frame},host:{ownerDocument:{getElementById:()=>ui,defaultView:{innerWidth:w}}},
+    const center=option.center??s.geometry.coordinates,painted=[],paintedDecks=[];
+    cam.update(center,scale,city.longitudeScale,pitch,bearing,w,h);
+    let arc,polygon;
+    const ink=new Proxy({
+        measureText:text=>({width:option.widths?.[text]??text.length*6.2}),
+        beginPath(){arc=undefined;polygon=[];},
+        arc(x,y,radius){arc={x,y,radius};},moveTo(x,y){polygon.push({x,y});},lineTo(x,y){polygon.push({x,y});},
+        fill(){if(this.fillStyle==='#fffdf5'&&arc)painted.push({...arc});},
+        stroke(){
+            if(this.strokeStyle==='#1a3441'&&arc&&painted.length)painted.at(-1).rim=this.lineWidth;
+            if(this.strokeStyle==='#597ba4'&&polygon.length===4)paintedDecks.push(polygon);
+        },
+    },{get:(o,k)=>o[k]??noop});
+    Object.assign(map,{canvas:{clientWidth:w,clientHeight:h,width:w,height:h,getBoundingClientRect:()=>frame},
+        host:{ownerDocument:{getElementById:()=>ui,querySelector:()=>null,defaultView:{innerWidth:w}}},
+        ctx:ink,camera:cam,atlas:{},paintAtlas:noop,drawCityVolumes:noop,syncCamera:noop,scale,pitch,bearing,center,
+        speedParents:new Map(),headingIndex:new Map(),normalRailRevision:0,layers:[layer],
         getLayer:id=>id==='stations-points'?layer:id==='lines-main'?{id,layout:{visibility:'none'}}:undefined,
-        getSource:id=>id==='stations'?{data:context.stations}:undefined,
+        getSource:id=>id==='stations'?{data:context.stations}:id==='lines'?{data:context.lines}:undefined,
         features:()=>context.stations.features,project:p=>cam.project(p),unproject:p=>cam.inverse(p),
         state:()=>({}),setFeatureState:(f,v)=>featureStates.push([f.id,v.selected]),queryRenderedFeatures:()=>[],
         zoom:{getBoundingClientRect:()=>rect(0,0,0,0)},credit:{hidden:false,getBoundingClientRect:()=>credit},
         routeFitTerminals:null,labels:new Map(),labelWidths:new Map(),labelOffsets:new Map(),markers:new Map(),labelLayer:node(),
         listeners:new Map([['click',[e=>{events.push(e);context.p.onMapClick(e);}]]])});
     context.map=map;
-    const paint=()=>map.paintLabels({measureText:text=>({width:text.length*6.2})},w,h,false,[]);
+    if(option.actual)map.rebuildHeadings();
+    const paint=()=>{
+        if(option.actual){painted.length=0;paintedDecks.length=0;map.paint();}
+        else map.paintLabels(ink,w,h,false,[]);
+    };
     const location=id=>{
         const label=map.labels.get('station:'+id);assert.ok(label);
         return {x:parseInt(label.style.getPropertyValue('left')),y:parseInt(label.style.getPropertyValue('top'))};
     };
     paint();
-    return {map,context,cam,layer,layout,paint,location,calls,watch,featureStates,events,active:s,
+    return {map,context,cam,layer,layout,paint,location,calls,watch,featureStates,events,active:s,painted,paintedDecks,frame,controls,credit,
         alias:layout.stations.find(f=>f.id===103),click(p){map.emit('click',p);},mode:m=>context.setMode(m)};
 }
 
@@ -129,4 +156,74 @@ test('the named caption still sets the identical physical Journey point and no e
     remove.mode('delete');remove.click(caption);
     assert.equal(remove.context.stations.features.length,count);
     assert.deepEqual(remove.calls,[]);assert.deepEqual(remove.watch,[]);assert.equal(remove.events[0].stationCaption,undefined);
+});
+
+
+const bank={
+    bangkok:blueCorridorLayout(),
+    'new-york':{lines:[...nycCorridorLayout().lines,...nycSixLayout(7,2).lines],
+        stations:[...nycCorridorLayout().stations,...nycSixLayout(7,2).stations]},
+};
+const projectedBoxes={
+    'BL28 Hua Lamphong':128,'BL29 Wat Mangkon':119,'23 St-Baruch College':131,
+    '14 St-Union Sq (6)':114,'14 St-Union Sq':95,
+};
+const dotBoxDistance=(dot,b)=>Math.hypot(Math.max(b.left-dot.x,dot.x-b.right,0),Math.max(b.top-dot.y,dot.y-b.bottom,0));
+for(const [city,expected] of [['bangkok',2],['new-york',11]])test(city+' real painted low-zoom stop dots cannot be covered by another built station caption',()=>{
+    for(const [w,h,top,scale] of [[320,640,57,4000],[390,740,57,4000],[390,740,109,4000],[768,740,57,8000]]){
+        for(const night of [false,true]){
+            const board=bank[city],plan=fixture(false,{layout:board,city,w,h,top,scale,
+                actual:true,night,center:CITY_PROFILES[city].center,widths:projectedBoxes});
+            const {map,cam,painted}=plan;
+            assert.ok(painted.length>=board.stations.length);
+            assert.ok(painted.every(dot=>dot.rim===2&&dot.radius===4.6),'exact existing Canvas dot and rim were painted');
+            const stop=board.stations.find(s=>s.id===expected),p=cam.project(stop.geometry.coordinates);
+            assert.ok(painted.some(dot=>dot.x===p.x&&dot.y===p.y));
+            assert.ok(map.stationLabelTargets.length>=Math.ceil(board.stations.length/3), 'retain readable built names');
+            for(const t of map.stationLabelTargets){
+                assert.ok(painted.every(dot=>dotBoxDistance(dot,t.bounds)>=dot.radius+dot.rim/2-1e-6));
+                assert.ok(t.bounds.left>=9&&t.bounds.right<=w-9&&t.bounds.top>=62&&t.bounds.bottom<=h-Math.min(120,Math.floor(h*.21)));
+                for(const occupied of [plan.controls,plan.credit]){
+                    const b=t.bounds;
+                    assert.ok(b.left>=occupied.right||b.right<=occupied.left||b.top>=occupied.bottom||b.bottom<=occupied.top);
+                }
+            }
+            plan.click(p);
+            assert.equal(plan.context.selectedStationId,expected);
+            assert.equal(plan.events.at(-1).stationCaption,undefined,'the actual stop dot is not hijacked by another name');
+            for(const t of map.stationLabelTargets){
+                const p={x:(t.bounds.left+t.bounds.right)/2,y:(t.bounds.top+t.bounds.bottom)/2};
+                plan.click(p);assert.equal(plan.context.selectedStationId,t.caption.id);
+                assert.equal(stationLabelTarget(p,map.stationLabelTargets,'draw-track'),undefined);
+                assert.equal(stationLabelTarget(p,map.stationLabelTargets,'delete'),undefined);
+                assert.deepEqual(stationLabelTarget(p,map.stationLabelTargets,'set-origin').station,t.station);
+            }
+            assert.ok(plan.calls.every(call=>call==='station-details'));
+        }
+    }
+});
+
+test('true co-located captions retain individual ownership at low zoom, and hidden dots and physical decks keep their own paint',()=>{
+    const stock=bank['new-york'],stop=stock.stations.find(s=>s.id===3),copy=structuredClone(stop);
+    copy.id=103;copy.properties.id=103;copy.properties.name='Dormant alias';
+    const aliasBoard={lines:stock.lines,stations:[stop,copy]};
+    const options={layout:aliasBoard,city:'new-york',w:390,h:740,actual:true,center:stop.geometry.coordinates};
+    const low=fixture(false,{...options,scale:4000});
+    assert.equal(low.painted.length,2);
+    assert.ok(low.map.stationLabelTargets.some(t=>t.caption.id===3)&&low.map.stationLabelTargets.some(t=>t.caption.id===103));
+    for(const id of [3,103]){
+        low.click(low.location(id));
+        assert.equal(low.context.selectedStationId,id);
+    }
+    low.layer.layout.visibility='none';low.paint();
+    assert.equal(low.painted.length,0);assert.equal(low.map.stationLabelTargets.length,0);
+
+    const high=fixture(false,{...options,scale:370000,pitch:32,bearing:19});
+    assert.equal(high.painted.length,0);assert.equal(high.paintedDecks.length,2);
+    const decks=high.paintedDecks.map(p=>JSON.stringify(p));assert.equal(decks[0],decks[1]);
+    assert.ok(high.map.stationLabelTargets.some(t=>t.caption.id===3)&&high.map.stationLabelTargets.some(t=>t.caption.id===103));
+    for(const id of [3,103]){
+        high.click(high.location(id));
+        assert.equal(high.context.selectedStationId,id);
+    }
 });
