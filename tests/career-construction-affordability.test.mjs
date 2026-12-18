@@ -9,7 +9,8 @@ import {parseLaunchSelection} from '../launch-selection.ts';
 import {CAREER_RULES} from '../career-finance.ts';
 import {nycCorridorLayout,nycSixLayout,NYC_CORRIDOR_COST} from '../nyc-corridor.ts';
 import {loadDraft,normalizeLayout,normalizeProgress,saveDraft} from '../scenario-storage.ts';
-import {fleetSize,MAX_FLEET} from '../service-fleet.ts';
+import {departureInterval,fleetSize,MAX_FLEET} from '../service-fleet.ts';
+import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {BlueprintMemory} from '../blueprint-memory.ts';
 import {prepareTrackAlignment,reviewTrackBlueprint} from '../track-blueprint.ts';
 import {createWaterSurvey} from '../water-survey.ts';
@@ -106,6 +107,14 @@ const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNe
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text)||
     ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText()==='ROUTE_COLORS'))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
+const intervalControl='select[aria-label="Departure interval"]';
+const intervalBinding=(()=>{
+    const start=app.indexOf('        const intervalPicker=');
+    const end=app.indexOf('        for (const btn of container.querySelectorAll<HTMLButtonElement>',start);
+    assert.ok(start>=0&&end>start);
+    return ts.transpile('function mountTestInterval(container,line,currentService,displayedRevision){'+app.slice(start,end)+'}',
+        {target:ts.ScriptTarget.ES2022});
+})();
 const nyc=NYC+CAREER;
 async function screen({progress,network=EMPTY,packaged=true,city='new-york',writable=false}={}){
     const isNyc=city==='new-york';
@@ -698,6 +707,65 @@ for(const [city,fixture] of Object.entries(trackCases)){
             const durable=f.readSave();
             assert.deepEqual(structuredClone(durable.layout.lines.at(-1).geometry.coordinates),coords);
         }
+    });
+}
+
+for(const [city,fixture] of Object.entries(trackCases))for(const action of ['Track','Stop']){
+    test(city+' mounted Career Departures restores the active value while '+action+' checkout is pending',async()=>{
+        const quote=action==='Track'?baseCareerQuote(city,fixture.coords):stationCost;
+        const f=await screen({city,writable:true,network:fixture.network(),
+            progress:{simTime:OPENING,budget:usd(quote-fixture.netToBill-.01)}});
+        const c=f.ctx,line=c.lines.features[0],active=String(line.properties.interval);
+        assert.equal(active,city==='bangkok'?'240':'360');
+        c.setPlaying(true);f.tick(74);c.setPlaying(false);f.drain();
+        f.addTrain();
+        if(action==='Track')assert.equal(readyCareerTrack(f,city,fixture.coords),quote);
+        c.setPlaying(true);
+        const bill=f.live.run(1);
+        assert.equal(bill.simTime,26100);assert.equal(bill.budget,quote-.01);
+        c.setPlaying(false); // Keep the genuine bill and rejection queued in front of the app.
+        const count=f.packets.length,writes=f.writes.length;
+        if(action==='Track')c.handleFinishLineClick({currentTarget:c.quickFinish});else stage(f);
+        const reply=f.live.outbox.findLast(p=>p.type===(action==='Track'?trackResult:stopResult));
+        assert.equal(reply.payload.result,'funds');
+        assert.equal(reply.payload.availableCents,quote*100-1);
+        c.setMode('none','workspace');
+        c.leftPanelMode='route-details';
+        c.selectedLineId=line.id;
+        c.showPanel(true);
+        const node={value:active,disabled:false,isConnected:true},retired={...node};
+        let mounted=retired;
+        const container={querySelector:selector=>selector===intervalControl?mounted:null};
+        Object.assign(c,{routeDetailsPanel:container,departureInterval,serviceScheduleFeedback:createServiceScheduleFeedback()});
+        vm.runInContext(intervalBinding,c);
+        const current=()=>c.lines.features.find(f=>f.id===c.selectedLineId);
+        c.mountTestInterval(container,line,current,c.simulationRevision);
+        mounted=node;retired.isConnected=false;
+        c.mountTestInterval(container,line,current,c.simulationRevision);
+        retired.value='300';retired.onchange({currentTarget:retired});
+        assert.equal(retired.value,'300','a stale node is not rewritten');
+        const choose=value=>{node.value=value;node.onchange({currentTarget:node});};
+        c.document.activeElement=node;
+        choose('300');
+        assert.equal(node.value,active,'the blocked choice must not look accepted');
+        assert.equal(c.document.activeElement,node);
+        assert.equal(f.banners.at(-1),action==='Track'?c.CAREER_TRACK_PENDING:c.CAREER_STOP_PENDING);
+        assert.deepEqual(f.packets.slice(count).map(m=>m.type),[action==='Track'?trackCheck:stopCheck]);
+        assert.equal(f.writes.length,writes);
+        assert.equal(String(f.readSave().layout.lines[0].properties.interval),active);
+        f.drain();
+        assert.equal(c.simulationProgress.budget,quote-.01);
+        assert.equal(c.simulationRevision,1);assert.equal(c.lines.features.length,1);assert.equal(c.stations.features.length,6);
+        assert.equal(node.value,active);assert.equal(c.document.activeElement,node);
+        choose('300');
+        assert.equal(node.value,'300');
+        const ack=f.live.outbox.findLast(m=>m.type==='SERVICE_STATE')?.scheduleAck;
+        assert.deepEqual(ack,{id:line.id,request:1,interval:300});
+        assert.deepEqual(f.packets.slice(count+1).map(m=>m.type),['SET_INTERVAL']);
+        assert.equal(f.writes.length,writes+1);
+        assert.equal(f.readSave().layout.lines[0].properties.interval,300);
+        assert.equal(f.readSave().progress.budget,quote-.01);
+        assert.equal(c.document.activeElement,node);
     });
 }
 
