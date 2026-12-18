@@ -5,6 +5,7 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {CityCamera} from '../city-camera.ts';
+import {visibleAtlasRoads} from '../atlas-road-culling.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {speedPath,speedParent,paintSpeedPaths} from '../city-track-render.ts';
 import {atlasInk} from '../atlas-palette.ts';
@@ -54,7 +55,7 @@ function fixture(city,makeLayout,asset){
     const atlas=JSON.parse(gunzipSync(read(asset))),camera=new CityCamera(),w=390,h=740;
     camera.update(coords[Math.floor(coords.length/2)],10700,CITY_PROFILES[city].longitudeScale,0,0,w,h);
     let speeds;
-    const env={ACTIVE_CITY:city,lines,SERVICE_SPEED,trackSpeedColor,paintSpeedPaths,speedPath,atlasInk,darkAtlas:()=>false,
+    const env={ACTIVE_CITY:city,lines,SERVICE_SPEED,trackSpeedColor,paintSpeedPaths,speedPath,atlasInk,visibleAtlasRoads,darkAtlas:()=>false,
         map:{getSource:()=>({})},speedToggle:{checked:true},updateDataSource(id,data){assert.equal(id,'lines-speed');speeds=data.features;}};
     vm.runInNewContext(code,env);env.refreshTrackSpeeds();
     const paint=recorder(),backdrop=recorder();
@@ -167,7 +168,7 @@ for(const [city,getLayout,asset] of [
     lines.features.push({...parent,id:2,properties:{...parent.properties,id:2,sharedWith:1,color:'#C44E25'}});
     const atlas=JSON.parse(gunzipSync(read(asset))),camera=new CityCamera();
     let speeds;
-    const env={ACTIVE_CITY:city,lines,SERVICE_SPEED,trackSpeedColor,paintSpeedPaths,speedPath,atlasInk,darkAtlas:()=>false,
+    const env={ACTIVE_CITY:city,lines,SERVICE_SPEED,trackSpeedColor,paintSpeedPaths,speedPath,atlasInk,visibleAtlasRoads,darkAtlas:()=>false,
         map:{getSource:()=>({})},speedToggle:{checked:true},updateDataSource(id,data){assert.equal(id,'lines-speed');speeds=data.features;}};
     vm.runInNewContext(code,env);env.refreshTrackSpeeds();
     const before=JSON.stringify(speeds);

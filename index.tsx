@@ -513,8 +513,9 @@ function updateCostDisplay() {
         const roofFlags=review.conflicts.filter(c=>c.clearance==='rail-at-or-below-reported-roof').length;
         const roofNote=roofFlags?' At '+roofFlags+' crossed footprint'+(roofFlags===1?'':'s')+
             ', planned rail is at or below the reported roof height. Modeled comparison, not an engineering clearance check.':'';
-        notes.textContent=hasLine?surveyCaption(q)+(q.crossing.wetMeters?' '+Math.round(q.crossing.wetMeters)+' m of mapped water crossed.':'')+
-            waterCoverage+roofNote:
+        const wet=q.crossing.wetMeters;
+        const knownWet=wet>0?(wet<1?' Less than 1 m of mapped water crossed.':' '+Math.round(wet)+' m of mapped water crossed.'):'';
+        notes.textContent=hasLine?surveyCaption(q)+knownWet+waterCoverage+roofNote:
             'Only placed points are billed. The cursor is a guide.';
     }
     const guidance=trackGuidance({points:drawingLinePoints.length,geometryIssue:alignment.problems[0],
@@ -548,6 +549,9 @@ function updateCostDisplay() {
                 ?' This track connects '+(stops===0?'no stops':'one stop')+'. Trains need two stops on this track.'
                 :closedStationTrackHint(alignment.coordinates);
         }
+        if(RUSH_MODE&&guidance.reason==='ready'&&!trackLayoutAtLimit()&&simulationWorker&&
+            uiContainer.dataset.mapReady==='true'&&typeof map?.getSource?.('lines')?.setData==='function')
+            instructions+=' During an attempt, Finish restarts Rush Hour at 07:00, even if paused.';
         if(modeHint&&modeHint.textContent!==instructions)modeHint.textContent=instructions;
         if(mapHint&&mapHint.textContent!==instructions)mapHint.textContent=instructions;
     }
@@ -804,18 +808,21 @@ function bangkokDemoBuildCost(){
     return demoCoordinates.length*STATION_BUILD_COST+
         demoCoordinates.slice(1).reduce((sum,point,i)=>sum+turfDistance(demoCoordinates[i],point)*5000,0);
 }
-function fitCompactBangkokOpening(scene:SchematicMap,points:number[][],maxZoom:number):boolean{
+function fitCompactBangkokOpening(scene:SchematicMap,points:number[][],maxZoom:number,northUp=false,inspector?:DOMRect):boolean{
     const frame=scene.getCanvas().getBoundingClientRect();
     const dock=uiContainer.querySelector('.transit-dock')?.getBoundingClientRect();
     const masthead=uiContainer.querySelector('.subway-masthead')?.getBoundingClientRect();
     const utilities=uiContainer.querySelector('.ap-utilities')?.getBoundingClientRect();
     if(!dock?.width||!dock.height||dock.right<=frame.left||dock.left>=frame.right||
         !masthead?.width||!masthead.height||!utilities?.width||!utilities.height)return false;
-    const padding={left:Math.max(28,masthead.left-frame.left+15),right:Math.max(57,frame.right-utilities.right+15),
-        top:Math.max(78,Math.max(masthead.bottom,utilities.bottom)-frame.top+22),bottom:Math.max(12,frame.bottom-dock.top+12)};
+    const panel=inspector?serviceFitInsets(frame,inspector):null;
+    if(inspector&&!panel)return false;
+    const padding={left:Math.max(28,masthead.left-frame.left+15,panel?.left??0),right:Math.max(57,frame.right-utilities.right+15,panel?.right??0),
+        top:Math.max(78,Math.max(masthead.bottom,utilities.bottom)-frame.top+22,panel?.top??0),
+        bottom:Math.max(12,frame.bottom-dock.top+12,panel?.bottom??0)};
     if(![frame.width,frame.height,padding.left,padding.right,padding.top,padding.bottom].every(Number.isFinite)||
         frame.width-padding.left-padding.right<64||frame.height-padding.top-padding.bottom<64)return false;
-    return scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2);
+    return scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2,null,northUp);
 }
 function startDemo(express=false) {
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
@@ -1090,15 +1097,19 @@ function fitCityCorridor(){
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:panelOpen?(leftPanelContainer?.offsetWidth||285)+45:80,right:125},duration:0});
 }
-function fitServiceOnMap(){
-    if(!map?.getCanvas)return;
+function fitServiceOnMap(stage:'activation'|'fit'='fit'){
+    if(!map?.getCanvas)return false;
     const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
-    if(status)delete status.dataset.fitTracksHidden;
     // A starting Street map cannot retain Fit over the pending renderer handoff.
     if(!(map instanceof SchematicMap)&&uiContainer.dataset.mapReady!=='true'){
-        if(status)status.textContent='Fit didn’t run during the map switch. Try again when the map is ready.';
-        return;
+        if(status){
+            delete status.dataset.fitTracksHidden;
+            status.textContent='Fit didn’t run during the map switch. Try again when the map is ready.';
+        }
+        return false;
     }
+    if(stage==='activation')return true;
+    if(status)delete status.dataset.fitTracksHidden;
     const geometry=serviceFitGeometry(lines.features,selectedLineId);
     const padding=serviceFitInsets(map.getCanvas().getBoundingClientRect(),panelOpen?leftPanelContainer.getBoundingClientRect():null);
     const noSpace='Not enough map space to fit the whole route. Close the inspector to explore, or resize or rotate the map and try again.';
@@ -1518,15 +1529,26 @@ const atlasLabels={
         return line?{name:serviceName(line),badge:mappedRouteBadge(line)??String(line.id),color:String(line.properties.color??'#70869e')}:null;
     }
 };
+let selectedReadyQueue:{revision:number;at:number;lineId:number|string;count?:number}|undefined;
+function renderSelectedReadyQueue(){
+    if(CAREER_MODE||RUSH_MODE||ARL_MODE||!panelOpen||leftPanelMode!=='route-details')return;
+    const node=routeDetailsPanel?.querySelector<HTMLElement>('[data-service-ready]');
+    if(!node)return;
+    const own=selectedReadyQueue;
+    const count=own?.revision===simulationRevision&&own.at===simulationProgress.simTime&&own.lineId===selectedLineId?own.count:undefined;
+    const text=count===undefined?'—':formatNumber(count);
+    if(node.textContent!==text)node.textContent=text;
+}
 function watchInspector(){
     if(!simulationWorker)return;
     const view=panelOpen?leftPanelMode:null;
     const payload=view==='station-details'?{stationId:selectedStationId}:view==='route-details'?{lineId:selectedLineId}:{};
     const key=JSON.stringify(payload);
     if(key===inspectorWatch)return;
-    inspectorWatch=key;inspectorTelemetry=null;
+    inspectorWatch=key;inspectorTelemetry=null;selectedReadyQueue=undefined;
     simulationWorker.postMessage({type:'WATCH_INSPECTOR',payload});
     if(panelOpen&&leftPanelMode==='station-details')renderLiveInspector();
+    else if(panelOpen&&leftPanelMode==='route-details')renderSelectedReadyQueue();
 }
 function renderLiveInspector(){
     const at=inspectorTelemetry?.at??simulationProgress.simTime;
@@ -1538,6 +1560,7 @@ function renderLiveInspector(){
         const ended=ARL_MODE&&arlState.done?'Replay ended':RUSH_MODE&&rushState.done?'Rush Hour ended':undefined;
         if(target)stationLive(target,current,at,atlasLabels,ended);
     }else if(leftPanelMode==='route-details'){
+        renderSelectedReadyQueue();
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
         const currentObservation=inspectorTelemetry?.revision===simulationRevision;
         if(target){
@@ -1634,7 +1657,8 @@ function renderStationDetails(){
         return;
     }
     // Rebuild service membership on layout edits, not every simulation tick.
-    const sig=JSON.stringify([simulationRevision,station.id,station.properties.name]);
+    const revision=simulationRevision;
+    const sig=JSON.stringify([revision,station.id,station.properties.name]);
     if(sig!==stationSignature){
         const stopIndex=serviceStopIndex();
         const routes=lines.features.flatMap(line=>{
@@ -1672,10 +1696,17 @@ function renderStationDetails(){
           <button type="button" class="sf-plan">Plan a trip from here</button>`;
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=event=>{
             const near=nearby[Number(btn.dataset.nearbyStation)]?.x;
-            if(near?.id===undefined||!map?.getSource('stations'))return;
-            const ownsFocus=event.isTrusted&&event.detail===0&&event.currentTarget===btn&&
-                panelOpen&&leftPanelMode==='station-details'&&selectedStationId===station.id&&
-                document.activeElement===btn&&visibleLayerControl(btn)&&getComputedStyle(btn).visibility==='visible';
+            const renderer=map;
+            if(near?.id===undefined||!renderer||ordinaryResetComplete||!panelOpen||leftPanelMode!=='station-details'||
+                selectedStationId!==station.id||revision!==simulationRevision||!stations.features.includes(station)||
+                !stations.features.includes(near)||!stationDetailsPanel.contains(btn)||!event?.isTrusted||event.currentTarget!==btn||
+                !visibleLayerControl(btn)||getComputedStyle(btn).visibility!=='visible'||
+                document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
+            // An installed Street style may not have its station source yet. Keep the
+            // current model selection; renderer setup will paint it on the ready owner.
+            if(!renderer.getSource('stations')&&(ARL_MODE||RUSH_MODE||renderer instanceof SchematicMap||
+                !simulationWorker||!renderer.getCanvas().isConnected))return;
+            const ownsFocus=event.detail===0&&document.activeElement===btn;
             selectStationForInspection(near.id);
             watchInspector();renderStationDetails();stationDetailsPanel.scrollTop=0;
             const active=document.activeElement;
@@ -3521,6 +3552,10 @@ function fitArlOpeningMap(scene:typeof map){
     const eligible=!arlMapOpened&&!pendingMapView&&phone&&scene instanceof SchematicMap&&
         panelOpen&&leftPanelMode==='construction'&&!isPlaying&&simulationProgress.simTime===ARL_START;
     arlMapOpened=true;
+    if(scene instanceof SchematicMap){
+        const source=scene.getSource('lines'),canvas=scene.getCanvas();
+        if(source)scene.onOwnedKeyboardHome=()=>resetArlCorridorFromHome(scene,canvas,source);
+    }
     const openingView=eligible?captureMapView(scene):null;
     scene.fitBounds(bounds,{padding,duration:0});
     if(!openingView||scene!==map||!sameHandoffCamera(openingView,captureMapView(scene)))return;
@@ -3541,14 +3576,39 @@ function revealArlOpeningAfterRun(opening:ArlOpeningCamera){
         scene.getSource('lines')!==source||simulationRevision!==revision||route!==lines.features[0]||
         stops!==stations.features||!sameHandoffCamera(view,captureMapView(scene))||
         document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])'))return;
+    fitArlCorridor(route,stops,points=>fitCompactBangkokOpening(scene,points,15));
+}
+
+function resetArlCorridorFromHome(scene:SchematicMap,canvas:HTMLCanvasElement,source:NonNullable<ReturnType<SchematicMap['getSource']>>){
+    if(!ARL_MODE||ordinaryResetComplete||uiContainer.dataset.mapReady!=='true'||scene!==map||
+        scene.getCanvas()!==canvas||scene.getSource('lines')!==source||source.data!==lines||
+        scene.getSource('stations')?.data!==stations||!visibleLayerControl(canvas)||getComputedStyle(canvas).visibility!=='visible'||
+        leftPanelContainer.hidden===panelOpen||leftPanelContainer.inert===panelOpen||
+        document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])'))return;
+    const route=lines.features[0];
+    if(!route||lines.features.length!==1||stations.features.length!==8)return;
+    const inspector=panelOpen?leftPanelContainer.getBoundingClientRect():undefined;
+    if(matchMedia('(max-width:700px)').matches){
+        fitArlCorridor(route,stations.features,points=>fitCompactBangkokOpening(scene,points,15,true,inspector));
+    }else{
+        const frame=canvas.getBoundingClientRect(),measured=inspector?serviceFitInsets(frame,inspector):null;
+        if(inspector&&!measured)return;
+        const padding={top:Math.max(95,measured?.top??0),bottom:Math.max(110,measured?.bottom??0),
+            left:Math.max(inspector?355:28,measured?.left??0),right:Math.max(72,measured?.right??0)};
+        fitArlCorridor(route,stations.features,points=>
+            scene.fitRoutePath(points,padding,15,(points[0][1]+points[points.length-1][1])/2,null,true));
+    }
+}
+
+function fitArlCorridor(route:Feature<LineString>,stops:Feature<Point>[],fit:(points:number[][])=>boolean){
     const points=route.geometry.coordinates;
-    if(fitCompactBangkokOpening(scene,points,15))return;
+    if(fit(points))return;
     // A narrow canvas cannot always hold the entire route at the current minimum zoom.
     // Frame the opening section through the fourth real stop, without implying the airport is in view.
     const first=stops[0]?.geometry.coordinates,fourth=stops[3]?.geometry.coordinates;
     if(!first||!fourth||points[0]?.[0]!==first[0]||points[0]?.[1]!==first[1])return;
     const end=points.findIndex(point=>point[0]===fourth[0]&&point[1]===fourth[1]);
-    if(end>0)fitCompactBangkokOpening(scene,points.slice(0,end+1),15);
+    if(end>0)fit(points.slice(0,end+1));
 }
 
 function renderArl(){
@@ -4018,7 +4078,8 @@ function renderRouteDetailsPanel() {
             </div>
             <button type="button" data-map-ridership aria-pressed="${mapRidership}">${mapRidership?'Hide ridership map':'Show ridership map'}</button>
             <div class="list-item total"><span title="Counts each ride leg on this line when its trip completes.">Legs on this line from trips completed today</span><strong data-line-riders></strong></div>
-            <h4 data-queues-heading tabindex="-1">Station queues</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
+            ${ordinarySandbox?'<div class="list-item"><span title="Riders ready to board this service next, in either direction; walking transfers are not counted.">Ready for this service</span><strong data-service-ready>—</strong></div>':''}
+            <h4 data-queues-heading tabindex="-1">${ordinarySandbox?'Station queues · all services':'Station queues'}</h4><div class="list-container" data-queues></div><div data-observed-route class="ai-observed"></div>` : ''}
         `;
         const back=container.querySelector<HTMLButtonElement>('[data-station-return]');
         if(back)back.onclick=()=>{
@@ -4163,6 +4224,8 @@ function renderRouteDetailsPanel() {
     const fit=container.querySelector<HTMLButtonElement>('[data-fit-city]');
     if(fit)fit.onclick=()=>{
         if(!panelOpen||leftPanelMode!=='route-details'||!fit.isConnected)return;
+        // Judge availability when pressed, before a style load or fallback can win the frame.
+        if(!fitServiceOnMap('activation'))return;
         const route=selectedLineId,revision=simulationRevision,context=stationService;
         requestAnimationFrame(()=>{
             // A queued click owns this visible Service control, not whatever
@@ -6227,6 +6290,14 @@ function initSimulationWorker() {
                 payload.line?.id===previousServiceTick.scope.lineId&&sameServiceRenderScope(previousServiceTick.scope)&&
                 previousServiceTick.target.isConnected&&routeDetailsPanel.querySelector('[data-observed-route]')===previousServiceTick.target;
             inspectorTelemetry=payload as InspectorTelemetry;
+            const ownsReady=owner===simulationWorker&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&
+                panelOpen&&leftPanelMode==='route-details'&&selectedLineId!==null&&
+                payload.station===null&&payload.line?.id===selectedLineId&&payload.at===simulationProgress.simTime;
+            if(ownsReady){
+                const count=payload.line.readyForService;
+                selectedReadyQueue={revision:payload.revision,at:payload.at,lineId:selectedLineId,
+                    count:Number.isSafeInteger(count)&&count>=0&&count<=16_384?count:undefined};
+            }
             if(panelOpen&&leftPanelMode==='route-details'&&!rerenderLiveOnly)renderRouteDetailsPanel();else renderLiveInspector();
         } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
             const status=document.querySelector('[data-nyc-jobs]');

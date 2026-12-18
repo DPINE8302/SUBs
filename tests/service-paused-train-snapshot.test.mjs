@@ -42,7 +42,7 @@ function fixture(city,layout,width,{opening=25200,nycUnavailable=false}={}){
     const button={id:'Departures'};
     let writes=0,lastHtml='';
     const target={dataset:{},set innerHTML(v){writes++;lastHtml=v;},get innerHTML(){return lastHtml;}, ownerDocument:{activeElement:button}};
-    const ctx={RUSH_MODE:false,ARL_MODE:false,connectedTrackCount,lines:{features:layout.lines},stations:{features:layout.stations},
+    const ctx={RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,selectedReadyQueue:undefined,renderSelectedReadyQueue:noop,connectedTrackCount,lines:{features:layout.lines},stations:{features:layout.stations},
         leftPanelMode:'route-details',panelOpen:true,selectedLineId:layout.lines[0].id,selectedStationId:null,simulationRevision:1,
         inspectorWatch:'',inspectorTelemetry:null,previousServiceTick:undefined,simulationProgress:{simTime:opening},isPlaying:false,
         routeDetailsPanel:{querySelector:s=>s==='[data-observed-route]'?target:null},stationDetailsPanel:null,
@@ -59,7 +59,7 @@ function fixture(city,layout,width,{opening=25200,nycUnavailable=false}={}){
     };
     vm.createContext(ctx);
     compile(['watchInspector','showPanel','setPlaying'].map(extract).join('\n')+'\n'+extract('renderLiveInspector')+
-       '\nfunction receive(type,payload){if(false){'+body+'}}\n').runInContext(ctx);
+       '\nfunction receive(type,payload){const owner=simulationWorker;if(false){'+body+'}}\n').runInContext(ctx);
     const deliver=packet=>{ctx.receive('INSPECTOR_TELEMETRY',packet);};
     function flush(){for(const packet of inspects.splice(0))deliver(packet);}
     function render(){

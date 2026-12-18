@@ -37,7 +37,7 @@ part(renderer,'    setLayoutProperty(','    private draw(){'),
 'const map=new SchematicMap();let selectedLineId=layout.lines[0].id,lines={features:layout.lines},panelOpen=true,leftPanelMode="route-details",mapRidership=false;',
 'for(const id of ["lines-main","lines-glow","lines-depth","lines-speed","stations-points","station-selected","station-names","stations-halo","station-queues","trains-layer","demand-bubbles","mapped-buildings"]){map.layers.set(id,{id,source:id.startsWith("lines")?id==="lines-speed"?"lines-speed":"lines":"stations",layout:{visibility:"visible"}});}',
 'map.setFeatureState({source:"lines",id:selectedLineId},{selected:true});',
-part(app,'function fitServiceOnMap(){','function setStarterPreview('),
+part(app,'function fitServiceOnMap(','function setStarterPreview('),
 part(app,'function updateRidershipVisibility(){','function addPlaybackControls('),
 'globalThis.probe={map,fitServiceOnMap,handleLayerToggle,id:()=>selectedLineId};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});

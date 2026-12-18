@@ -120,7 +120,7 @@ function setup(layout,city,width,{detail=0,trusted=true,focusChange='stay',hidde
    serviceName:l=>'Line '+l.id, mappedRouteBadge:l=>city==='NYC'?'L':null, nycLayoutInterchanges:()=>({transfers:()=>[]}), samePoint:(a,b)=>a[0]===b[0]&&a[1]===b[1],
    confirmedServiceRevision:1,serviceCounts:{},lineRidership:{},isPlaying:false,rushStarted:false,TRAIN_PURCHASE:18e6,TRAIN_CREW_PER_HOUR,MAX_FLEET,
    inspectorTelemetry:null,terminalSummary:()=>'',watchInspector:()=>watch.push([ctx.selectedStationId,ctx.selectedLineId]),updateRidershipVisibility:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,
-   renderFareComparison:noop,renderSandboxFareSaveFailure:noop,currentStationQueues:()=>counts,renderLiveInspector:noop,updateFundingDisplay:noop,pendingFittedService:null,resumeTripView:noop,setMode:noop,
+   renderFareComparison:noop,renderSandboxFareSaveFailure:noop,renderSelectedReadyQueue:noop,currentStationQueues:()=>counts,renderLiveInspector:noop,updateFundingDisplay:noop,pendingFittedService:null,resumeTripView:noop,setMode:noop,
    fleetSize,departureInterval,estimatedHeadway,formatJourneyTime:String,serviceScheduleFeedback:createServiceScheduleFeedback(),sandboxCrewReadout:()=>null,
    updateDataSource:noop, requestAnimationFrame:f=>frames.push(f),matchMedia:q=>({matches:width<=700&&q.includes('max-width')}),
    maplibregl:{LngLatBounds:class {constructor(sw,ne){this.sw=sw;this.ne=ne;}getWest(){return this.sw[0];}getEast(){return this.ne[0];}getSouth(){return this.sw[1];}getNorth(){return this.ne[1];}}}
@@ -349,7 +349,7 @@ test('Queues reveals the named Station queues heading before the first ordinary 
   const first=layout.stations[0];
   for(const counts of [known,null]){
    const f=setup(layout,city,width,{quickJump:{name:'Queues'},counts});
-   assert.match(f.service.markup,/<h4 data-queues-heading tabindex="-1">Station queues<\/h4><div class="list-container" data-queues>/);
+   assert.match(f.service.markup,/<h4 data-queues-heading tabindex="-1">Station queues · all services<\/h4><div class="list-container" data-queues>/);
    const heading=f.service.querySelector('[data-queues-heading]'),list=f.service.querySelector('[data-queues]');
    assert.equal(f.active,heading);
    assert.equal(f.focus.length,1);assert.equal(f.focus[0][2].preventScroll,true);

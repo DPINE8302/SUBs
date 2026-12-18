@@ -34,7 +34,7 @@ export function corridorHitRadius(corridor:ReturnType<typeof corridorMetrics>,to
     return corridor.halfWidth+(touch?11:6);
 }
 export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords:Pair[],color:string,count:number|string,shared:boolean,selected:boolean,night:boolean,
-                              frameSamples?:SharedCorridorSamples){
+                              frameSamples?:SharedCorridorSamples,backingOnly=false){
     if(!coords||coords.length<2)return;
     const {paintTracks,step,size,center:mid,halfWidth}=corridorMetrics(cam.s,count,shared);
     // A route can need a selection halo, casing and four rails. They share one projection.
@@ -46,6 +46,10 @@ export function paintCorridor(ctx:CanvasRenderingContext2D,cam:CityCamera,coords
         for(let i=0;i<samples.length;i++){const p=samples[i],x=p.x+p.normalX*offset,y=p.y+p.normalY*offset;i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
         ctx.strokeStyle=col;ctx.lineWidth=width;ctx.stroke();
     };
+    if(backingOnly){
+        // Add .75px on each edge, leaving space between the two shared corridor bands.
+        trace(halfWidth*2+1.5,'#183120',mid);return;
+    }
     // Two distinct edges remain legible against basemap details and beneath multiple rails.
     if(selected)trace(halfWidth*2+6.4,night?'#a9eed3':'#145746',mid);
     trace(halfWidth*2,night?'#15191ed9':'#faf8f5cd',mid);

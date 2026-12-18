@@ -40,7 +40,7 @@ function fixture(city,layout){
     const sources=new Map([['drawing-guide',{data:fc([])}],['stations',{data:fc(layout.stations)}],['lines',{setData(){}}]]);
     const effects=[],paid=[],survey=[],canvas={style:{}},handlePicker=get('[data-draft-handle]');
     const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,indexTrackStops,connectedStopCount,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
-        NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
+        NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,simulationWorker:undefined,nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
         mode:'draw-track',mapGeneration:1,uiContainer:{dataset:{mapReady:'true'}},leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
         constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),stationsToggle:{checked:true},tracksToggle:{checked:true},lines:fc([]),SNAP_THRESHOLD:15,
@@ -283,5 +283,34 @@ test(city+' paid Track gives exact ready zero/one-stop guidance without blocking
         f.fx.handleFinishLineClick();
         assert.deepEqual(f.paid,[amount]);assert.deepEqual(f.effects.filter(x=>x[0]==='network'),[['network',true,true]]);
         assert.equal(connectedStopCount(f.ctx.stations.features,f.ctx.lines.features[0]),count);
+    }
+});
+
+test('a payable current Rush Track explains the conditional restart without changing quote or eligibility',()=>{
+    const note=' During an attempt, Finish restarts Rush Hour at 07:00, even if paused.';
+    for(const state of ['setup','running','paused','result','sandbox','historical','short','pending','blocked water','capped','missing worker','loading map','retired lines']){
+        const board=blueCorridorLayout();
+        const f=fixture('bangkok',state==='capped'?atSavedCap(board,1000):board);
+        f.ctx.drawingLinePoints=[board.stations[0].geometry.coordinates,board.stations[2].geometry.coordinates];
+        f.ctx.RUSH_MODE=state!=='sandbox'&&state!=='historical';f.ctx.ARL_MODE=state==='historical';
+        f.ctx.rushStarted=['running','paused','result'].includes(state);
+        f.ctx.isPlaying=state==='running';f.ctx.rushState={done:state==='result'};
+        f.ctx.simulationWorker=state==='missing worker'?undefined:{postMessage(){assert.fail('quote must not send a message');}};
+        if(state==='short')f.ctx.simulationProgress.budget=0;
+        if(state==='pending')f.ctx.constructionSurvey.get=()=> 'pending';
+        if(state==='blocked water'){
+            f.ctx.drawingLinePoints=[[100.496,13.747],[100.574,13.746]];
+            f.ctx.buildMethod='cut-and-cover';f.ctx.elevation=0;
+        }
+        if(state==='loading map')f.ctx.uiContainer.dataset.mapReady='false';
+        if(state==='retired lines')f.sources.delete('lines');
+        f.fx.updateCostDisplay();
+        const expected=['setup','running','paused','result'].includes(state);
+        assert.equal(f.status().includes(note),expected,state);
+        assert.equal(f.ctx.modeHint.textContent,f.status(),state);
+        assert.deepEqual(f.paid,[],state);
+        assert.equal(f.effects.filter(e=>e[0]==='network').length,0,state);
+        if(expected)assert.ok(Number(f.price())>0&&f.ready(),state);
+        if(['short','pending','blocked water'].includes(state))assert.equal(f.ready(),false,state);
     }
 });

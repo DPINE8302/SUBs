@@ -120,7 +120,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,
         map:{getSource:()=>true,getLayer:()=>true,getCanvas:()=>canvas},
-        simulationWorker:{postMessage:message=>worker.push(message)},inspectorWatch:'',inspectorTelemetry:null,
+        simulationWorker:{postMessage:message=>worker.push(message)},inspectorWatch:'',inspectorTelemetry:null,selectedReadyQueue:undefined,renderSelectedReadyQueue:noop,
         updateRidershipVisibility:noop,closeMapLayers:noop,
         eraseCohortOverlay:noop,clearStationService:()=>false,selectStationForInspection:noop,setSelectedLine:noop,resumeTripView:noop,
         hideTripMap:noop,renderRouteDetailsPanel:noop,renderStationDetails:noop,updateDraftOptionsToggle:noop,draftOptionsOpen:()=>false,

@@ -9,7 +9,9 @@ export type DepartureEstimate={trainId:number;lineId:InspectId;toward:InspectId;
 export type HeldDeparture={trainId:number;lineId:InspectId;toward:InspectId;heldAt:InspectId};
 export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number};
 export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];heldDepartures?:HeldDeparture[];waiting:number;waitingTransfers:number};
-export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[]};
+export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[];
+    /** Complete ready next-leg bookings for this service, omitted when not observed. */
+    readyForService?:number};
 export type InspectorSnapshot={revision:number;at:number;day:number;station:StationInspect|null;line:LineInspect|null};
 export type InspectorWatch={stationId?:InspectId|null;lineId?:InspectId|null};
 const zero=():FlowCounts=>({boarded:0,alighted:0,denied:0,transfersBoarded:0,transferWaitSeconds:0});

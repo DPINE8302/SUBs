@@ -300,6 +300,9 @@ let lastFleetRequest=0;
 let lastCareerStopRequest=0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
+const MAX_SELECTED_QUEUE_SCAN=16_384;
+let observedQueueRevision=-1,observedQueueTime=-1;
+const selectedQueueMemo=new Map<SimLine,number|undefined>();
 let hasProcessedTick=false;
 const initialFormations=new WeakSet<SimLine>();
 const inspector=new InspectorTelemetry();
@@ -448,6 +451,7 @@ self.onmessage = (e) => {
         case 'RESTORE_PROGRESS':
             if (simulationInterval) break;
             removalStamp=null;
+            observedQueueRevision=-1;selectedQueueMemo.clear();
             if (Number.isFinite(payload?.simTime) && payload.simTime >= 0) {
                 if(simTime!==payload.simTime){
                     inspector.reset(payload.simTime);
@@ -835,6 +839,7 @@ function buildCareerStop(command:CareerStopCommand|undefined){
 
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false,
     previousImportEnvelopes?:Map<string,ImportRailEnvelope>,unusedAddition?:RetainedStationSamples) {
+    observedQueueRevision=-1;selectedQueueMemo.clear();
     clearJourneyCache();
     nycAccessCache.clear();
     // Do not compute with old served anchors if the active pack switches during rebuild.
@@ -1070,6 +1075,7 @@ function simulationTick() {
     Object.keys(stationQueues).forEach(id => {
         queueSizes[id] = stationQueues[id].reduce((count,p)=>count+Number(p.readyAt<=simTime),0);
     });
+    observedQueueRevision=revision;observedQueueTime=simTime;selectedQueueMemo.clear();
 
     // Only publish a completed negative bound for this actual topology and active pack.
     const maxSampleAccessStops=nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&nycDemandState==='ready'&&
@@ -1129,6 +1135,26 @@ function upcomingAt(station:SimStation){
         {tick:TICK_SECONDS,dwell:BASE_DWELL_TIME,maxSpeed:MAX_TRAIN_SPEED,acceleration:TRAIN_ACCELERATION},hideEta);
     return {upcoming,...(heldDepartures.length?{heldDepartures}:{})};
 }
+function selectedServiceReady(line:SimLine){
+    if(observedQueueRevision!==revision||observedQueueTime!==simTime||
+        line.stationDistances.length<2||line.stationDistances.length>500||!Number.isFinite(line.length)||line.length<=0)return undefined;
+    if(selectedQueueMemo.has(line))return selectedQueueMemo.get(line);
+    selectedQueueMemo.set(line,undefined);
+    let checked=0,ready=0;
+    // Transfer arrivals can exceed the initial intake cap. Preflight every
+    // queue length before reading riders; neither truncation nor zero is an observation.
+    for(const {id} of line.stationDistances){
+        const queue=stationQueues[id];
+        if(!queue||(checked+=queue.length)>MAX_SELECTED_QUEUE_SCAN)return undefined;
+    }
+    for(const {id} of line.stationDistances)for(const rider of stationQueues[id]){
+        if(!(rider.readyAt<=simTime))continue;
+        const next=rider.route?.legs[rider.currentLegIndex];
+        if(next?.lineId===line.id&&next.fromStationId===id)ready++;
+    }
+    selectedQueueMemo.set(line,ready);
+    return ready;
+}
 function publishInspector(force=false){
     const {stationId,lineId}=inspectorWatch;
     if(!force&&stationId==null&&lineId==null)return;
@@ -1137,12 +1163,13 @@ function publishInspector(force=false){
     const queue=s?stationQueues[s.id]??[]:[];
     let waiting=0,waitingTransfers=0;
     for(const p of queue)if(p.readyAt<=simTime){waiting++;if(p.currentLegIndex>0)waitingTransfers++;}
+    const readyForService=l&&stationId==null&&!careerClock&&!rushEnabled&&!arlEnabled?selectedServiceReady(l):undefined;
     const packet:InspectorSnapshot={revision,at:simTime,day:Math.floor(simTime/86400)+1,
         station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
             ...upcomingAt(s)}:null,
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
             id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
-        }))}:null};
+        })),...(readyForService===undefined?{}:{readyForService})}:null};
     publishNetworkObservation({type:'INSPECTOR_TELEMETRY',payload:packet});
 }
 function terminalIndex(train:Train,line:SimLine){

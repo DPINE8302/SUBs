@@ -3,6 +3,7 @@ import {fittedTerminalBottom,mapLabels, stationLabelTarget, type MapLabel, type 
 import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView,type FittedTerminal} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
+import {visibleAtlasRoads} from './atlas-road-culling';
 import {CityVolumes,type CityBuildingFeatures} from './city-volumes';
 import {paintCorridor,paintPlatform,platformFootprint,STATION_DOT_CORE_RADIUS,trackPath,corridorMetrics,corridorHitRadius,speedPath,speedParent,paintSpeedPaths,type SharedCorridorSamples} from './city-track-render';
 import {darkAtlas,atlasInk} from './atlas-palette';
@@ -291,7 +292,10 @@ export class SchematicMap {
             if(e.key==='Home'){
                 e.preventDefault();
                 const [lng,lat]=this.center,{scale,bearing,pitch}=this;
-                this.resetView();
+                if(this.onOwnedKeyboardHome){
+                    if(e.isTrusted&&e.target===this.canvas&&this.canvas.ownerDocument.activeElement===this.canvas)
+                        this.onOwnedKeyboardHome();
+                }else this.resetView();
                 if(this.center[0]!==lng||this.center[1]!==lat||this.scale!==scale||this.bearing!==bearing||this.pitch!==pitch){
                     this.invalidateCapturedTap();this.keyboardChangedSincePaint=true;
                     this.onKeyboardOrbitOrZoom?.();
@@ -326,6 +330,7 @@ export class SchematicMap {
         this.canvas.addEventListener('lostpointercapture',end);
         this.syncCamera();this.draw();
     }
+    onOwnedKeyboardHome?:()=>void;
     onKeyboardPan?:()=>void;
     onKeyboardOrbitOrZoom?:()=>void;
     onWheelZoom?:()=>void;
@@ -488,9 +493,9 @@ export class SchematicMap {
         return {left:c.left-m.left,top:c.top-m.top,right:c.right-m.left,bottom:c.bottom-m.top};
     }
     private serviceFitTouchesCamera(view:NonNullable<ReturnType<typeof fitGroundPoints>>,points:readonly LonLat[],
-            lineId:number|string|null,box:GroundRect):boolean{
+            lineId:number|string|null,box:GroundRect,pitch=this.pitch,bearing=this.bearing):boolean{
         const camera=new CityCamera();
-        camera.update(view.center,view.zoomScale,CITY.longitudeScale,this.pitch,this.bearing,this.canvas.clientWidth,this.canvas.clientHeight);
+        camera.update(view.center,view.zoomScale,CITY.longitudeScale,pitch,bearing,this.canvas.clientWidth,this.canvas.clientHeight);
         const distance=(p:XY)=>Math.hypot(Math.max(box.left-p.x,0,p.x-box.right),Math.max(box.top-p.y,0,p.y-box.bottom));
         const corners=[{x:box.left,y:box.top},{x:box.right,y:box.top},{x:box.left,y:box.bottom},{x:box.right,y:box.bottom}];
         const overlapsStroke=(path:XY[],radius:number)=>path.some((b,i)=>{
@@ -536,10 +541,14 @@ export class SchematicMap {
         return false;
     }
     /** Exact rendered track, not a geographic box with four imaginary corners. */
-    fitRoutePath(points:readonly LonLat[],padding:Partial<GroundRect>,maxZoom:number,latitude:number,lineId:number|string|null=null):boolean{
+    fitRoutePath(points:readonly LonLat[],padding:Partial<GroundRect>,maxZoom:number,latitude:number,lineId:number|string|null=null,northUp=false):boolean{
         const rect=this.paddedFitRect(padding);
         if(!rect)return false;
         this.syncCamera();
+        // Solve a requested north-up view before committing it. An obstructed fit must not move the map.
+        const pitch=northUp?0:this.pitch,bearing=northUp?0:this.bearing;
+        const camera=northUp?new CityCamera():this.camera;
+        if(northUp)camera.update(this.center,this.scale,CITY.longitudeScale,pitch,bearing,this.canvas.clientWidth,this.canvas.clientHeight);
         const max=this.fitScaleLimit(maxZoom,latitude);
         // Give terminal captions one line of room at a top corner, without losing
         // a physically possible fit on crowded screens where the margin cannot fit.
@@ -548,12 +557,12 @@ export class SchematicMap {
             const credit=this.credit.getBoundingClientRect(),frame=this.canvas.getBoundingClientRect();
             const nearTop=credit.width>0&&credit.height>0&&credit.top>=frame.top&&credit.top-frame.top<rect.top+24;
             const captionTop=Math.max(MAP_LABEL_TOP+11,nearTop?Math.ceil(credit.bottom-frame.top)+12:0);
-            if(captionTop>rect.top)captionFit=fitGroundPoints(this.camera,points,{...rect,top:captionTop},this.scaleMin,max);
+            if(captionTop>rect.top)captionFit=fitGroundPoints(camera,points,{...rect,top:captionTop},this.scaleMin,max);
         }
-        let result=captionFit??fitGroundPoints(this.camera,points,rect,this.scaleMin,max);
+        let result=captionFit??fitGroundPoints(camera,points,rect,this.scaleMin,max);
         if(!result)return false;
         const blocker=this.compactServiceCameraBlocker();
-        if(blocker&&this.serviceFitTouchesCamera(result,points,lineId,blocker)){
+        if(blocker&&this.serviceFitTouchesCamera(result,points,lineId,blocker,pitch,bearing)){
             // Use the existing fit in the four clear regions. Keep the current
             // camera if none can contain the selected route at an allowed scale.
             const gutter=8;
@@ -566,13 +575,13 @@ export class SchematicMap {
             let clear:typeof result|null=null;
             for(const r of candidates){
                 if(r.right-r.left<64||r.bottom-r.top<64)continue;
-                const fit=fitGroundPoints(this.camera,points,r,this.scaleMin,max);
-                if(fit&&(!clear||fit.zoomScale>clear.zoomScale)&&!this.serviceFitTouchesCamera(fit,points,lineId,blocker))clear=fit;
+                const fit=fitGroundPoints(camera,points,r,this.scaleMin,max);
+                if(fit&&(!clear||fit.zoomScale>clear.zoomScale)&&!this.serviceFitTouchesCamera(fit,points,lineId,blocker,pitch,bearing))clear=fit;
             }
             if(!clear)return false;
             result=clear;
         }
-        this.setSceneView(result);
+        this.setSceneView(northUp?{...result,pitch,bearing}:result);
         this.routeFitTerminals=lineId!==null&&points.length>1?
             {lineId,points:[points[0],points[points.length-1]],camera:this.fittedCameraStamp()}:null;
         return true;
@@ -733,7 +742,7 @@ export class SchematicMap {
             const ctx=this.atlasLayer.getContext('2d');
             if(!ctx)return;
             ctx.setTransform(dpr,0,0,dpr,0,0);ctx.lineJoin='round';ctx.lineCap='round';
-            const apply=(paths:number[][][],paint:string,width=0)=>{
+            const apply=(paths:readonly number[][][],paint:string,width=0)=>{
                 ctx.beginPath();
                 for(const path of paths){
                     path.forEach(([dx,dy],i)=>{
@@ -764,8 +773,10 @@ export class SchematicMap {
                 apply(this.corridor.arterials,night?'#363b40':'#dfddda',1.85);
                 apply(this.corridor.arterials,night?'#4b4d52':'#fffefa',.91);
             }
-            if(this.scale>3300)apply(this.atlas.minor,night?'#343740':'#fcfbf9',.76);
-            apply(this.atlas.road,night?'#363b40':'#dfddda',1.85);apply(this.atlas.road,night?'#4b4d52':'#fffefa',.91);
+            const origin=this.atlas.meta?.originE5??[10045000,1370000];
+            if(this.scale>3300)apply(visibleAtlasRoads(this.atlas.minor,this.camera,origin,w,h,dpr),night?'#343740':'#fcfbf9',.76);
+            const roads=visibleAtlasRoads(this.atlas.road,this.camera,origin,w,h,dpr);
+            apply(roads,night?'#363b40':'#dfddda',1.85);apply(roads,night?'#4b4d52':'#fffefa',.91);
             if(ACTIVE_CITY==='bangkok')apply(this.atlas.water,night?'#132d49':'#a8cfe7');
         }
         target.drawImage(this.atlasLayer,0,0,w,h);
@@ -899,6 +910,18 @@ export class SchematicMap {
                     return this.state(l,f).selected;
                 });
                 if(focus.length)features=features.filter(f=>!this.state(l,f).selected).concat(focus);
+                if(l.id==='lines-depth'&&!night){
+                    // Back every unselected band before any original casing or highlight.
+                    // Reuse those exact projected points in the ordinary paint below.
+                    for(const f of features){
+                        if(f.geometry.type!=='LineString'||this.state(l,f).selected)continue;
+                        const prop=f.properties??{},path=f.geometry.coordinates;
+                        const samples=frameSamples??=new Map();
+                        if(!samples.has(path))samples.set(path,null);
+                        paintCorridor(ctx,this.camera,path,trackElevationColor(prop.elevation),prop.trackCount??2,
+                            !!prop.sharedWith,false,false,samples,true);
+                    }
+                }
             }
             for(const f of features){
                 const prop=f.properties??{}, state=this.state(l,f);

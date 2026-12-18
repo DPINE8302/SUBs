@@ -56,7 +56,7 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
       }},
       matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,pendingBangkokDemand:null,bangkokDemandSequence:0,
       simulationRevision:1,demandDetailsPanel:{},
-      featureStates,states,inspectorWatch:'',inspectorTelemetry:null,renderLiveInspector:()=>{},
+      featureStates,states,inspectorWatch:'',inspectorTelemetry:null,selectedReadyQueue:undefined,renderSelectedReadyQueue:()=>{},renderLiveInspector:()=>{},
       tracksToggle:{checked:tracks},stationsToggle:{checked:stationsOn},demandToggle:{checked:demand},
       setLeftPanelMode:m=>{effects.push(['panel',m]);if(telemetry){ctx.leftPanelMode=m;ctx.panelOpen=true;ctx.p.watchInspector();}},setSelectedLine:id=>effects.push(['route',id]),
       selectStationForInspection:id=>{effects.push(['station',id]);if(telemetry)ctx.p.recordSelection(id);},renderStationDetails:()=>{},

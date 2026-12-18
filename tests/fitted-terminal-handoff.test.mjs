@@ -276,32 +276,52 @@ test('a real route Fit while the public style is fetching still uses the visible
     assert.equal(f.status.textContent,'');
 });
 
-for(const outcome of ['style.load','webglcontextlost'])test('Fit waits for an explicit retry after not-ready Street '+outcome,async()=>{
-    const f=fixture('new-york',-1,true),station=f.layout.stations.find(s=>s.properties.name==='Atlantic Av-Barclays Ctr');
-    f.p.current.jumpTo({center:station.geometry.coordinates.slice(),zoom:15.2,pitch:17,bearing:19});
-    f.p.setSelectedLine(3,true);f.p.selectStationForInspection(station.id);
-    const before=f.p.view,pending=f.p.switchMapRenderer();
-    f.styleReleases.shift()();await pending;
-    const street=f.native.at(-1),unreadyView=f.p.view;
-    assert.strictEqual(f.p.current,street);
-    assert.equal(f.uiContainer.dataset.mapReady,'false');assert.equal(f.fitButton.disabled,false);
-    assert.equal(street.getSource('lines'),undefined);
-    f.fitButton.onclick();f.frames.shift()();
-    assert.equal(street.fitCalls?.length??0,0);
-    assert.deepEqual(f.p.view,unreadyView);
-    const feedback=f.status.textContent;assert.match(feedback,/Fit didn’t run during the map switch/);
-    street.fire(outcome);
-    if(outcome!=='style.load'){street.fire('style.load');street.fire('load');}
-    assert.deepEqual(f.p.view,before);
-    assert.equal(f.p.current.featureState['stations:'+station.id].selected,true);
-    assert.equal(f.p.current.featureState['lines:3'].selected,true);
-    assert.equal(f.ctx.simulationProgress.budget,5e9);
-    assert.equal(f.status.textContent,feedback);
-    assert.equal(f.frames.length,0,'handoff must not queue the old click');
-    f.fitButton.onclick();f.frames.shift()();
-    assert.notDeepEqual(f.p.view,before);
-    assert.equal(f.status.textContent,'');
-    assert.equal(f.p.current.featureState['stations:'+station.id].selected,true);
+for(const outcome of ['style.load','webglcontextlost'])for(const city of ['bangkok','new-york'])
+test(city+' Fit requires a fresh press after not-ready Street '+outcome,async()=>{
+    for(const first of ['frame','renderer']){
+        const f=fixture(city,-1,true),line=city==='bangkok'?1:3;
+        const station=f.layout.stations.find(s=>s.id===(city==='bangkok'?4:19));assert.ok(station);
+        f.p.current.jumpTo({center:station.geometry.coordinates.slice(),zoom:15.2,pitch:17,bearing:19});
+        f.p.setSelectedLine(line,true);f.p.selectStationForInspection(station.id);
+        const before=f.p.view,pending=f.p.switchMapRenderer();
+        f.styleReleases.shift()();await pending;
+        const street=f.native.at(-1),unreadyView=f.p.view;
+        assert.strictEqual(f.p.current,street);
+        assert.equal(f.uiContainer.dataset.mapReady,'false');assert.equal(f.fitButton.disabled,false);
+        assert.equal(street.getSource('lines'),undefined);
+        const priorMessages=f.calls.slice(),drain=()=>{while(f.frames.length)f.frames.shift()();};
+        f.status.dataset.fitTracksHidden='';
+        f.fitButton.onclick();
+        const queued=f.frames.length,feedbackAtPress=f.status.textContent;
+        assert.deepEqual(f.p.view,unreadyView);
+        assert.deepEqual(f.calls,priorMessages);
+        if(first==='frame')drain();
+        street.fire(outcome);
+        assert.deepEqual(f.p.view,before);
+        if(outcome!=='style.load'){
+            street.fire('style.load');street.fire('load');
+            f.p.current.getCanvas().focus();assert.equal(f.key('ArrowRight'),true);
+            assert.notDeepEqual(f.p.view,before,'real Simple movement has chosen a new camera');
+        }
+        const current=f.p.current,keep=f.p.view,paint=f.calls.slice();
+        drain();
+        assert.deepEqual(f.p.view,keep,first+' preserves the ready or newly panned camera');
+        assert.equal(street.fitCalls?.length??0,0);
+        assert.deepEqual(f.calls,paint);
+        assert.equal(queued,0,'a refused click must never wait for the next frame');
+        assert.equal(feedbackAtPress,'Fit didn’t run during the map switch. Try again when the map is ready.');
+        assert.equal(f.status.textContent,feedbackAtPress);
+        assert.equal('fitTracksHidden' in f.status.dataset,false);
+        assert.equal(current.featureState['stations:'+station.id].selected,true);
+        assert.equal(current.featureState['lines:'+line].selected,true);
+        assert.equal(f.ctx.simulationProgress.budget,5e9);
+        f.fitButton.onclick();assert.equal(f.frames.length,1);drain();
+        assert.notDeepEqual(f.p.view,keep);
+        assert.equal(street.fitCalls?.length??0,outcome==='style.load'?1:0);
+        assert.equal(f.status.textContent,'');
+        assert.equal(current.featureState['stations:'+station.id].selected,true);
+        assert.deepEqual(f.calls,paint);
+    }
 });
 
 test('retiring Simple keyboard ownership reaches Street only once it is ready',async()=>{
