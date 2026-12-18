@@ -8,3 +8,9 @@ export type CareerStopReceipt={request:number;baseRevision:number;stationId:numb
     {result:'funds';availableCents:number}|
     {result:'unavailable'}
 );
+
+export type CareerTrackReceipt={request:number;baseRevision:number;lineId:number|string|undefined;costCents:number}&(
+    {result:'accepted';revision:number;progress:{simTime:number;budget:number;careerClock:CareerClock}}|
+    {result:'funds';availableCents:number}|
+    {result:'unavailable'}
+);

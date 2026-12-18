@@ -32,7 +32,7 @@ const keyEnd=app.indexOf('\n    });',keyStart);
 assert.ok(keyStart>0&&keyEnd>keyStart);
 const appKeyboard=app.slice(keyStart,keyEnd+'\n    });'.length);
 const src=ts.transpile([
-    'let ordinaryResetComplete=false,careerStopRequest=0,pendingCareerStop;',
+    'let ordinaryResetComplete=false,careerStopRequest=0,pendingCareerStop,pendingCareerTrack;',
     `const CAREER_STOP_PENDING='Checking construction funds for this station…';`,
     part(app,'const PRACTICE_SITES =','let demoButton:'),
     `const STATION_BUILD_COST=${STATION_BUILD_COST};`,

@@ -109,7 +109,7 @@ async function fixture({store='saved',rush=false,layout=stock,opening=25200,lega
         refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,renderRush:noop,renderArl:noop,
         playBtn:{style:{}},pauseBtn:{style:{}},matchMedia:()=>({matches:false}),
         watchInspector:noop,replaceStationQueueObservation:noop,updateProgressDisplay:noop,updateJourneyAge:noop,invalidateTrip:noop,
-        fareFleetRequest:0,pendingCareerStop:undefined,fleetChangeMessage:'',
+        fareFleetRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,fleetChangeMessage:'',
         storeLayout(){stores.push(store);return store;},
         prepareRush(){ctx.rushStarted=false;ctx.ctxHandlers.updateSimulationNetwork(false);},showErrorBanner:noop,
         setLeftPanelMode(mode){ctx.leftPanelMode=mode;},

@@ -2,7 +2,7 @@ import {createRailTransferBound} from './rail-transfer-bound';
 import {indexTrackStops,nextTrackStopIndex,sampleTrackChainage,walkTrackChainage} from './rail-stop-index';
 import {nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM,samePlatformPoint} from './nyc-interchanges';
 import {curveSpeed,makeSpeedSpans,normalizeSpeedZones,type SpeedSpan} from './rail-speed-zones';
-import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
+import {InspectorTelemetry,estimateDepartures,type AutoDepartureSpace,type HeldDeparture,type InspectorWatch,type InspectorSnapshot} from './inspector-telemetry';
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
 import {indexNycSampleEndpoints,nycSampleAccessUpperBound,NYC_FIRST_SERVICE_MAX_LAYOUT} from './nyc-first-service-access';
@@ -19,7 +19,7 @@ import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import {CAREER_RULES,careerFareCents,postCareerCash,openCareerClock,restoreCareerClock,settleCareer,type CareerClock} from './career-finance';
 import { normalizeFunding, fundArrival } from './city-funding';
-import {STATION_BUILD_COST,STATION_BUILD_COST_CENTS,type CareerStopReceipt} from './career-stop-command';
+import {STATION_BUILD_COST,STATION_BUILD_COST_CENTS,type CareerStopReceipt,type CareerTrackReceipt} from './career-stop-command';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_COHORT,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { RUNNING_BUFFER_M,runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
@@ -151,11 +151,11 @@ async function readNycPack<T>(url:URL):Promise<T>{
         ?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
         :JSON.parse(new TextDecoder().decode(b))) as T;
 }
-// The Career Stop command joins balance and layout before exposing any observation
+// Career construction joins balance and layout before exposing any observation
 // produced by its synchronous topology rebuild. Normal publishers still post immediately.
-let careerStopObservations:unknown[]|undefined;
+let careerBuildObservations:unknown[]|undefined;
 function publishNetworkObservation(packet:unknown){
-    if(careerStopObservations)careerStopObservations.push(packet);
+    if(careerBuildObservations)careerBuildObservations.push(packet);
     else self.postMessage(packet);
 }
 function applyNycDataset(){
@@ -297,7 +297,7 @@ let pace:PlaybackSpeed=1;
 let simTime = 0; // seconds
 let revision = 0;
 let lastFleetRequest=0;
-let lastCareerStopRequest=0;
+let lastCareerStopRequest=0,lastCareerTrackRequest=0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
 const MAX_SELECTED_QUEUE_SCAN=16_384;
@@ -475,6 +475,8 @@ self.onmessage = (e) => {
             break;
         case 'BUILD_CAREER_STOP':
             buildCareerStop(payload);break;
+        case 'BUILD_CAREER_TRACK':
+            buildCareerTrack(payload);break;
         case 'UPDATE_NETWORK': {
             if(preserveAfterUnusedStationRemoval(payload)){
                 revision=payload.revision;
@@ -826,13 +828,54 @@ function buildCareerStop(command:CareerStopCommand|undefined){
         return;
     }
     const observations:unknown[]=[];
-    careerStopObservations=observations;
+    careerBuildObservations=observations;
     try{
         fareComparison=emptyFareComparison();
         revision=baseRevision+1;
         budget=postCareerCash(budget,-STATION_BUILD_COST_CENTS);
         updateNetwork(lines,[...stations,station],true);
-    }finally{careerStopObservations=undefined;}
+    }finally{careerBuildObservations=undefined;}
+    receipt({...identity,result:'accepted',revision,progress:{simTime,budget,careerClock}});
+    for(const packet of observations)self.postMessage(packet);
+}
+
+type CareerTrackCommand={request:number;baseRevision:number;line:Feature<LineString>;
+    lines:Feature<LineString>[];stations:Feature<Point>[]};
+function buildCareerTrack(command:CareerTrackCommand|undefined){
+    if(!careerClock||rushEnabled||arlEnabled||!command||!Number.isSafeInteger(command.request)||command.request<=lastCareerTrackRequest)return;
+    const {request,baseRevision,line,lines,stations}=command;
+    lastCareerTrackRequest=request;
+    const lineId=line?.id, p=line?.properties, points=line?.geometry?.coordinates;
+    const costCents=p?.cost*100,availableCents=Math.round(budget*100);
+    const identity={request,baseRevision,lineId,costCents};
+    const receipt=(result:CareerTrackReceipt)=>self.postMessage({type:'CAREER_TRACK_RESULT',payload:result});
+    // This is an authorization for the exact prepared game quote, not a second survey.
+    // Validate the submitted topology before spending; nothing is billed on a rejected message.
+    let valid=false;
+    try{
+        valid=baseRevision===revision&&Number.isSafeInteger(baseRevision+1)&&Number.isSafeInteger(availableCents)&&
+            typeof lineId==='number'&&Number.isSafeInteger(lineId)&&lineId>0&&!simLines[lineId]&&line.type==='Feature'&&p&&
+            p.id===lineId&&p.sharedWith===undefined&&p.fleet===undefined&&p.interval===undefined&&
+            typeof p.color==='string'&&/^#[a-f0-9]{6}$/i.test(p.color)&&Number.isSafeInteger(p.elevation)&&
+            finiteIn(p.elevation,-40,40)&&['single','parallel','quad'].includes(p.trackCount)&&
+            (p.buildMethod==='viaduct'&&p.elevation>=0||p.buildMethod==='tbm'&&p.elevation<0||
+                p.buildMethod==='cut-and-cover'&&p.elevation<=0)&&
+            Number.isSafeInteger(p.cost)&&Number.isSafeInteger(costCents)&&costCents>0&&
+            Array.isArray(points)&&points.length>=2&&points.length<=500&&dense(points)&&line.geometry.type==='LineString'&&
+            points.every((point,i)=>canonicalPoint(point)&&(!i||!sameStopCoordinate(point,points[i-1])))&&
+            sameCareerStopBase(lines,stations);
+        if(valid)normalizeSpeedZones(p.speedZones,points.length);
+    }catch{valid=false;}
+    if(!valid){receipt({...identity,result:'unavailable'});return;}
+    if(availableCents<costCents){receipt({...identity,result:'funds',availableCents});return;}
+    const observations:unknown[]=[];
+    careerBuildObservations=observations;
+    try{
+        fareComparison=emptyFareComparison();
+        revision=baseRevision+1;
+        budget=postCareerCash(budget,-costCents);
+        updateNetwork([...lines,line],stations,true);
+    }finally{careerBuildObservations=undefined;}
     receipt({...identity,result:'accepted',revision,progress:{simTime,budget,careerClock}});
     for(const packet of observations)self.postMessage(packet);
 }
@@ -1121,7 +1164,35 @@ function hasLiveSignalHold(t:Train,line:SimLine){
     const terminal=terminalIndex(t,line);
     return terminal!==-1&&terminalDispatcher.isHolding(t.id,line.id,terminal,line.interval);
 }
-function upcomingAt(station:SimStation){
+function observeAutoDepartureSpace(station:SimStation,relevant:readonly Train[]){
+    if(careerClock||rushEnabled||arlEnabled)return;
+    const candidates:{train:Train;line:SimLine;terminal:0|1}[]=[],only=new Set<SimLine>();
+    for(const t of relevant){
+        if(t.retired||t.retiring||t.state!=='dwelling'||!(t.dwellTimeRemaining<=TICK_SECONDS))continue;
+        const line=simLines[t.lineId];
+        if(!line||line.interval!==0||line.sharedWith!==undefined||terminalDispatcher.protected(line.id))continue;
+        const terminal=terminalIndex(t,line);
+        if(terminal===-1||line.stationDistances[t.currentStationIndex]?.id!==station.id)continue;
+        candidates.push({train:t,line,terminal});only.add(line);
+    }
+    if(!candidates.length)return;
+    const yards=independentAutoYards(Object.values(simLines),only);
+    for(const t of relevant){
+        if(t.retired)continue;
+        const line=simLines[t.lineId],yard=yards.get(line);
+        if(yard)observeAutoYardTrain(t,yard,t.state==='dwelling'?terminalIndex(t,line):-1);
+    }
+    const waiting=candidates.filter(({train,line,terminal})=>{
+        const yard=yards.get(line);
+        return yard&&!canReleaseAutoYard(train,yard,terminal);
+    });
+    if(!waiting.length)return;
+    const first=waiting[0],singleDirection=waiting.every(w=>w.line===first.line&&w.terminal===first.terminal);
+    const status:AutoDepartureSpace={count:waiting.length,...(singleDirection?{lineId:first.line.id,
+        toward:toward(first.line,first.train.direction)}:{})};
+    return {status,ids:new Set(waiting.map(w=>w.train.id))};
+}
+function upcomingAt(station:SimStation,selectedStationOnly:boolean){
     const relevant=trains.filter(t=>station.lines.has(t.lineId)),heldDepartures:HeldDeparture[]=[];
     for(const t of relevant){
         const line=simLines[t.lineId];
@@ -1131,9 +1202,13 @@ function upcomingAt(station:SimStation){
     // Keep other estimates' slot order, but don't show a numeric next-slot
     // guess for a train already held on a live reservation.
     const hideEta=heldDepartures.length?new Set(heldDepartures.map(h=>h.trainId)):undefined;
-    const upcoming=estimateDepartures(simTime,station.id,relevant,id=>simLines[id],
+    const estimates=estimateDepartures(simTime,station.id,relevant,id=>simLines[id],
         {tick:TICK_SECONDS,dwell:BASE_DWELL_TIME,maxSpeed:MAX_TRAIN_SPEED,acceleration:TRAIN_ACCELERATION},hideEta);
-    return {upcoming,...(heldDepartures.length?{heldDepartures}:{})};
+    const space=selectedStationOnly?observeAutoDepartureSpace(station,relevant):undefined;
+    // Drop only the now-unknown Auto rows after the normal 20-row limit.
+    // No change to any other estimate or to the live release itself.
+    const upcoming=space?estimates.filter(row=>!space.ids.has(row.trainId)):estimates;
+    return {upcoming,...(heldDepartures.length?{heldDepartures}:{}),...(space?{autoDepartureSpace:space.status}:{})};
 }
 function selectedServiceReady(line:SimLine){
     if(observedQueueRevision!==revision||observedQueueTime!==simTime||
@@ -1166,7 +1241,7 @@ function publishInspector(force=false){
     const readyForService=l&&stationId==null&&!careerClock&&!rushEnabled&&!arlEnabled?selectedServiceReady(l):undefined;
     const packet:InspectorSnapshot={revision,at:simTime,day:Math.floor(simTime/86400)+1,
         station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
-            ...upcomingAt(s)}:null,
+            ...upcomingAt(s,lineId==null)}:null,
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
             id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
         })),...(readyForService===undefined?{}:{readyForService})}:null};
@@ -1193,18 +1268,35 @@ function recordDeparture(train:Train,line:SimLine,terminal:0|1,slot:number|null)
 type AutoTerminalYard={
     ends:[number,number];clearance:number;occupied:[boolean,boolean];next:[Train?,Train?];
 };
-function independentAutoYards(lines:readonly SimLine[]){
+function independentAutoYards(lines:readonly SimLine[],only?:ReadonlySet<SimLine>){
     const yards=new Map<SimLine,AutoTerminalYard>();
     if(careerClock||rushEnabled||arlEnabled)return yards;
     const sharedParents=new Set(lines.map(line=>line.sharedWith));
     for(const line of lines){
-        if(line.interval!==0||line.sharedWith!==undefined||sharedParents.has(line.id)||line.stationDistances.length<2)continue;
+        if((only&&!only.has(line))||line.interval!==0||line.sharedWith!==undefined||sharedParents.has(line.id)||line.stationDistances.length<2)continue;
         const first=line.stationDistances[0].distance,last=line.stationDistances.at(-1)!.distance;
         if(!Number.isFinite(last-first)||last<=first)continue;
         yards.set(line,{ends:[first,last],clearance:Math.min(CONSIST_METERS+RUNNING_BUFFER_M,last-first),
             occupied:[false,false],next:[]});
     }
     return yards;
+}
+function observeAutoYardTrain(t:Train,yard:AutoTerminalYard,terminal:0|1|-1){
+    if(terminal!==-1){
+        // Terminal dwell is staging, not in-line occupancy. Release at
+        // most one staged independent Auto train per outbound direction.
+        if(t.dwellTimeRemaining<=TICK_SECONDS&&(!t.retiring||t.passengers.length)){
+            const next=yard.next[terminal];
+            if(!next||t.dwellTimeRemaining<next.dwellTimeRemaining||
+                t.dwellTimeRemaining===next.dwellTimeRemaining&&t.id<next.id)yard.next[terminal]=t;
+        }
+        return;
+    }
+    const side=t.direction===1?0:1,progress=(t.distanceAlongLine-yard.ends[side])*t.direction;
+    if(progress>=-yard.clearance&&progress<yard.clearance)yard.occupied[side]=true;
+}
+function canReleaseAutoYard(t:Train,yard:AutoTerminalYard,terminal:0|1){
+    return !yard.occupied[terminal]&&yard.next[terminal]===t;
 }
 // Optional terminal close exchanges never add unbounded queue work on
 // a crowded platform or a wave of simultaneous departures.
@@ -1218,20 +1310,8 @@ function updateTrains() {
         const l=simLines[t.lineId],yard=autoYards.get(l);
         if(!l||(!yard&&!terminalDispatcher.protected(t.lineId)))continue;
         const terminal=t.state==='dwelling'?terminalIndex(t,l):-1;
-        if(terminal!==-1){
-            // Terminal dwell is staging, not in-line occupancy. Release at
-            // most one staged independent Auto train per outbound direction.
-            if(yard&&t.dwellTimeRemaining<=TICK_SECONDS&&(!t.retiring||t.passengers.length)){
-                const next=yard.next[terminal];
-                if(!next||t.dwellTimeRemaining<next.dwellTimeRemaining||
-                    t.dwellTimeRemaining===next.dwellTimeRemaining&&t.id<next.id)yard.next[terminal]=t;
-            }
-            continue;
-        }
-        if(yard){
-            const side=t.direction===1?0:1,progress=(t.distanceAlongLine-yard.ends[side])*t.direction;
-            if(progress>=-yard.clearance&&progress<yard.clearance)yard.occupied[side]=true;
-        }
+        if(yard)observeAutoYardTrain(t,yard,terminal);
+        if(terminal!==-1)continue;
         mainline.push({id:t.id,track:l.sharedWith??l.id,direction:t.direction,distance:t.distanceAlongLine});
     }
     const authority=runningAuthorities(mainline,CONSIST_METERS);
@@ -1262,7 +1342,7 @@ function updateTrains() {
                         completedSlot=slot;line.service.slot[terminal]=slot;
                         boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }else{
-                        if(yard&&(yard.occupied[terminal]||yard.next[terminal]!==t))return;
+                        if(yard&&!canReleaseAutoYard(t,yard,terminal))return;
                         const stop=line.stationDistances[t.currentStationIndex].id;
                         if(t.terminalBoardingDeferred)boardPassengers(t,line,stop);
                         else if(yard&&!t.retiring&&!t.visitDenied&&t.passengers.length<t.capacity){
