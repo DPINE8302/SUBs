@@ -38,7 +38,8 @@ const cameraCode=ts.transpile([
  part(renderer,'function segment(','export class SchematicMap'),
  'class SchematicMap {camera=new CityCamera();center=[...HOME];scale=CITY.scale;scaleMin=1700;scaleMax=370000;pitch=0;bearing=0;',
  'states=new Map();speedParents=new Map();host=rendererHost;canvas=fixtureCanvas;source={data:lines};stationSource={data:stations};draws=0;draw(){this.draws++;}',
- 'getCanvas(){return this.canvas;}getSource(id){return id==="stations"?this.stationSource:this.source;}getLayer(id){return ["stations-points","lines-main"].includes(id)?{id}:null;}',
+ 'constructor(host){this.sourcesReady=arguments.length===0;}on(){}remove(){}setFeatureState(){}',
+ 'getCanvas(){return this.canvas;}getSource(id){return this.sourcesReady?(id==="stations"?this.stationSource:id==="lines"?this.source:undefined):undefined;}getLayer(id){return ["stations-points","lines-main"].includes(id)?{id}:null;}',
  'features(l){return l.id==="stations-points"?stations.features:lines.features;}',
  'moving(){};bindKeys(){',
  part(renderer,"        this.canvas.addEventListener('keydown',","        this.canvas.addEventListener('pointerup',end);"),
@@ -51,6 +52,11 @@ const cameraCode=ts.transpile([
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const toolbarCode=ts.transpile(part(app,"    const cameraControls=document.createElement('div');",'    trackLegend=document.createElement(')+
  '\nglobalThis.toolbar={cameraMode,north};',{target:ts.ScriptTarget.ES2022});
+const startupCode=ts.transpile([
+ part(app,'function restoreRendererContext(){','type RendererReloadOwner='),
+ 'let pendingRendererReload;',
+ part(app,'async function loadPublicBasemap(', 'function initSimulationWorker()'),
+].join('\n'),{target:ts.ScriptTarget.ES2022});
 const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(tickGuard);
 const finishCode=ts.transpile('(function(payload){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
@@ -82,7 +88,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  }
  let viewportWidth=width,height=geometry?.height??740;
  const safeSide=geometry?.safeSide??0,safeBottom=geometry?.safeBottom??0;
- let activeElement=null,cameraEvidence,homeAction;
+ let activeElement=null,cameraEvidence,homeAction,earlyMap,lateModal=false;
  const tiltWrites=[];
  const screenBox=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
  const cameraBox=()=>geometry?.covered?screenBox(0,0,viewportWidth,height):
@@ -101,8 +107,8 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  const rendererHost={ownerDocument:{defaultView:{matchMedia:()=>({matches:viewportWidth<=700}),getComputedStyle:()=>({visibility:'visible'})},
     getElementById:()=>({querySelector:()=>({getBoundingClientRect:cameraBox})})}};
 
- const document={body:{id:'body'},querySelector:()=>geometry?.mask?{}:null,
- getElementById:id=>id==='atlas-camera-mode'?cx.toolbar?.cameraMode??null:null,
+ const document={body:{id:'body'},querySelector:selector=>geometry?.mask||lateModal&&selector.startsWith('dialog[open]')?{}:null,
+ getElementById:id=>id==='atlas-camera-mode'?cx.toolbar?.cameraMode??null:id==='map'?{append(){}}:null,
  get activeElement(){return activeElement;},set activeElement(next){
     const old=activeElement;activeElement=next;if(old!==next)old?.onblur?.();
  }};
@@ -142,7 +148,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     }
  }});
  document.createElement=tag=>{
-    if(tag==='div')return {append(){},setAttribute(){}};
+    if(tag==='div')return {style:{},append(){},setAttribute(){},remove(){}};
     if(tag==='button'){
         const attrs=new Map();
         return {setAttribute(k,v){attrs.set(k,v);if(this.id==='atlas-camera-mode'&&k==='aria-pressed')tiltWrites.push([k,v]);},
@@ -158,14 +164,14 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  };
  const noop=()=>{},workspace={classList:{toggle:noop},setAttribute:noop,prepend:noop,scrollTop:0};
  sheet.querySelector=()=>null;
- const cx={document,arlCard:null,arlState:last?.arl??emptyArlScore(),isPlaying:false,
+ const cx={document,map:undefined,arlCard:null,arlState:last?.arl??emptyArlScore(),isPlaying:false,
     lines:{features:lines},stations:{features:stations},panelOpen:true,leftPanelMode:'construction',leftPanelContainer:sheet,
     constructionPanel:workspace,journeyPlannerPanel:workspace,routeDetailsPanel:workspace,demandDetailsPanel:workspace,
     stationDetailsPanel:workspace,constructionBtn:workspace,analyticsBtn:workspace,plannerBtn:workspace,
     uiContainer:{dataset:{mapReady:'true'},querySelector:selector=>geometry&&insetBox(selector)?{getBoundingClientRect:()=>insetBox(selector)}:null},
     CityCamera,fitGroundBox,fitGroundPoints,CITY:CITY_PROFILES.bangkok,maplibregl,streetZoomForScale,schematicScaleForZoom,
     corridorMetrics,trackPath,speedPath,fixtureCanvas,rendererHost,captureMapView,sameHandoffCamera,serviceFitInsets,ordinaryResetComplete:false,
-    arlMapOpened:false,pendingArlOpeningCamera:null,
+    arlMapOpened:false,pendingArlOpeningCamera:null,earlyArlRun:undefined,
     pendingMapView:null,selectedStationId:null,selectedLineId:null,
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,simulationRevision:1,arlHudPauseHandoff:false,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
     ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,
@@ -193,8 +199,38 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
             scene.setSceneView({center:[100.54,13.72],bearing:27,pitch:21});
             cx.pendingMapView=captureMapView(scene);
         }
-        cx.fitArlOpeningMap(cx.map);
-        if(geometry.restored){scene.jumpTo(cx.pendingMapView);cx.pendingMapView=null;}
+        if(!geometry.early){
+            cx.fitArlOpeningMap(cx.map);
+            if(geometry.restored){scene.jumpTo(cx.pendingMapView);cx.pendingMapView=null;}
+        }else{
+            let release;
+            class Street{
+                handlers=new Map();getSource(){return undefined;}remove(){}
+                on(type,fn){this.handlers.set(type,fn);}fire(type){this.handlers.get(type)?.();}
+            }
+            cx.map=undefined;cx.uiContainer.dataset.mapReady='false';cx.uiContainer.children=[];
+            Object.assign(cx,{maplibregl:{...maplibregl,Map:Street},location:new URL('https://qa.invalid/?challenge=arl2018&map=street'),
+                URL,URLSearchParams,AbortSignal,OPENFREEMAP_STYLE:'https://qa.invalid/public-map',NYC_MODE:false,mapGeneration:0,
+                practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},mapModeButton:{},preferredBasemapLoaded:false,
+                mapQueueSignature:'',streetRendererHost:undefined,trackAnchorCue:undefined,pendingFittedService:null,mapRidership:false,
+                rememberRendererView:noop,rememberRetiringCanvasFocus:noop,stopNycBuildingViewport:noop,removePracticeSites:noop,
+                onMapClick:noop,onMapMouseMove:noop,refreshSix:noop,handleLayerToggle:noop,paintStationQueueHalos:noop,currentStationQueues:()=>null,
+                watchNycBuildingViewport:noop,updateDrawingUIState:noop,syncJourneyFitCapability:noop,restoreDrawnJourneyMap:noop,
+                restoreReadyCanvasFocus:noop,syncRendererButton:noop,updateApiBanner:noop,setupMapLayers(){cx.map.sourcesReady=true;},
+                showMapUnavailable(){throw Error('Unexpected unavailable Canvas in fixture');},
+                setTimeout:()=>1,readMapSetting:k=>k==='mapStyleUrl'&&geometry.early.custom?'https://qa.invalid/custom':null,
+                fetch:()=>new Promise(resolve=>{release=resolve;})});
+            vm.runInContext(startupCode,cx);
+            const initial=cx.initMap();
+            assert.equal(Boolean(cx.map),!!geometry.early.custom);
+            earlyMap=async()=>{
+                if(release)release({ok:!!geometry.early.installed,
+                    json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})});
+                await initial;
+                if(cx.map instanceof Street)cx.map.fire('webglcontextlost');
+                assert.equal(cx.uiContainer.dataset.mapReady,'true');
+            };
+        }
         const initialArmed=!!cx.pendingArlOpeningCamera;
         if(geometry.pan)scene.setSceneView({center:[100.548,13.72],bearing:33,pitch:28});
         if(geometry.source)scene.source={};
@@ -205,7 +241,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         if(geometry.renderer)cx.map=cx.testSimpleScene();
         if(geometry.suppress)cx.pendingArlOpeningCamera=null;
         if(geometry.noSetup)cx.showPanel(false);
-        cameraEvidence={initialArmed,initialPose:captureMapView(cx.map),beforeRect:frame(),beforeDraws:cx.map.draws,street:!!cx.map.lastFit};
+        cameraEvidence={initialArmed,initialPose:captureMapView(cx.map??scene),beforeRect:frame(),beforeDraws:(cx.map??scene).draws,street:!!cx.map?.lastFit};
         if(!geometry.street)cameraEvidence.drawView=()=>{
             cx.map.syncCamera();
             const visible=point=>{
@@ -217,7 +253,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
             return {stops:cx.stations.features.filter(s=>visible(s.geometry.coordinates)).map(s=>s.id),
                 vertices:cx.lines.features[0].geometry.coordinates.filter(visible).length};
         };
-        if(cameraEvidence.drawView)cameraEvidence.before=cameraEvidence.drawView();
+        if(cameraEvidence.drawView&&!geometry.early)cameraEvidence.before=cameraEvidence.drawView();
         if(geometry.home)homeAction=()=>{
             const action=geometry.home;
             if(action.resize)[viewportWidth,height]=action.resize;
@@ -260,6 +296,28 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     const start=fromHud?hudRun:run;
     document.activeElement=focused?start:external;
     start.onclick({detail,isTrusted:trusted,currentTarget:correctSource?start:pause});
+    if(earlyMap)return (async()=>{
+        const started=commands.slice(),runFocus=document.activeElement?.id;
+        assert.deepEqual(started,['START']);
+        if(width<=700){assert.equal(sheet.hidden,true);assert.equal(sheet.inert,true);}
+        const prior=tick(2);
+        cx.simulationProgress.simTime=prior.simTime;cx.simulationProgress.budget=prior.budget;
+        if(geometry.early.pause)pause.onclick({detail:0,isTrusted:true,currentTarget:pause});
+        if(geometry.early.resume)hudRun.onclick({detail:0,isTrusted:true,currentTarget:hudRun});
+        if(geometry.early.revision)cx.simulationRevision++;
+        if(geometry.early.route)cx.lines.features=[structuredClone(cx.lines.features[0])];
+        if(geometry.early.worker)cx.simulationWorker={...cx.simulationWorker};
+        if(geometry.early.restore)cx.pendingMapView={center:[100.54,13.72],zoom:15,pitch:27,bearing:14};
+        if(geometry.early.reopen)cx.showPanel(true);
+        if(geometry.early.modal)lateModal=true;
+        const afterActions=commands.slice(),active=document.activeElement;
+        await earlyMap();
+        assert.deepEqual(commands,afterActions,'readiness only changes the camera');
+        assert.equal(document.activeElement,active);
+        const after={...cameraEvidence.drawView(),pose:captureMapView(cx.map),draws:cx.map.draws};
+        const next=cx.isPlaying?tick(1):prior;
+        return {after,runFocus,prior,next,commands:afterActions,token:!!cx.earlyArlRun};
+    })();
     if(cameraEvidence){
         cameraEvidence.runPose=captureMapView(cx.map);cameraEvidence.runRect=frame();
         cameraEvidence.runDraws=cx.map.draws;cameraEvidence.stillPending=!!cx.pendingArlOpeningCamera;
@@ -604,6 +662,38 @@ test('historical opening does not move a healthy, restored, changed, covered, or
     assert.deepEqual(cam.runPose,cam.initialPose);
     assert.equal(cam.runDraws,cam.beforeDraws);
  }
+});
+
+test('first compact Replay Run can already be running when the absent Street request falls directly back to Simple',async()=>{
+ for(const [width,height,expected,vertices] of [[320,440,[1,2,3,4],38],[390,740,[1,2,3,4],38],[667,390,[1,2,3,4,5,6,7,8],129]]){
+    for(const [fromHud,detail] of [[false,0],[true,0],[false,1]]){
+        const r=await exercise({width,initial:'fresh',fromHud,detail,geometry:{height,early:{}}});
+        assert.deepEqual(r.after.stops,expected);assert.equal(r.after.vertices,vertices);
+        assert.equal(r.after.draws,1);assert.equal(r.token,false);
+        if(detail===0)assert.equal(r.runFocus,'Pause');
+        assert.deepEqual(r.commands,['START']);assert.equal(r.prior.simTime,25224);assert.equal(r.next.simTime,25236);
+        assert.equal(r.prior.arl.waiting,37);assert.equal(r.prior.budget,99999992.33333334);
+    }
+ }
+});
+
+test('the early Replay framing is never queued for an installed map, lost play or a changed initial workspace',async()=>{
+ for(const [label,early,controls,geometry] of [
+    ['pause',{pause:true}],['pause then resume',{pause:true,resume:true}],
+    ['current custom Street already installed',{custom:true}],['Street installed before eventual context loss',{installed:true}],
+    ['new layout revision',{revision:true}],['changed corridor',{route:true}],['changed Worker',{worker:true}],
+    ['reopened inspector',{reopen:true}],['new modal',{modal:true}],['insufficient space',{},undefined,{covered:true}],
+    ['untrusted click',{},{trusted:false}],['unowned target',{},{correctSource:false}],
+ ]){
+    const r=await exercise({width:390,initial:'fresh',...controls,geometry:{height:740,early,...geometry}});
+    assert.deepEqual(r.after.stops,[],label);assert.equal(r.after.vertices,0,label);
+    assert.equal(r.after.draws,0,label);assert.equal(r.token,false,label);
+    assert.deepEqual(r.commands,early.pause?early.resume?['START','PAUSE','START']:['START','PAUSE']:['START'],label);
+    assert.equal(r.next.simTime,early.pause&&!early.resume?25224:25236,label);
+ }
+ const restored=await exercise({width:390,initial:'fresh',geometry:{height:740,early:{restore:true}}});
+ assert.deepEqual(restored.after.pose.center,[100.54,13.72]);assert.equal(restored.after.pose.bearing,14);assert.equal(restored.after.pose.pitch,27);
+ assert.deepEqual(restored.commands,['START']);assert.equal(restored.token,false);
 });
 
 test('actual focused ARL Home levels a manual or restored pose and retains the current opening corridor, even after resize',()=>{

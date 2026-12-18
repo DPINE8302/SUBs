@@ -1206,7 +1206,11 @@ function independentAutoYards(lines:readonly SimLine[]){
     }
     return yards;
 }
+// Optional terminal close exchanges never add unbounded queue work on
+// a crowded platform or a wave of simultaneous departures.
+const AUTO_CLOSE_QUEUE_CAP=2_048,AUTO_CLOSE_TICK_CAP=16_384;
 function updateTrains() {
+    let optionalQueueReads=0;
     const mainline:RunningTrain[]=[],lines=Object.values(simLines),autoYards=independentAutoYards(lines);
     for(const line of lines)line.runningLimited=0;
     for(const t of trains){
@@ -1259,7 +1263,17 @@ function updateTrains() {
                         boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }else{
                         if(yard&&(yard.occupied[terminal]||yard.next[terminal]!==t))return;
-                        if(t.terminalBoardingDeferred)boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                        const stop=line.stationDistances[t.currentStationIndex].id;
+                        if(t.terminalBoardingDeferred)boardPassengers(t,line,stop);
+                        else if(yard&&!t.retiring&&!t.visitDenied&&t.passengers.length<t.capacity){
+                            // The arrival exchange and dwell already happened. Fill
+                            // spare seats only when this train can actually depart.
+                            const queued=stationQueues[stop]?.length??0;
+                            if(queued>0&&queued<=AUTO_CLOSE_QUEUE_CAP&&optionalQueueReads+queued<=AUTO_CLOSE_TICK_CAP){
+                                optionalQueueReads+=queued;
+                                boardPassengers(t,line,stop);
+                            }
+                        }
                     }
                     t.terminalBoardingDeferred=false;
                     recordDeparture(t,line,terminal,completedSlot);

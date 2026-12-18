@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {CityCamera} from '../city-camera.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
-import {paintPlatform,speedParent,STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
+import {paintPlatform,platformFootprint,paintCorridor,paintSpeedPaths,speedParent,speedPath,STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {mapLabels,fittedTerminalBottom,stationLabelTarget} from '../schematic-label-layout.ts';
 import {editTrackDraft} from '../track-blueprint.ts';
+import {buildQProposal} from '../nyc-q-corridor.ts';
+import {SERVICE_SPEED} from '../service-fleet.ts';
+import {trackSpeedColor} from '../track-speed-style.ts';
+import {trackElevationColor} from '../track-elevation.ts';
 
 const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
 const app=read('index.tsx'),renderer=read('schematic-map.ts');
@@ -19,10 +24,11 @@ const code=ts.transpile([
     part(renderer,'const MAP_LABEL_TOP=', 'type Feature'),
     part(renderer,'const NYC_LABELS:','const RIVER:'),
     part(renderer,'const LABELS:', 'const routeTints'),
+    part(renderer,'const routeTints', 'function segment('),
     'class SchematicMap {',
     part(renderer,'    private consoleObstacles(', '    private paddedFitRect('),
     part(renderer,'    private rebuildHeadings(', '    private drawCityVolumes('),
-    part(renderer,'    private displayedStationHeading(', '    // Remove may prefer'),
+    part(renderer,'    private displayedStationHeading(', '    /** A solid, painted'),
     part(renderer,'    private paint(){', '    private paintLabels('),
     part(renderer,'    private paintLabels(', '    remove(){'),
     part(renderer,'    private emit(event:', '    private resetView('),
@@ -30,8 +36,10 @@ const code=ts.transpile([
     part(app,'let selectedReadyQueue:','function renderLiveInspector('),
     part(app,'function selectStationForInspection(','function stationServiceStop('),
     part(app,'function nearestBuildStation(','function onMapMouseMove('),
+    part(app,'function refreshTrackSpeeds(){','function renderTrackLegend('),
+    part(app,'function handleLayerToggle(','function addPlaybackControls('),
     part(app,'function onMapClick(e: any)','// --- INITIALIZATION ---'),
-    'const make=()=>new SchematicMap();globalThis.p={make,onMapClick,watchInspector};',
+    'const make=()=>new SchematicMap();globalThis.p={make,onMapClick,watchInspector,handleLayerToggle};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const rect=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
 const node=()=>({style:{values:new Map(),getPropertyValue(k){return this.values.get(k);},setProperty(k,v){this.values.set(k,v);}},
@@ -51,19 +59,27 @@ function fixture(reverse=false,option={}){
         setMode:m=>{context.mode=m;ui.dataset.tool=m;},
         stations:{features:layout.stations},lines:{features:layout.lines},selectedLineId:null,selectedStationId:null,pendingDemandTap:null,
         inspectorTelemetry:null,inspectorWatch:'',renderLiveInspector:noop,
-        tracksToggle:{checked:false},stationsToggle:{checked:true},demandToggle:{checked:false},leftPanelMode:'construction',panelOpen:false,
+        tracksToggle:{checked:!!option.corridors},stationsToggle:{checked:true},demandToggle:{checked:false},
+        speedToggle:{checked:false},depthToggle:{checked:false},trainsToggle:{checked:false},buildingsToggle:{checked:false},
+        routeDetailsPanel:null,renderTrackLegend:noop,updateRidershipVisibility:noop,cohortOverlayActive:false,
+        SERVICE_SPEED,trackSpeedColor,trackElevationColor,speedPath,paintSpeedPaths,paintCorridor,platformFootprint,leftPanelMode:'construction',panelOpen:false,
         simulationWorker:{postMessage:m=>watch.push(JSON.parse(JSON.stringify(m)))},setLeftPanelMode:m=>{
             calls.push(m);context.leftPanelMode=m;context.panelOpen=true;context.p.watchInspector();
         },
         renderStationDetails:noop,editTrackDraft,turfDistance:(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])*111320,
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,
-        refreshDraftEditor:noop,updateDataSource:()=>calls.push('source'),updateSimulationNetwork:()=>calls.push('network'),
+        refreshDraftEditor:noop,updateDataSource:(name,data)=>{if(name==='lines-speed')speedData=data;else calls.push('source');},
+        updateSimulationNetwork:()=>calls.push('network'),
         fittedTerminalBottom,document:{createElement:node},mapLabels,stationLabelTarget,paintPlatform,speedParent,STATION_DOT_CORE_RADIUS,
         window:{devicePixelRatio:option.dpr??1,clearTimeout:noop,setTimeout:()=>0},darkAtlas:()=>!!option.night};
-    const calls=[],watch=[],events=[],featureStates=[];
+    const calls=[],watch=[],events=[],featureStates=[];let speedData={features:[]};
     vm.runInNewContext(code,context);
     const map=context.p.make(),s=layout.stations.find(f=>f.id===3),layer={id:'stations-points',source:'stations',layout:{visibility:'visible'}};
-    const center=option.center??s.geometry.coordinates,painted=[],paintedDecks=[];
+    const center=option.center??s.geometry.coordinates,painted=[],paintedDecks=[],railColors=new Set();
+    const corridorLayers=['lines-glow','lines-main','lines-depth','lines-speed'].map(id=>({id,
+        source:id==='lines-speed'?'lines-speed':'lines',layout:{visibility:id==='lines-main'&&option.corridors?'visible':'none'}}));
+    const visibleLayers=option.corridors?[...corridorLayers,layer]:[layer];
+    const byId=new Map([...corridorLayers,layer].map(l=>[l.id,l]));
     cam.update(center,scale,city.longitudeScale,pitch,bearing,w,h);
     let arc,polygon;
     const ink=new Proxy({
@@ -73,24 +89,27 @@ function fixture(reverse=false,option={}){
         fill(){if(this.fillStyle==='#fffdf5'&&arc)painted.push({...arc});},
         stroke(){
             if(this.strokeStyle==='#1a3441'&&arc&&painted.length)painted.at(-1).rim=this.lineWidth;
-            if(this.strokeStyle==='#597ba4'&&polygon.length===4)paintedDecks.push(polygon);
+            if((this.strokeStyle==='#597ba4'||this.strokeStyle==='#c1d9ff')&&polygon.length===4)paintedDecks.push(polygon);
+            if(!arc&&polygon.length>1)railColors.add(this.strokeStyle);
         },
     },{get:(o,k)=>o[k]??noop});
     Object.assign(map,{canvas:{clientWidth:w,clientHeight:h,width:w,height:h,getBoundingClientRect:()=>frame},
         host:{ownerDocument:{getElementById:()=>ui,querySelector:()=>null,defaultView:{innerWidth:w}}},
         ctx:ink,camera:cam,atlas:{},paintAtlas:noop,drawCityVolumes:noop,syncCamera:noop,scale,pitch,bearing,center,
-        speedParents:new Map(),headingIndex:new Map(),normalRailRevision:0,layers:[layer],
-        getLayer:id=>id==='stations-points'?layer:id==='lines-main'?{id,layout:{visibility:'none'}}:undefined,
-        getSource:id=>id==='stations'?{data:context.stations}:id==='lines'?{data:context.lines}:undefined,
-        features:()=>context.stations.features,project:p=>cam.project(p),unproject:p=>cam.inverse(p),
-        state:()=>({}),setFeatureState:(f,v)=>featureStates.push([f.id,v.selected]),queryRenderedFeatures:()=>[],
+        speedParents:new Map(),headingIndex:new Map(),normalRailRevision:0,layers:visibleLayers,states:new Map(),
+        getLayer:id=>byId.get(id),
+        setLayoutProperty:(id,k,v)=>{const layer=byId.get(id);if(layer)layer.layout[k]=v;},
+        getSource:id=>id==='stations'?{data:context.stations}:id==='lines'?{data:context.lines}:id==='lines-speed'?{data:speedData}:undefined,
+        features:l=>l.source==='stations'?context.stations.features:l.source==='lines'?context.lines.features:speedData.features,
+        project:p=>cam.project(p),unproject:p=>cam.inverse(p),
+        state:(_l,feature)=>({selected:feature.id===option.selected}),setFeatureState:(f,v)=>featureStates.push([f.id,v.selected]),queryRenderedFeatures:()=>[],
         zoom:{getBoundingClientRect:()=>rect(0,0,0,0)},credit:{hidden:false,getBoundingClientRect:()=>credit},
         routeFitTerminals:null,labels:new Map(),labelWidths:new Map(),labelOffsets:new Map(),markers:new Map(),labelLayer:node(),
         listeners:new Map([['click',[e=>{events.push(e);context.p.onMapClick(e);}]]])});
     context.map=map;
     if(option.actual)map.rebuildHeadings();
     const paint=()=>{
-        if(option.actual){painted.length=0;paintedDecks.length=0;map.paint();}
+        if(option.actual){painted.length=0;paintedDecks.length=0;railColors.clear();map.paint();}
         else map.paintLabels(ink,w,h,false,[]);
     };
     const location=id=>{
@@ -98,8 +117,9 @@ function fixture(reverse=false,option={}){
         return {x:parseInt(label.style.getPropertyValue('left')),y:parseInt(label.style.getPropertyValue('top'))};
     };
     paint();
-    return {map,context,cam,layer,layout,paint,location,calls,watch,featureStates,events,active:s,painted,paintedDecks,frame,controls,credit,
-        alias:layout.stations.find(f=>f.id===103),click(p){map.emit('click',p);},mode:m=>context.setMode(m)};
+    return {map,context,cam,layer,layout,paint,location,calls,watch,featureStates,events,active:s,painted,paintedDecks,railColors,frame,controls,credit,
+        alias:layout.stations.find(f=>f.id===103),click(p){map.emit('click',p);},mode:m=>context.setMode(m),
+        diagnostic:{change(){context.p.handleLayerToggle();},speedCount:()=>speedData.features.length}};
 }
 
 test('two real co-located station names each inspect their own exact station in either feature order; the raw icon still uses the existing tie',()=>{
@@ -226,4 +246,134 @@ test('true co-located captions retain individual ownership at low zoom, and hidd
         high.click(high.location(id));
         assert.equal(high.context.selectedStationId,id);
     }
+});
+
+// A second clipper independent of placement's separating-axis test.
+function deckOverlapArea(top,bounds){
+    let path=top;
+    for(const distance of [p=>p.x-bounds.left,p=>bounds.right-p.x,p=>p.y-bounds.top,p=>bounds.bottom-p.y]){
+        if(!path.length)return 0;
+        const next=[];
+        for(let i=0;i<path.length;i++){
+            const a=path[i],b=path[(i+1)%path.length],da=distance(a),db=distance(b);
+            if(da>=0)next.push(a);
+            if((da>=0)!==(db>=0)){
+                const t=da/(da-db);next.push({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
+            }
+        }
+        path=next;
+    }
+    return Math.abs(path.reduce((sum,p,i)=>{const n=path[(i+1)%path.length];return sum+p.x*n.y-p.y*n.x;},0))/2;
+}
+
+const q=buildQProposal(JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',
+    import.meta.url)))),Math.max(...bank['new-york'].stations.map(s=>s.id))+1,3).layout;
+const packedNy={
+    lines:[...bank['new-york'].lines,...q.lines],
+    stations:[...bank['new-york'].stations,...q.stations],
+};
+// Stored 11px bold Advance widths from the two Cloud font files, not native snapshots.
+const denseFonts=[
+    {'14 St-Union Sq':92.43,'14 St-Union Sq (6)':113.97,'14 St-Union Sq (Q)':115.67,'Canal St':51.53,'Canal St (Q)':74.77},
+    {'14 St-Union Sq':78.22,'14 St-Union Sq (6)':94.72,'14 St-Union Sq (Q)':97.16,'Canal St':44.00,'Canal St (Q)':62.95},
+];
+const named=(fixture)=>Array.from(fixture.map.stationLabelTargets,t=>t.caption.id).sort((a,b)=>a-b);
+const snapshot=(value)=>JSON.parse(JSON.stringify(value));
+function deckFor(f,station,selected){
+    const {camera}=f.map;
+    return platformFootprint(camera,station.geometry.coordinates,f.map.displayedStationHeading(station),
+        selected===station.id,station.properties.platformLengthM).top;
+}
+test('packed NYC transfer captions preserve each name and leave the other painted platform inspectable',()=>{
+    for(const [w,h,scale,pitch,bearing,station,other,point,names] of [
+        [390,740,230000,0,0,3,11,{x:222,y:397},[3,11,18]],
+        [390,740,370000,59,122,15,19,{x:291,y:361},[15,19]],
+        [667,395,122000,49,-31,3,11,{x:342,y:214},[3,11,18]],
+    ]){
+        const center=packedNy.stations.find(s=>s.id===station).geometry.coordinates;
+        for(const widths of denseFonts){
+            const base={layout:packedNy,w,h,scale,pitch,bearing,center,actual:true,corridors:true,widths};
+            const a=fixture(false,{...base,dpr:1}),b=fixture(false,{...base,dpr:2});
+            assert.deepEqual(named(a),names);
+            assert.deepEqual(named(b),names);
+            assert.deepEqual(snapshot(a.map.stationLabelTargets),snapshot(b.map.stationLabelTargets),'CSS label bounds unchanged by backing DPR');
+            assert.equal(b.map.canvas.width,w*2);
+            for(const f of [a,b]){
+                const decks=packedNy.stations.map(s=>({s,top:deckFor(f,s)}))
+                    .filter(({top})=>f.paintedDecks.some(p=>JSON.stringify(top)===JSON.stringify(p)));
+                assert.ok(decks.some(({s})=>s.id===station));
+                for(const target of f.map.stationLabelTargets){
+                    assert.ok(target.bounds.left>=9&&target.bounds.right<=w-9);
+                    for(const {s,top} of decks)if(s.id!==target.caption.id){
+                        assert.equal(deckOverlapArea(top,target.bounds),0,'another genuine visible top cannot be covered');
+                    }
+                }
+                assert.equal(f.map.renderedStationCoreAt(point,true),station);
+                f.click(point);
+                const caption=f.events.at(-1).stationCaption;
+                assert.ok(!caption||caption.id===station,'the raw deck or its own name, but never the adjacent platform');
+                assert.equal(f.context.selectedStationId,station);
+                assert.equal(f.watch.at(-1).payload.stationId,station);
+                f.click(f.location(other));
+                assert.equal(f.watch.at(-1).payload.stationId,other,'the moved caption still activates its own original station');
+                const captionPoint=f.location(other);
+                assert.equal(stationLabelTarget(captionPoint,f.map.stationLabelTargets,'draw-track'),undefined);
+                assert.equal(stationLabelTarget(captionPoint,f.map.stationLabelTargets,'delete'),undefined);
+                assert.equal(stationLabelTarget(captionPoint,f.map.stationLabelTargets,'set-origin').caption.id,other);
+            }
+        }
+    }
+});
+test('mapped Day/Night Simple diagnostics and Stations visibility preserve the same visible caption owners',()=>{
+    const center=packedNy.stations.find(s=>s.id===3).geometry.coordinates;
+    for(const night of [false,true]){
+        const f=fixture(false,{layout:packedNy,center,w:667,h:395,dpr:2,scale:122000,pitch:49,bearing:-31,
+            actual:true,corridors:true,widths:denseFonts[0],night});
+        const placement=()=>f.map.stationLabelTargets.map(t=>[t.caption.id,t.bounds]);
+        const baseline=snapshot(placement());
+        assert.deepEqual(named(f),[3,11,18]);
+        const original=Array.from(f.railColors);
+        f.context.depthToggle.checked=true;f.diagnostic.change();f.paint();
+        assert.equal(f.map.getLayer('lines-depth').layout.visibility,'visible');
+        const elevation=Array.from(f.railColors);
+        assert.notDeepEqual(elevation,original);
+        assert.deepEqual(snapshot(placement()),baseline);
+        f.context.depthToggle.checked=false;f.context.speedToggle.checked=true;f.diagnostic.change();f.paint();
+        assert.equal(f.map.getLayer('lines-speed').layout.visibility,'visible');
+        assert.ok(f.diagnostic.speedCount()>=3);
+        assert.notDeepEqual(Array.from(f.railColors),elevation);
+        assert.deepEqual(snapshot(placement()),baseline);
+        f.context.tracksToggle.checked=false;f.diagnostic.change();f.paint();
+        assert.equal(f.map.getLayer('lines-speed').layout.visibility,'none');
+        assert.deepEqual(snapshot(placement()),baseline);
+        f.context.stationsToggle.checked=false;f.diagnostic.change();f.paint();
+        assert.equal(f.paintedDecks.length,0);
+        assert.deepEqual(named(f),[]);
+        f.context.stationsToggle.checked=true;f.diagnostic.change();f.paint();
+        assert.deepEqual(snapshot(placement()),baseline);
+    }
+});
+test('an empty corner of a tilted platform bounds does not displace an unrelated caption',()=>{
+    const label={key:'safe',text:'An existing name',kind:'station-label',width:52,height:20,priority:50,
+        center:{x:215,y:90},station:[1,1]};
+    const bounds={left:9,right:381,top:62,bottom:620};
+    const diag={station:[0,0],top:[{x:65,y:62},{x:75,y:54},{x:232,y:181},{x:222,y:190}]};
+    const baseline=mapLabels([label],bounds);
+    assert.equal(baseline.length,1);
+    assert.deepEqual(mapLabels([label],bounds,[],new Map(),[],[diag]),baseline);
+});
+
+test('dense spatial buckets agree with exact unsplit deck predicates across cell edges and fitted bottom extension',()=>{
+    const view={left:9,right:381,top:62,bottom:286};
+    const candidate=(key,x,y)=>({key,center:{x,y},width:74,height:20,text:key,kind:'station-label',
+        station:[x,y],priority:50,bottomLimit:376});
+    const captions=[candidate('bottom-leaf',123,296),candidate('cross-boundary',205,145),candidate('off-edge',348,239)];
+    const shape=(x,y,w,h)=>({station:[0,0],top:[{x,y:y+8},{x:x+8,y},{x:x+w,y:y+h-8},{x:x+w-8,y:y+h}]});
+    const left=shape(9,263,215,82),cross=shape(157,125,80,35),right=shape(330,193,52,90);
+    const irrelevant=Array.from({length:30},(_,i)=>shape(750+i*4,100+i,80,28));
+    const local=[left,cross,right],plain=mapLabels(captions,view,[],new Map(),[],local);
+    const bag=mapLabels(captions,view,[],new Map(),[],[...irrelevant,...local]);
+    assert.ok(plain.length>=2);
+    assert.deepEqual(bag,plain);
+    for(const label of bag)for(const deck of local)assert.equal(deckOverlapArea(deck.top,label.bounds),0);
 });

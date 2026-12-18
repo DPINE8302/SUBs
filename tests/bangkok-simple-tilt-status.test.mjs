@@ -28,7 +28,7 @@ const code=ts.transpile([
     '} const SchematicMap=Simple;const renderer=new Simple();let map=renderer,nycBuildingRequest=0,disposeNycBuildingViewport;',
     cut(app,'function watchNycBuildingViewport(', 'const surveyWater='),
     cut(app,"    const cameraControls=document.createElement('div');", "    trackLegend=document.createElement('aside');"),
-    cut(app,"        uiContainer.dataset.mapMode='simple';", "        initializeLayers();"),
+    cut(app,"        uiContainer.dataset.mapMode='simple';", "        initializeLayers("),
     'watchNycBuildingViewport(map);map.draw();globalThis.w={map,cameraMode,north,retire(){map=undefined;}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 

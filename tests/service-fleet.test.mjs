@@ -1263,7 +1263,7 @@ test('a real L-to-6 walker boards a train still at the transfer terminal when it
     t.diagnostic(JSON.stringify({walk,ready,paused,departure:departed.simTime,arrived:arrived.simTime,transferWaitSeconds:platform.byLine['2'].transferWaitSeconds}));
 });
 
-test('an ordinary Auto terminal visit is not re-boarded when paused interval edits end back at Auto',()=>{
+test('paused interval edits returning to Auto do not board twice; the new rider boards only at actual close',()=>{
     const w=harness();
     const state=w.inspectLines(),train=state.trains[0],line=state.lines[1],route=w.journey(1,2);
     const rider=id=>({id,originStationId:1,destinationStationId:2,route,currentLegIndex:0,spawnTime:0,readyAt:0});
@@ -1274,13 +1274,15 @@ test('an ordinary Auto terminal visit is not re-boarded when paused interval edi
     w.exchange.add(second);state.queues[1].push(second);
     w.send('WATCH_INSPECTOR',{stationId:1,lineId:1});
     w.send('SET_INTERVAL',{id:1,interval:120});w.send('SET_INTERVAL',{id:1,interval:0});
+    assert.deepEqual(Array.from(train.passengers,p=>p.id),[first.id],'interval changes do not exchange riders while paused');
     w.send('START');
     for(let i=0;i<4&&train.state==='dwelling';i++)w.tick();
     const last=w.last('INSPECTOR_TELEMETRY').station,depart=last.recent.find(e=>e.kind==='departure'&&e.trainId===train.id);
-    assert.ok(depart);assert.equal(depart.boarded,1);
+    assert.ok(depart);assert.equal(depart.boarded,2);
     const serviceLog=w.last('TICK').services[1].recent.find(e=>e.stationId===1&&e.at===depart.at);
     assert.equal(serviceLog?.boarded,depart.boarded,'terminal service log and station inspector describe the same visit');
-    assert.equal(last.waiting,1);assert.ok(!train.passengers.includes(second));
+    assert.equal(last.waiting,0);
+    assert.deepEqual(Array.from(train.passengers,p=>p.id),[first.id,second.id],'each rider boards exactly once');
 });
 
 test('terminal boarding totals include both arrival and release after an Auto-to-timed edit, without counting a left-behind rider',()=>{
