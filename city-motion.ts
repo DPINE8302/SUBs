@@ -4,6 +4,9 @@ type P={x:number;y:number};
 // thousands of roof facets at pointer frequency. Rail and selection overlays stay live.
 // Ground follows the camera homography. Roof parallax is redrawn when the pointer rests.
 export function reprojectBackdrop(ctx:CanvasRenderingContext2D,image:HTMLCanvasElement,previous:CityCamera,current:CityCamera,w:number,h:number){
+    // A responsive resize changes the CSS coordinate space of the old raster.
+    // Use the exact paint rather than stretching the stale ground and roofs.
+    if(previous.cx!==current.cx||previous.cy!==current.cy)return false;
     if(!image.width||!image.height||previous.s<=0||current.s/previous.s<.82||current.s/previous.s>1.22||
         Math.abs(current.cp-previous.cp)>.15||Math.abs(current.sn-previous.sn)+Math.abs(current.cs-previous.cs)>.32)return false;
     const delta=current.project([previous.x,previous.y]);if(Math.abs(delta.x-w/2)>w*.16||Math.abs(delta.y-h/2)>h*.16)return false;

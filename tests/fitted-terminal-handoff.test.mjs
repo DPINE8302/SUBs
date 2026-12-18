@@ -82,7 +82,7 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
     dispatch(type,event={}){for(const fn of [...(entries.get(type)??[])])fn(event);},
     listenerCount(){return [...entries.values()].reduce((n,list)=>n+list.size,0);}
  };};
- const win=events(),activeWindow={value:true},modal={open:false};
+ const win=events(),activeWindow={value:true},modal={open:false},streetFailure={value:false};
  class Node{
     style={props:new Map(),getPropertyValue(k){return this.props.get(k);},setProperty(k,v){this.props.set(k,v);}};
     attrs={};children=[];dataset={};className='';events=new Map();
@@ -120,7 +120,9 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
  }
  class Street extends Renderer{
     constructor(opts){
-       super(opts.container);native.push(this);this.surface.tabIndex=0;this.center=[...opts.center];this.zoom=opts.zoom;this.pitch=opts.pitch;
+       super(opts.container);
+       if(streetFailure.value)throw Error('Fixture WebGL unavailable');
+       native.push(this);this.surface.tabIndex=0;this.center=[...opts.center];this.zoom=opts.zoom;this.pitch=opts.pitch;
        const owner=this, world=()=>512*2**owner.zoom;
        this.transform={maxZoom:22,padding:{left:0,right:0,bottom:0,top:0},width:frame.width,height:frame.height,
           get scale(){return 2**owner.zoom;},scaleZoom:Math.log2,zoomScale:z=>2**z,
@@ -132,6 +134,7 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
     _fitInternal(...args){return maplibre.Map.prototype._fitInternal.call(this,...args);}
     fitBounds(...args){(this.fitCalls??=[]).push(args);return maplibre.Map.prototype.fitBounds.call(this,...args);}
     flyTo(v){assert.equal(v.duration,0);this.jumpTo({...v,center:[v.center.lng,v.center.lat]});this.fire('moveend');return this;}
+    setStyle(_style,{diff}){assert.equal(diff,false);this.sources.clear();this.layers.clear();this.featureState={};}
  }
  const document={...events(),body,activeElement:body,visibilityState:'visible',hasFocus:()=>activeWindow.value,
       createElement:tag=>new Node(tag==='a'?credit:null),querySelector:k=>k==='#map'?root:k.includes('dialog[open]')&&modal.open?{}:null,getElementById:k=>k==='map'?root:k==='ui-container'?uiContainer:k==='atlas-camera-mode'?tilt:null};
@@ -151,7 +154,7 @@ function fixture(city='new-york',initialArmedHandle=-1,wide=false){
    fetch(){return new Promise(resolve=>styleReleases.push(()=>resolve({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})})));},requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},OPENFREEMAP_STYLE:'https://qa.invalid/style',URL,URLSearchParams,AbortSignal,setTimeout:()=>1,matchMedia:()=>({matches:false}),
    onMapClick:noop,onMapMouseMove:noop,updateApiBanner:noop,removePracticeSites:noop,showErrorBanner:noop,showApiConfigPanel:noop,showBanner:noop,
    metrics:{measureText(text){return {width:text==='Atlantic Av-Barclays Ctr'?130:text==='34 St-Herald Sq'?83:text.length*6.2};}}};
- vm.runInNewContext(code,ctx);ctx.p.attachFitWitness(fitPanel);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame,fitButton,frames,status,uiContainer,document,external,focusMoves,win,activeWindow,modal,refreshFit(){ctx.p.attachFitWitness(fitPanel);},replaceFit(){currentFit={disabled:false,isConnected:true};ctx.p.attachFitWitness(fitPanel);return currentFit;},key(name){const event={key:name,preventDefault(){this.cancelled=true;}};document.activeElement.events.get('keydown')?.(event);return !!event.cancelled;}};
+ vm.runInNewContext(code,ctx);ctx.p.attachFitWitness(fitPanel);return {p:ctx.p,ctx,layout,native,styleReleases,calls,legend,credit,dock,inspector,frame,fitButton,frames,status,uiContainer,document,external,focusMoves,win,activeWindow,modal,streetFailure,refreshFit(){ctx.p.attachFitWitness(fitPanel);},replaceFit(){currentFit={disabled:false,isConnected:true};ctx.p.attachFitWitness(fitPanel);return currentFit;},key(name){const event={key:name,preventDefault(){this.cancelled=true;}};document.activeElement.events.get('keydown')?.(event);return !!event.cancelled;}};
 }
 
 function fitted(f,city){
@@ -321,6 +324,48 @@ test(city+' Fit requires a fresh press after not-ready Street '+outcome,async()=
         assert.equal(f.status.textContent,'');
         assert.equal(current.featureState['stations:'+station.id].selected,true);
         assert.deepEqual(f.calls,paint);
+    }
+});
+
+for(const city of ['bangkok','new-york'])
+test(city+' queued ready Fit belongs to the same installed map and rail source',async()=>{
+    for(const next of ['ready Street','fallback then Arrow','new glyph source','failed Street','same Canvas then Arrow']){
+        const f=fixture(city,-1,true),line=city==='bangkok'?1:3;
+        const station=f.layout.stations.find(s=>s.id===(city==='bangkok'?4:19));assert.ok(station);
+        const simple=f.p.current;simple.jumpTo({center:[...station.geometry.coordinates],zoom:15.2,pitch:17,bearing:19});
+        f.p.setSelectedLine(line,true);f.p.selectStationForInspection(station.id);
+        const origin=['fallback then Arrow','new glyph source'].includes(next)?await toStreet(f):simple;
+        const source=origin.getSource('lines'),pan=()=>{f.p.current.getCanvas().focus();assert.equal(f.key('ArrowRight'),true);};
+        f.fitButton.onclick();assert.equal(f.frames.length,1,next);
+        if(next==='ready Street')await toStreet(f);
+        if(next==='fallback then Arrow'){origin.fire('webglcontextlost');pan();}
+        if(next==='new glyph source'){
+            origin.fire('error',{error:{message:'Fixture glyph unavailable'}});
+            assert.equal(origin.getSource('lines'),undefined);
+            f.fitButton.onclick();assert.equal(f.frames.length,1,'a missing ready source cannot admit another click');
+            origin.fire('style.load');assert.equal(f.p.current,origin);assert.notEqual(origin.getSource('lines'),source);
+        }
+        if(next==='failed Street'){
+            f.streetFailure.value=true;
+            const attempt=f.p.switchMapRenderer();f.styleReleases.shift()();await attempt;
+            assert.equal(f.uiContainer.dataset.mapReady,'true');assert.equal(f.p.current,simple);assert.equal(simple.getSource('lines'),source);
+        }
+        if(next==='same Canvas then Arrow')pan();
+        const owner=f.p.current,pose=f.p.view,messages=f.calls.slice(),focus=f.document.activeElement;
+        f.frames.shift()();assert.equal(f.frames.length,0,next);
+        assert.deepEqual(f.calls,messages,next);assert.equal(f.document.activeElement,focus,next);
+        assert.equal(owner.featureState['stations:'+station.id].selected,true,next);
+        assert.equal(owner.featureState['lines:'+line].selected,true,next);
+        if(['failed Street','same Canvas then Arrow'].includes(next)){
+            assert.notDeepEqual(f.p.view,pose,next);assert.equal(f.status.textContent,'',next);
+        }else{
+            assert.deepEqual(f.p.view,pose,next);assert.match(f.status.textContent,/Fit didn’t run during the map switch/,next);
+            assert.equal(owner.fitCalls?.length??0,0,next);
+            if(owner!==origin)assert.equal(origin.fitCalls?.length??0,0,next);
+            f.fitButton.onclick();assert.equal(f.frames.length,1,next);f.frames.shift()();
+            assert.notDeepEqual(f.p.view,pose,next);assert.equal(f.status.textContent,'',next);
+            assert.deepEqual(f.calls,messages,next);
+        }
     }
 });
 

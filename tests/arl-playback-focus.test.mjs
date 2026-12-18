@@ -43,12 +43,14 @@ const cameraCode=ts.transpile([
  'moving(){};bindKeys(){',
  part(renderer,"        this.canvas.addEventListener('keydown',","        this.canvas.addEventListener('pointerup',end);"),
  '}',
- part(renderer,'    invalidateCapturedTap(){','    invalidateCameraButtonTap(){'),
+ part(renderer,'    invalidateCapturedTap(){','    private relative('),
  part(renderer,'    private resetView(){','    setCityBuildings('),
  part(renderer,'    private changeZoom(','    focusJourney():'),
  part(renderer,'    hasPaddedFitViewport(','    addMarker('),
  '} globalThis.testSimpleScene=()=>new SchematicMap();',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
+const toolbarCode=ts.transpile(part(app,"    const cameraControls=document.createElement('div');",'    trackLegend=document.createElement(')+
+ '\nglobalThis.toolbar={cameraMode,north};',{target:ts.ScriptTarget.ES2022});
 const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(tickGuard);
 const finishCode=ts.transpile('(function(payload){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
@@ -81,6 +83,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  let viewportWidth=width,height=geometry?.height??740;
  const safeSide=geometry?.safeSide??0,safeBottom=geometry?.safeBottom??0;
  let activeElement=null,cameraEvidence,homeAction;
+ const tiltWrites=[];
  const screenBox=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
  const cameraBox=()=>geometry?.covered?screenBox(0,0,viewportWidth,height):
     screenBox(viewportWidth-7-safeSide-(height<=500?92:44),57,viewportWidth-7-safeSide,57+(height<=500?92:188));
@@ -98,7 +101,9 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  const rendererHost={ownerDocument:{defaultView:{matchMedia:()=>({matches:viewportWidth<=700}),getComputedStyle:()=>({visibility:'visible'})},
     getElementById:()=>({querySelector:()=>({getBoundingClientRect:cameraBox})})}};
 
- const document={body:{id:'body'},querySelector:()=>geometry?.mask?{}:null,get activeElement(){return activeElement;},set activeElement(next){
+ const document={body:{id:'body'},querySelector:()=>geometry?.mask?{}:null,
+ getElementById:id=>id==='atlas-camera-mode'?cx.toolbar?.cameraMode??null:null,
+ get activeElement(){return activeElement;},set activeElement(next){
     const old=activeElement;activeElement=next;if(old!==next)old?.onblur?.();
  }};
  const external={id:'external'};
@@ -137,6 +142,13 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     }
  }});
  document.createElement=tag=>{
+    if(tag==='div')return {append(){},setAttribute(){}};
+    if(tag==='button'){
+        const attrs=new Map();
+        return {setAttribute(k,v){attrs.set(k,v);if(this.id==='atlas-camera-mode'&&k==='aria-pressed')tiltWrites.push([k,v]);},
+            getAttribute:k=>attrs.get(k)??null,
+            get textContent(){return this.label;},set textContent(value){this.label=value;if(this.id==='atlas-camera-mode')tiltWrites.push(['text',value]);}};
+    }
     assert.equal(tag,'section');
     return {querySelector(key){
         if(key==='[data-arl-run]')return run;
@@ -210,6 +222,17 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
             const action=geometry.home;
             if(action.resize)[viewportWidth,height]=action.resize;
             if(action.rotate)scene.setSceneView({center:[100.54,13.72],bearing:37,pitch:24});
+            if(action.bearing)scene.setBearing(action.bearing);
+            let status,toolbar;
+            if(action.toolbar){
+                vm.runInContext(toolbarCode,cx);
+                const {cameraMode,north}=cx.toolbar;
+                status=()=>[cameraMode.textContent,cameraMode.getAttribute('aria-pressed'),scene.getPitch()];
+                const initial=status();if(!action.startFlat)cameraMode.onclick();const afterTilt=status();
+                if(action.useNorth)north.onclick();
+                toolbar={initial,afterTilt,afterOptionalNorth:status(),northBearing:scene.getBearing()};
+                tiltWrites.length=0;
+            }
             if(action.ordinary){cx.ARL_MODE=false;delete scene.onOwnedKeyboardHome;}
             if(action.staleSource)scene.source={data:cx.lines};
             if(action.staleStations)scene.stationSource={data:{...cx.stations}};
@@ -227,6 +250,11 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
                 altKey:!!action.alt,preventDefault(){prevented=true;}});
             cameraEvidence.home={before,after:captureMapView(cx.map),draws:cx.map.draws-draws,focus:document.activeElement.id,
                 prevented,keyDirty:scene.keyboardChangedSincePaint,retainedTap:!!scene.tapFrame,revision:cx.simulationRevision,view:cameraEvidence.drawView()};
+            if(toolbar){
+                toolbar.afterHome=status();toolbar.writes=tiltWrites.slice();
+                if(action.tiltAgain){cx.toolbar.cameraMode.onclick();toolbar.afterNextPress=status();}
+                cameraEvidence.home.toolbar=toolbar;
+            }
         };
     }
     const start=fromHud?hudRun:run;
@@ -608,6 +636,29 @@ test('blocked, retired, unfocused, synthetic, and modified ARL Home leave the cu
     assert.deepEqual(h.after,h.before,variant);
     assert.equal(h.draws,0,variant);assert.equal(h.keyDirty,false,variant);assert.equal(h.retainedTap,true,variant);
     assert.deepEqual(r.commands,['START'],variant);
+ }
+});
+
+test('the visible Replay Tilt control reports the exact pitch after an owned successful Home',()=>{
+ for(const [width,height,useNorth] of [[320,440,false],[390,740,true],[667,390,false],[844,390,true]]){
+    const r=exercise({width,initial:'fresh',geometry:{height,home:{bearing:37,toolbar:true,useNorth,tiltAgain:true}}});
+    const home=r.camera.home,t=home.toolbar;
+    assert.deepEqual(t.initial,['3D','false',0]);
+    assert.deepEqual(t.afterTilt,['2D','true',49]);
+    assert.deepEqual(t.afterOptionalNorth,t.afterTilt);
+    assert.equal(t.northBearing,useNorth?0:37);
+    assert.deepEqual(t.afterHome,['3D','false',0]);
+    assert.deepEqual(t.writes,[['text','3D'],['aria-pressed','false']]);
+    assert.deepEqual(t.afterNextPress,['2D','true',49]);
+    assert.equal(home.draws,1);assert.equal(home.focus,'canvas');
+    assert.deepEqual(r.commands,['START']);assert.equal(r.time,25212);assert.equal(r.budget,99999996.16666667);
+ }
+ const flat=exercise({width:390,initial:'fresh',geometry:{height:740,home:{toolbar:true,startFlat:true}}}).camera.home.toolbar;
+ assert.deepEqual(flat.afterHome,['3D','false',0]);assert.deepEqual(flat.writes,[]);
+ for(const [geometry,home] of [[{covered:true},{}],[{mask:true},{}],[{},{foreign:true}],[{},{staleSource:true}],[{},{key:'+'}]]){
+    const r=exercise({width:390,initial:'fresh',geometry:{height:740,...geometry,home:{...home,toolbar:true}}}),t=r.camera.home.toolbar;
+    assert.deepEqual(t.afterTilt,['2D','true',49]);assert.deepEqual(t.afterHome,t.afterTilt);
+    assert.deepEqual(t.writes,[]);assert.deepEqual(r.commands,['START']);
  }
 });
 
