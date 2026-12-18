@@ -27,10 +27,11 @@ const code=ts.transpile([
     slice(app,'function selectStationForInspection(','function stationServiceStop('),
     slice(app,'function renderStationDetails(){','function ownsCompactRemoveFocus'),
     slice(app,'function serviceStopIndex(){','function publishServiceRidership('),
+    slice(app,'function restoreRendererContext(){','function initializeLayers('),
     layers.slice(layers.indexOf('function visibleLayerControl')),
-    'function observe(payload){',
+    'function observe(payload,owner=simulationWorker){',
     slice(app,'            if(payload.revision!==simulationRevision)return;\n            // A watch for the previous tab', "        } else if(type==='NYC_EXTENDED_UNAVAILABLE')"),
-    '}', 'globalThis.p={renderStationDetails,observe};',
+    '}', 'globalThis.p={renderStationDetails,observe,restoreRendererContext};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
 function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resultInvisible=false,resultHidden=false,
@@ -40,7 +41,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
     const six=ny&&!savedLayout?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
     const stations={features:[...l.stations,...six.stations]},lines={features:[...l.lines,...six.lines]};
     for(const line of lines.features)if(reverse.includes(line.id))line.geometry.coordinates.reverse();
-    const watched=[],highlights=[],focus=[],scene=[],navigation=[],root={hidden:false};let active=null,writes=0,distances=0;
+    const watched=[],highlights=[],focus=[],scene=[],navigation=[],root={hidden:false};let active=null,writes=0,distances=0,modal=null;
     class Node{
         constructor(name,options={}){this.name=name;this.visibility=options.visibility??'visible';this.hidden=!!options.hidden;
             this.isConnected=true;this.dataset={};this.disabled=false;this.textContent=name;}
@@ -51,7 +52,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
     }
     class Button extends Node{}
     const body=new Node('BODY'),outside=new Button('Map layers');
-    const document={body,get activeElement(){return active;}};active=body;
+    const document={body,querySelector:()=>modal,getElementById:()=>null,get activeElement(){return active;}};active=body;
     let heading,rows,services,plan,observed,count,caption,html='';
     const containsOld=el=>!!rows&&[heading,plan,observed,count,caption,...rows,...services].includes(el);
     const panel={scrollTop:120,contains:containsOld,querySelector(q){return {'[data-station-heading]':heading,'.sf-plan':plan,'[data-observed-station]':observed,
@@ -80,19 +81,30 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
             plan=new Button('Plan a trip from here');observed=new Node('live');observed.ownerDocument=document;
             count=new Node('');caption=new Node('Count pending');
         }};
-    const ctx={document,HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
+    class Street{
+        constructor(ready){this.ready=ready;this.canvas=new Node('Map');}
+        getCanvas(){return this.canvas;}
+        getLayer(id){return this.ready&&id==='lines-main'?{}:null;}
+        getSource(id){return this.ready&&(id==='stations'||id==='lines')?{}:null;}
+        setFeatureState(id,change){highlights.push([id.id,change.selected]);}
+        fitBounds(){scene.push('fit bounds');} setCenter(){scene.push('set center');} resize(){scene.push('resize');}
+        jumpTo(){scene.push('jump to');}
+    }
+    class SchematicMap extends Street{}
+    const ctx={document,HTMLButtonElement:Button,SchematicMap,getComputedStyle:n=>({visibility:n.visibility}),stationDetailsPanel:panel,
         selectedStationId:selected,selectedLineId:null,stationSignature:'',simulationRevision:8,panelOpen:true,leftPanelMode:'station-details',
-        NYC_MODE:ny,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,samePlatformPoint,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,servedStops,stationQueueHeadline,stationLive,
+        NYC_MODE:ny,CAREER_MODE:false,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,samePlatformPoint,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,servedStops,stationQueueHeadline,stationLive,
         walkTrackChainage:(coords,anchors,measure)=>walkTrackChainage(coords,anchors,(a,b)=>{distances++;return measure(a,b);}),
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
-        map:{getLayer:id=>id==='lines-main'?{}:null,getSource:id=>id==='stations'||id==='lines'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
-            fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
+        map:new SchematicMap(true),pendingMapView:null,pendingFittedService:null,ordinaryResetComplete:false,
         showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){},
         stationServiceContext,stationService:null,uiContainer:{dataset:{}},
         setLeftPanelMode:(...args)=>navigation.push(['pane',...args]),setSelectedLine:(...args)=>navigation.push(['line',...args]),
         focusStationServiceReturn:()=>navigation.push(['return'])};
     vm.runInNewContext(code,ctx);ctx.p.renderStationDetails();
     return {ctx,panel,watched,highlights,scene,focus,outside,body,navigation,get services(){return services;},get chainageDistances(){return distances;},
+        makeStreet({ready=false,fallback=false}={}){ctx.map=new (fallback?SchematicMap:Street)(ready);return ctx.map;},
+        openModal(){modal=new Node('Modal');},
         get transferTitle(){return html.match(/<div><h3[^>]*>[^<]+<\/h3><small>([^<]+)/)?.[1];},get active(){return active;},get rows(){return rows;},get title(){return heading;},
         key(btn,{detail=0,trust=true,target=btn,owner=btn}={}){
             active=owner;btn.onclick({isTrusted:trust,detail,currentTarget:target});
@@ -118,6 +130,67 @@ for(const ny of [false,true])test((ny?'NYC actual 3-min platform transfer':'Bang
     f.ctx.p.observe(payload(next,8,2));assert.equal(f.panel.querySelector('[data-station-queue]').textContent,'2');
     assert.deepEqual(f.focus,[[name,{preventScroll:true}]],'worker refresh does not move station heading focus');
     assert.deepEqual(f.scene,[]);
+});
+
+for(const ny of [false,true])test((ny?'NYC platform link':'Bangkok Nearby row')+' selects and watches once while Street has no station source',()=>{
+    for(const style of ['first style','same instance style','Canvas fallback'])for(const detail of [0,1]){
+        const f=fixture({ny}),name=ny?'14 St-Union Sq (6)':'BL31 Sanam Chai',old=f.rows.find(row=>row.name===name);
+        const street=f.makeStreet({ready:style==='same instance style'});
+        if(street.ready){f.ctx.p.restoreRendererContext();street.ready=false;f.highlights.length=0;}
+        const id=ny?11:4;
+        assert.equal(street.getSource('stations'),null);
+        f.key(old,{detail});
+        assert.equal(f.ctx.selectedStationId,id,style);assert.equal(f.title.name,name,style);
+        assert.deepEqual(f.highlights,[],style);assert.deepEqual(f.scene,[],style);
+        assert.deepEqual(f.watched,[['WATCH_INSPECTOR',{stationId:3}],['WATCH_INSPECTOR',{stationId:id}]],style);
+        assert.equal(f.active,detail===0?f.title:f.body,style);assert.equal(f.panel.scrollTop,0,style);
+        const active=f.active;
+        f.key(old,{owner:active});
+        assert.equal(f.active,active);assert.equal(f.watched.length,2);
+        f.ctx.p.observe({revision:8,at:25920,station:{id:3,waiting:19,byLine:{},recent:[],upcoming:[]}});
+        assert.equal(f.panel.querySelector('[data-station-queue-label]').textContent,'Count pending');
+        f.ctx.p.observe({revision:8,at:25920,station:{id,waiting:8,byLine:{},recent:[],upcoming:[]}});
+        assert.equal(f.panel.querySelector('[data-station-queue]').textContent,'8');
+        if(style==='Canvas fallback'){
+            street.canvas.isConnected=false;f.makeStreet({ready:true,fallback:true});
+        }else street.ready=true;
+        f.ctx.p.restoreRendererContext();
+        assert.deepEqual(f.highlights,[[id,true]],style);assert.equal(f.watched.length,2,style);
+        assert.equal(f.active,active);assert.deepEqual(f.scene,[]);assert.deepEqual(f.navigation,[]);
+    }
+    const f=fixture({ny}),initial=f.title.name,next=ny?'14 St-Union Sq (6)':'BL31 Sanam Chai',id=ny?11:4;
+    const street=f.makeStreet(),retiring=f.rows.find(row=>row.name===next);
+    f.key(retiring);
+    f.key(f.rows.find(row=>row.name===initial));
+    f.key(retiring,{owner:f.title}); // Same origin as the first card, different mounted owner.
+    street.ready=true;f.ctx.p.restoreRendererContext();
+    f.key(retiring,{owner:f.title});
+    assert.equal(f.title.name,initial);assert.equal(f.active,f.title);
+    assert.deepEqual(f.watched,[3,id,3].map(stationId=>['WATCH_INSPECTOR',{stationId}]));
+    assert.deepEqual(f.highlights,[[3,true]]);assert.deepEqual(f.scene,[]);
+});
+
+test('a Nearby callback never acts from an older card, invalid endpoint or unowned Street gap',()=>{
+    for(const ny of [false,true])for(const [name,edit,extras] of [
+        ['loading Canvas',f=>f.makeStreet({fallback:true})],['no renderer',f=>{f.ctx.map=undefined;}],
+        ['dead Street canvas',f=>{f.ctx.map.canvas.isConnected=false;}],['no worker',f=>{f.ctx.simulationWorker=undefined;}],
+        ['Replay',f=>{f.ctx.ARL_MODE=true;}],['Rush',f=>{f.ctx.RUSH_MODE=true;}],
+        ['reset',f=>{f.ctx.ordinaryResetComplete=true;}],['foreign pane',f=>{f.ctx.leftPanelMode='route-details';}],
+        ['closed panel',f=>{f.ctx.panelOpen=false;}],['modal',f=>f.openModal()],['old revision',f=>{f.ctx.simulationRevision++;}],
+        ['owner selected another stop',f=>{f.ctx.selectedStationId=1;}],
+        ['replaced origin',f=>{const stops=f.ctx.stations.features;stops[2]={...stops[2]};}],
+        ['replaced goal',(f,id)=>{const stops=f.ctx.stations.features;const at=stops.findIndex(s=>s.id===id);stops[at]={...stops[at]};}],
+        ['removed goal',(f,id)=>{f.ctx.stations.features=f.ctx.stations.features.filter(s=>s.id!==id);}],
+        ['retired row',(_,id,row)=>{row.isConnected=false;}],['hidden row',(_,id,row)=>{row.hidden=true;}],
+        ['untrusted event',null,()=>({trust:false})],['foreign event',null,f=>({target:f.outside})],
+    ]){
+        const f=fixture({ny}),home=f.title,old=f.rows.find(row=>row.name===(ny?'14 St-Union Sq (6)':'BL31 Sanam Chai'));
+        f.makeStreet();edit?.(f,ny?11:4,old);const before=f.ctx.selectedStationId;
+        f.key(old,extras?.(f)??{});
+        assert.equal(f.ctx.selectedStationId,before,name);assert.equal(f.title,home,name);
+        assert.deepEqual(f.watched,[['WATCH_INSPECTOR',{stationId:3}]],name);
+        assert.deepEqual(f.highlights,[],name);assert.deepEqual(f.focus,[],name);assert.deepEqual(f.scene,[],name);
+    }
 });
 
 test('Nearby does not commandeer pointer, untrusted, hidden, unrelated or externally moved focus',()=>{

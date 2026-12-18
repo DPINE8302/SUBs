@@ -49,7 +49,7 @@ const output=ts.transpile([state,
  part('function payForConstruction(', 'function removePracticeSites('),
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
  part('function selectStationForInspection(', 'function focusStationServiceReturn('),
- part('function watchInspector(', 'function renderLiveInspector(').replace('function watchInspector(', 'function watchInspectorOnApp('),
+ part('let selectedReadyQueue:', 'function renderLiveInspector(').replace('function watchInspector(', 'function watchInspectorOnApp('),
  part('function restoreRendererContext(', 'function initializeLayers('),
  part('let latestImportSelection=', '// --- UI RENDERING'),
  part('function setSelectedLine(', 'let driveResult').replace('function setSelectedLine(', 'function selectLineOnMap('),
@@ -65,7 +65,7 @@ const output=ts.transpile([state,
  if(payload.revision!==simulationRevision)return;const {simTime,budget,stationQueues,dailyStationRidership,dailyLineRidership}=payload;
  simulationProgress={...simulationProgress,simTime,budget};${pairTickTail}}else if(type==='INSPECTOR_TELEMETRY'){${pairReceive}}}`,
  `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
- 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,pairOpen(value){panelOpen=value;watchInspectorOnApp();},retireWatchWorker(){simulationWorker={postMessage(){}};},mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -770,4 +770,37 @@ test('a built local beyond the persisted ID range stays playable but refuses Exp
     assert.equal(reopened.layout.lines[1].properties.sharedWith,maximum);
     assert.deepEqual(reopened.layout.lines[1].geometry,reopened.layout.lines[0].geometry);
     assert.equal(reopened.progress.budget,5e9);
+});
+
+test('only a matching selected-Service queue sample can paint the distinct ready row',()=>{
+ const f=fixture();f.adopt(sample(3,120,'Shared platform',[1,2]));f.watchInspectorOnApp();
+ const key='[data-service-ready]',q=()=>f.node(key).textContent;
+ assert.match(f.routeDetailsPanel.markup,/>Ready for this service</);
+ assert.match(f.routeDetailsPanel.markup,/>Station queues · all services</);
+ const receive=(revision,at,id,readyForService,station=null)=>{
+   const line={id,byStation:{},trains:[],...(readyForService===undefined?{}:{readyForService})};
+   f.pairPacket('INSPECTOR_TELEMETRY',{revision,at,day:1,line,station});
+ };
+ const at=25200;
+ assert.equal(q(),'—');
+ receive(0,at,1,11);receive(1,at,2,22);receive(1,at-12,1,33);
+ assert.equal(q(),'—');
+ receive(1,at,1,74);assert.equal(q(),'74');
+ receive(1,at,2,19);assert.equal(q(),'74','another line cannot replace an exact current owned count');
+ receive(1,at,1,19,{id:1});assert.equal(q(),'74','a station-and-line packet cannot own the selected-only result');
+ f.pairOpen(false);receive(1,at,1,27);f.pairOpen(true);f.render();
+ assert.equal(q(),'—','a packet delivered while closed is not an observed Service result');
+ receive(1,at,1,74);assert.equal(q(),'74');
+ f.setProgress({simTime:at+12,budget:5e9});f.render();assert.equal(q(),'—');
+ receive(1,at+12,1,0);assert.equal(q(),'0','only a completed measurement can show zero');
+ receive(1,at+12,1,undefined);assert.equal(q(),'—','a watch without a complete result is unknown');
+ receive(1,at+12,1,16_385);assert.equal(q(),'—');
+ receive(1,at+12,1,74);
+ f.select(2);assert.equal(q(),'—');
+ receive(1,at+12,2,19);assert.equal(q(),'19');
+ f.load(sample(3,120,'Replaced physical line',[1,2]));
+ receive(1,at+12,2,74);assert.equal(q(),'—');
+ f.retireWatchWorker();receive(2,at+12,2,74);assert.equal(q(),'—','the retired Worker cannot paint this row');
+ const rush=fixture({rush:true});rush.adopt(sample(3,120,'Challenge'));
+ assert.doesNotMatch(rush.routeDetailsPanel.markup,/Ready for this service|Station queues · all services/);
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -9,7 +10,7 @@ import {CITY_PROFILES} from '../city-profile.ts';
 import {corridorHitRadius,corridorMetrics,paintCorridor,paintPlatform,paintSpeedPaths,platformFootprint,
     speedParent,speedPath,trackPath,STATION_DOT_CORE_RADIUS} from '../city-track-render.ts';
 import {connectedTrackCount} from '../first-service.ts';
-import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {normalizeLayout,isPersistableExpressParentId} from '../scenario-storage.ts';
 import {SERVICE_SPEED} from '../service-fleet.ts';
 import {connectedStopCount} from '../shared-service.ts';
@@ -22,7 +23,7 @@ const app=ast('index.tsx'),atlas=ast('schematic-map.ts');
 const model=atlas.statements.find(n=>ts.isClassDeclaration(n)&&n.name.text==='SchematicMap');
 const select=(file,members,name)=>members.find(m=>m.name?.getText(file)===name)?.getText(file)??'';
 const compiled=new vm.Script(ts.transpile([
-    'let nextLineId=2;',select(atlas,atlas.statements,'segment'),
+    'let nextLineId=2;const routeTints=new Map();',select(atlas,atlas.statements,'segment'),select(atlas,atlas.statements,'lightRoute'),
     'class SchematicMap{draw(){} paintAtlas(){} drawCityVolumes(){} paintLabels(){} paintBuildings(){}',
     ...['getCanvas','getSource','addSource','rebuildHeadings','addLayer','getLayer','setLayoutProperty','setFeatureState','state','features',
         'expressRibbonRemovalIntent','queryRenderedFeatures','displayedStationHeading','renderedStationCoreAt','syncCamera','project','unproject','paint']
@@ -254,5 +255,134 @@ test('the physical parent, exact station, native stand-in and non-Normal diagnos
             assert.deepEqual(legacy.hit(legacy.stripe),{source:'lines',id:1});legacy.click(legacy.stripe);
             assert.deepEqual(ids(legacy.lines),[]);
         }
+    }
+});
+
+
+const depthFit={
+    bangkok:[
+        [390,337,[100.49847184214003,13.736614212719553],7667.645253580106],
+        [358.52,288,[100.50334864849827,13.735643554797198],5656.319933499695],
+    ],
+    'new-york':[
+        [390,337,[-73.97686649593822,40.7289057982154],7527.508947521203],
+        [358.52,288,[-73.97684230949012,40.72900062134412],6819.97084606217],
+    ],
+};
+function relativeLight(hex){
+    return [1,3,5].reduce((sum,i,k)=>{const c=parseInt(hex.slice(i,i+2),16)/255;
+        return sum+[.2126,.7152,.0722][k]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);},0);
+}
+function colorContrast(a,b){
+    const x=relativeLight(a),y=relativeLight(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
+}
+function inRing(p,ring){
+    let inside=false;
+    for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+        const a=ring[i],b=ring[j];
+        if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+    }
+    return inside;
+}
+function terrainCoverage(path,water){
+    let wet=0,land=0,firstWater;
+    for(let i=1;i<path.length;i++){
+        const a=path[i-1],b=path[i],length=Math.hypot(b.x-a.x,b.y-a.y),n=Math.ceil(length/.4);
+        for(let j=0;j<n;j++){
+            const t=(j+.5)/n,p={x:a.x+t*(b.x-a.x),y:a.y+t*(b.y-a.y)};
+            if(water.some(r=>inRing(p,r))){wet+=length/n;firstWater??=p;}
+            else land+=length/n;
+        }
+    }
+    return {wet,land,firstWater};
+}
+for(const city of ['bangkok','new-york'])test(city+' Day Elevation gives the unselected real corridor a readable edge over land and water',()=>{
+    const f=scene(city,'touch'),asset=city==='bangkok'?'assets/bangkok-atlas.json.gz':'assets/cities/NYC/nyc-overview.json.gz';
+    const actual=JSON.parse(gunzipSync(readFileSync(new URL('../'+asset,import.meta.url))));
+    const normalized=normalizeLayout({lines:f.lines.features,stations:f.stations.features});
+    f.lines.features=normalized.lines;f.stations.features=normalized.stations;f.map.getSource('lines').setData(f.lines);
+    f.map.getSource('stations').setData(f.stations);f.env.stationsToggle.checked=false;
+    f.setView('depth');
+    assert.equal(f.map.getLayer('stations-points').layout.visibility,'none');
+    const source=JSON.stringify(normalized),color=trackElevationColor(normalized.lines[0].properties.elevation);
+    assert.equal(color,city==='bangkok'?'#68ba87':'#9584dc');
+    for(const [width,height,center,scale] of depthFit[city]){
+        Object.assign(f.canvas,{clientWidth:width,clientHeight:height});
+        Object.assign(f.map,{center,scale,bearing:15,pitch:0});f.map.syncCamera();
+        const [ox,oy]=actual.meta?.originE5??[10045000,1370000];
+        const water=actual.water.map(r=>r.map(([x,y])=>f.map.project([(x+ox)/1e5,(y+oy)/1e5])));
+        for(const selected of [1,2,null]){
+            for(const id of [1,2])f.map.setFeatureState({source:'lines',id},{selected:id===selected});
+            const paths=normalized.lines.map(line=>trackPath(f.map.camera,line.geometry.coordinates,corridorMetrics(scale,2,line.id===2).center));
+            let projects=0;
+            const project=f.map.camera.project;
+            f.map.camera.project=function(p){projects++;return project.call(this,p);};
+            f.env.darkAtlas=()=>false;
+            const day=f.paint(),dayProjects=projects;
+            projects=0;
+            f.env.darkAtlas=()=>true;
+            const night=f.paint(),nightProjects=projects;
+            f.map.camera.project=project;
+            assert.equal(dayProjects,nightProjects,'backing reuses the existing route projections');
+            const backings=day.filter(r=>r.color==='#183120'),regular=day.filter(r=>r.color!=='#183120');
+            assert.deepEqual(day,backings.concat(regular),'backings lie below every original stroke');
+            assert.ok(!night.some(r=>r.color==='#183120'));
+            assert.equal(backings.length,selected===null?2:1);
+            assert.deepEqual(plain(regular.map(({color,...shape})=>shape)),plain(night.map(({color,...shape})=>shape)),
+                'existing geometry, widths, draw order and selection halo do not change');
+            assert.deepEqual(day.filter(r=>r.color===color).map(r=>r.width).sort(),[3.1,4.1]);
+            const contrasted=[];
+            for(const id of [1,2]){
+                const points=paths[id-1],stroke=backings.find(b=>JSON.stringify(b.points)===JSON.stringify(points));
+                if(id===selected){assert.equal(stroke,undefined);continue;}
+                assert.ok(stroke);
+                const casing=regular.find(r=>r.color==='#faf8f5cd'&&JSON.stringify(r.points)===JSON.stringify(points));
+                assert.ok(Math.abs(stroke.width-casing.width-1.5)<1e-9);
+                assert.ok(colorContrast(stroke.color,'#a8cfe7')>8.5&&
+                    colorContrast(stroke.color,city==='bangkok'?'#f6f0e3':'#f1f0ed')>12.29&&colorContrast(stroke.color,color)>3.9);
+                const {wet,land,firstWater}=terrainCoverage(stroke.points,water);
+                assert.ok(wet>10&&land>200);
+                assert.deepEqual(f.inspect(firstWater),{source:'lines',id});
+                contrasted.push(id);
+            }
+            assert.deepEqual(contrasted,[1,2].filter(id=>id!==selected));
+            const a=corridorMetrics(scale,2,false),b=corridorMetrics(scale,2,true);
+            assert.ok(Math.abs(b.center-(a.halfWidth+.75)-(b.halfWidth+.75)-.5)<1e-9,'physical bands retain a visible gap');
+            if(selected===null){
+                const minimum=backings.reduce((sum,r)=>sum+r.width/2,0);
+                const [local,express]=paths;
+                for(let i=1;i<express.length;i++){
+                    const a=express[i-1],b=express[i],n=Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/.35);
+                    for(let j=0;j<n;j++){
+                        const t=(j+.5)/n,point={x:a.x+t*(b.x-a.x),y:a.y+t*(b.y-a.y)};
+                        assert.ok(pathDistance(point,local)>minimum,
+                            'actual fitted Local and Express backings stay apart even through curves');
+                    }
+                }
+            }
+        }
+    }
+    assert.equal(JSON.stringify(normalized),source);
+});
+test('Day Elevation dense actual NYC L/Express and 6 crossings never put the backing above a colored track or an existing selection',()=>{
+    const f=scene('new-york','touch'),six=nycSixLayout(7,3);
+    // Use the actual L/6 transfer geometry and an ordinary inherited Express.
+    const joined=normalizeLayout({lines:[...f.lines.features,...six.lines],stations:[...f.stations.features,...six.stations]});
+    f.lines.features=joined.lines;f.stations.features=joined.stations;
+    f.map.getSource('lines').setData(f.lines);f.map.getSource('stations').setData(f.stations);
+    f.env.stationsToggle.checked=false;f.setView('depth');
+    const transfer=joined.stations.find(s=>s.id===3);
+    Object.assign(f.map,{center:transfer.geometry.coordinates,scale:70000,pitch:36,bearing:-22});f.map.syncCamera();
+    for(const id of [1,2,3]){
+        for(const k of [1,2,3])f.map.setFeatureState({source:'lines',id:k},{selected:k===id});
+        f.env.darkAtlas=()=>false;const day=f.paint();
+        f.env.darkAtlas=()=>true;const night=f.paint();
+        assert.deepEqual(day.slice(0,2).map(r=>r.color),['#183120','#183120']);
+        const primary=day.filter(r=>r.color!=='#183120');
+        assert.deepEqual(plain(primary.map(({color,...shape})=>shape)),plain(night.map(({color,...shape})=>shape)));
+        assert.equal(primary.filter(r=>r.color==='#145746').length,1);
+        const halo=primary.find(r=>r.color==='#145746'),line=joined.lines.find(x=>x.id===id);
+        const expected=trackPath(f.map.camera,line.geometry.coordinates,corridorMetrics(70000,line.properties.trackCount,!!line.properties.sharedWith).center);
+        assert.deepEqual(plain(halo.points),plain(expected));
     }
 });

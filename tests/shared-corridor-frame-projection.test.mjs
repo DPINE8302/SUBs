@@ -45,7 +45,8 @@ function painting({city,directory='Normal',width=390,height=740,noReuse=false,re
         get(target,key){return target[key]??((...args)=>commandLog.push([String(key),...args]));},
         set(target,key,value){target[key]=value;commandLog.push(['set',String(key),value]);return true;}
     });
-    const draw=(...args)=>paintCorridor(...(noReuse?args.slice(0,8):args));
+    // Reference drops only the shared projection cache, not the daylight backing flag.
+    const draw=(...args)=>noReuse?paintCorridor(...args.slice(0,8),undefined,args[9]):paintCorridor(...args);
     const env={paintCorridor:draw,trackElevationColor,darkAtlas:()=>false,ACTIVE_CITY:city,
         window:{devicePixelRatio:2,setTimeout:()=>0,clearTimeout:stop}};
     model.runInNewContext(env);
@@ -70,7 +71,8 @@ test('packed shared rail projects only once per painted Normal or Elevation fram
         const options={city,directory,width:390,height:740,withIndependent:true},subject=painting(options),reference=painting({...options,noReuse:true});
         for(const frame of [{},{zoom:74000,bearing:31,pitch:34,selected:1},{zoom:74000,bearing:-25,pitch:1,selected:2,night:true},{}]){
             const a=subject.render(frame),b=reference.render(frame);
-            assert.equal(a.count,b.count-subject.points,city+directory+JSON.stringify(frame));
+            const extraBackings=directory==='Elevation'&&!frame.night?3-Number(Boolean(frame.selected)):0;
+            assert.equal(b.count-a.count,(1+extraBackings)*subject.points,city+directory+JSON.stringify(frame));
             assert.equal(a.unique,subject.points,'distinct literal alignment gets its own full projection');
             assert.equal(a.bytes,b.bytes,'selection, swatch, casing, rail strokes, geometry and order must all match');
         }
@@ -84,7 +86,11 @@ test('a standalone route and equal-but-different coordinate arrays do not share 
         const a=painting(options),b=painting({...options,noReuse:true});
         for(const frame of [{zoom:18500,pitch:0,bearing:0},{zoom:100000,pitch:25,bearing:19,selected:reference==='none'?1:2}]){
             const actual=a.render(frame),old=b.render(frame);
-            assert.equal(actual.count,old.count);assert.equal(actual.bytes,old.bytes);
+            const paths=reference==='none'?1:2;
+            const extraBackings=directory==='Elevation'?paths-Number(Boolean(frame.selected)):0;
+            assert.equal(old.count-actual.count,extraBackings*a.points,
+                'each daylight backing reuses its own route samples, not a different coordinate array');
+            assert.equal(actual.bytes,old.bytes);
         }
     }
 });

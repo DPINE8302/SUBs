@@ -26,7 +26,7 @@ const appProgram=compile([
   'let constructionBtn,plannerBtn,analyticsBtn,trackAnchorCue,tripRefreshFocus;let inspectorWatch="",inspectorTelemetry=null,stationService=null,fleetChangeMessage="",mapQueueSignature="";',
   'const simulationRevision=3,simulationProgress={simTime:25920,budget:4.8e9};let mode="none",mapRidership=false;',
   'const lines={features:layout.lines},stations={features:layout.stations},journeyResult=null,cohortOverlayActive=false;',
-  part(app,'function watchInspector(){','function renderLiveInspector('),
+  part(app,'let selectedReadyQueue:','function renderLiveInspector('),
   part(app,'function showPanel(','function focusStationServiceReturn('),
   part(app,'function setLeftPanelMode(','function setMode('),
   idSelect,read('layers-focus.ts').slice(read('layers-focus.ts').indexOf('function visibleLayerControl')),

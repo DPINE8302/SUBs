@@ -33,7 +33,7 @@ const code=ts.transpile([
     part(practice,'    const bounds = ', '    if (stations.features.length'),'}',
     'function fitRush(){const RUSH_MODE=true;',
     part(init,'    if(RUSH_MODE){', '    restoreRendererContext();'),'}',
-    part(app,'function fitCityCorridor(){', 'function fitServiceOnMap(){'),
+    part(app,'function fitCityCorridor(){', 'function fitServiceOnMap('),
     'globalThis.subject={fitDemo,fitPractice,fitRush,fitCityCorridor,scene,inputs,practice:PRACTICE_SITES.map(s=>s.center),demo:demoCoordinates};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 

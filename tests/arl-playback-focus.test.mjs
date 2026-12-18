@@ -13,6 +13,7 @@ import {CityCamera,fitGroundBox,fitGroundPoints} from '../city-camera.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {captureMapView,sameHandoffCamera,schematicScaleForZoom,streetZoomForScale} from '../map-handoff.ts';
 import {corridorMetrics,trackPath,speedPath} from '../city-track-render.ts';
+import {serviceFitInsets} from '../service-fit.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),source=readFileSync(workerUrl,'utf8'),deps=new Map();
 for(const {fileName} of ts.preProcessFile(source).importedFiles){
@@ -26,7 +27,7 @@ const workerCode=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true);
 const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel','setLeftPanelMode',
- 'fitCompactBangkokOpening','fitArlOpeningMap','revealArlOpeningAfterRun'];
+ 'fitCompactBangkokOpening','fitArlOpeningMap','revealArlOpeningAfterRun','resetArlCorridorFromHome','fitArlCorridor'];
 const renderer=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
 const part=(source,a,b)=>{
  const start=source.indexOf(a),end=source.indexOf(b,start+a.length);assert.ok(start>=0&&end>start,a);
@@ -36,10 +37,15 @@ const cameraCode=ts.transpile([
  'const HOME=CITY.center,clamp=(v,a,b)=>Math.min(Math.max(v,a),b);',
  part(renderer,'function segment(','export class SchematicMap'),
  'class SchematicMap {camera=new CityCamera();center=[...HOME];scale=CITY.scale;scaleMin=1700;scaleMax=370000;pitch=0;bearing=0;',
- 'states=new Map();speedParents=new Map();host=rendererHost;canvas=fixtureCanvas;source={};draws=0;draw(){this.draws++;}',
- 'getCanvas(){return this.canvas;}getSource(){return this.source;}getLayer(id){return ["stations-points","lines-main"].includes(id)?{id}:null;}',
+ 'states=new Map();speedParents=new Map();host=rendererHost;canvas=fixtureCanvas;source={data:lines};stationSource={data:stations};draws=0;draw(){this.draws++;}',
+ 'getCanvas(){return this.canvas;}getSource(id){return id==="stations"?this.stationSource:this.source;}getLayer(id){return ["stations-points","lines-main"].includes(id)?{id}:null;}',
  'features(l){return l.id==="stations-points"?stations.features:lines.features;}',
- part(renderer,'    private syncCamera(){','    setCityBuildings('),
+ 'moving(){};bindKeys(){',
+ part(renderer,"        this.canvas.addEventListener('keydown',","        this.canvas.addEventListener('pointerup',end);"),
+ '}',
+ part(renderer,'    invalidateCapturedTap(){','    invalidateCameraButtonTap(){'),
+ part(renderer,'    private resetView(){','    setCityBuildings('),
+ part(renderer,'    private changeZoom(','    focusJourney():'),
  part(renderer,'    hasPaddedFitViewport(','    addMarker('),
  '} globalThis.testSimpleScene=()=>new SchematicMap();',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -72,28 +78,35 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     assert.equal(step.simTime,initial==='finished'?31500:27000);
     send('PAUSE');
  }
- const height=geometry?.height??740,safeSide=geometry?.safeSide??0,safeBottom=geometry?.safeBottom??0;
- let activeElement=null,cameraEvidence;
+ let viewportWidth=width,height=geometry?.height??740;
+ const safeSide=geometry?.safeSide??0,safeBottom=geometry?.safeBottom??0;
+ let activeElement=null,cameraEvidence,homeAction;
  const screenBox=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
- const cameraBox=geometry?.covered?screenBox(0,0,width,height):screenBox(width-7-safeSide-(height<=500?92:44),57,width-7-safeSide,57+(height<=500?92:188));
+ const cameraBox=()=>geometry?.covered?screenBox(0,0,viewportWidth,height):
+    screenBox(viewportWidth-7-safeSide-(height<=500?92:44),57,viewportWidth-7-safeSide,57+(height<=500?92:188));
  const insetBox=selector=>({
-    '.transit-dock':screenBox(safeSide,height-102-safeBottom,width-safeSide,height-48-safeBottom),
+    '.transit-dock':screenBox(safeSide,height-102-safeBottom,viewportWidth-safeSide,height-48-safeBottom),
     '.subway-masthead':screenBox(Math.max(7,safeSide),7,148,51),
-    '.ap-utilities':screenBox(width-180,7,width-Math.max(7,safeSide),51),
+    '.ap-utilities':screenBox(viewportWidth-180,7,viewportWidth-Math.max(7,safeSide),51),
  })[selector];
- const short=width>=540&&width<=700&&height<=500;
- const frame=()=>short&&!sheet.hidden?screenBox(Math.min(306,Math.max(246,width*.44))+15,0,width,height-102-safeBottom):
-    screenBox(0,0,width,height);
- const fixtureCanvas={get clientWidth(){return frame().width;},get clientHeight(){return frame().height;},getBoundingClientRect:frame};
- const rendererHost={ownerDocument:{defaultView:{matchMedia:()=>({matches:width<=700}),getComputedStyle:()=>({visibility:'visible'})},
-    getElementById:()=>({querySelector:()=>({getBoundingClientRect:()=>cameraBox})})}};
+ const short=()=>viewportWidth>=540&&viewportWidth<=700&&height<=500;
+ const frame=()=>short()&&!sheet.hidden?screenBox(Math.min(306,Math.max(246,viewportWidth*.44))+15,0,viewportWidth,height-102-safeBottom):
+    screenBox(0,0,viewportWidth,height);
+ const canvasEvents=new Map(),fixtureCanvas={id:'canvas',isConnected:true,closest:()=>null,
+    get clientWidth(){return frame().width;},get clientHeight(){return frame().height;},getBoundingClientRect:frame,getClientRects:()=>[frame()],
+    get ownerDocument(){return document;},addEventListener(type,fn){canvasEvents.set(type,fn);}};
+ const rendererHost={ownerDocument:{defaultView:{matchMedia:()=>({matches:viewportWidth<=700}),getComputedStyle:()=>({visibility:'visible'})},
+    getElementById:()=>({querySelector:()=>({getBoundingClientRect:cameraBox})})}};
 
  const document={body:{id:'body'},querySelector:()=>geometry?.mask?{}:null,get activeElement(){return activeElement;},set activeElement(next){
     const old=activeElement;activeElement=next;if(old!==next)old?.onblur?.();
  }};
  const external={id:'external'};
  const {lines,stations}=connected?board:{lines:[],stations:[]};
- const sheet={hidden:false,inert:false};
+ const sheet={hidden:false,inert:false,getBoundingClientRect:()=>geometry?.tallSheet?
+    screenBox(0,50,viewportWidth,height):short()?screenBox(8,55,frame().left-15,height-107-safeBottom):
+    viewportWidth<=700?screenBox(8,Math.max(60,height-107-safeBottom-385),viewportWidth-8,height-107-safeBottom):
+    screenBox(16,65,335,height-110)};
  const history=new Map();
  const blurButton=button=>{
     if(document.activeElement!==button)return;
@@ -139,13 +152,14 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     stationDetailsPanel:workspace,constructionBtn:workspace,analyticsBtn:workspace,plannerBtn:workspace,
     uiContainer:{dataset:{mapReady:'true'},querySelector:selector=>geometry&&insetBox(selector)?{getBoundingClientRect:()=>insetBox(selector)}:null},
     CityCamera,fitGroundBox,fitGroundPoints,CITY:CITY_PROFILES.bangkok,maplibregl,streetZoomForScale,schematicScaleForZoom,
-    corridorMetrics,trackPath,speedPath,fixtureCanvas,rendererHost,captureMapView,sameHandoffCamera,arlMapOpened:false,pendingArlOpeningCamera:null,
+    corridorMetrics,trackPath,speedPath,fixtureCanvas,rendererHost,captureMapView,sameHandoffCamera,serviceFitInsets,ordinaryResetComplete:false,
+    arlMapOpened:false,pendingArlOpeningCamera:null,
     pendingMapView:null,selectedStationId:null,selectedLineId:null,
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,simulationRevision:1,arlHudPauseHandoff:false,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
     ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,
     simulationProgress:{simTime:last?.simTime??ARL_START,budget:last?.budget??ARL_BASE_BUDGET},
-    matchMedia:q=>({matches:q==='(min-width:701px)'?width>=701:q==='(max-width:700px)'?width<=700:q==='(min-width:1100px)'?width>=1100:false}),
-    getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,
+    matchMedia:q=>({matches:q==='(min-width:701px)'?viewportWidth>=701:q==='(max-width:700px)'?viewportWidth<=700:q==='(min-width:1100px)'?viewportWidth>=1100:false}),
+    getComputedStyle:target=>({visibility:target.visibility==='hidden'?'hidden':target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,
     clearStationService:noop,selectStationForInspection:noop,setSelectedLine:noop,mode:'none',watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
     renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside||finishing&&complete?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
     setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,cashflowDisplay:null,
@@ -161,7 +175,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     if(geometry)vm.runInContext(cameraCode,cx);
     vm.runInContext(runCode,cx);
     if(geometry){
-        const scene=cx.testSimpleScene();
+        const scene=cx.testSimpleScene();scene.bindKeys();
         cx.map=geometry.street?{fitBounds(bounds,opts){this.lastFit={bounds,opts};}}:scene;
         if(geometry.restored){
             scene.setSceneView({center:[100.54,13.72],bearing:27,pitch:21});
@@ -186,12 +200,34 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
                 const p=cx.map.project(point),margin=5,view=frame(),x=p.x+view.left,y=p.y+view.top;
                 return x>=Math.max(view.left,safeSide)+margin&&x<=view.right-safeSide-margin&&y>=64&&
                   y<=Math.min(view.bottom,height-102-safeBottom)-margin&&
-                  (x+margin<cameraBox.left||x-margin>cameraBox.right||y+margin<cameraBox.top||y-margin>cameraBox.bottom);
+                  (x+margin<cameraBox().left||x-margin>cameraBox().right||y+margin<cameraBox().top||y-margin>cameraBox().bottom);
             };
             return {stops:cx.stations.features.filter(s=>visible(s.geometry.coordinates)).map(s=>s.id),
                 vertices:cx.lines.features[0].geometry.coordinates.filter(visible).length};
         };
         if(cameraEvidence.drawView)cameraEvidence.before=cameraEvidence.drawView();
+        if(geometry.home)homeAction=()=>{
+            const action=geometry.home;
+            if(action.resize)[viewportWidth,height]=action.resize;
+            if(action.rotate)scene.setSceneView({center:[100.54,13.72],bearing:37,pitch:24});
+            if(action.ordinary){cx.ARL_MODE=false;delete scene.onOwnedKeyboardHome;}
+            if(action.staleSource)scene.source={data:cx.lines};
+            if(action.staleStations)scene.stationSource={data:{...cx.stations}};
+            if(action.unready)cx.uiContainer.dataset.mapReady='false';
+            if(action.detached)fixtureCanvas.isConnected=false;
+            if(action.open)cx.showPanel(true);
+            if(action.terminalReset)cx.ordinaryResetComplete=true;
+            if(action.visibility)fixtureCanvas.visibility='hidden';
+            const before=captureMapView(cx.map),draws=cx.map.draws;
+            const source=action.wrongTarget?external:fixtureCanvas;
+            document.activeElement=action.foreign?external:fixtureCanvas;
+            scene.tapFrame={id:'previous captured pointer'};scene.keyboardChangedSincePaint=false;
+            let prevented=false;
+            canvasEvents.get('keydown')({key:action.key??'Home',isTrusted:!action.synthetic,target:source,currentTarget:fixtureCanvas,
+                altKey:!!action.alt,preventDefault(){prevented=true;}});
+            cameraEvidence.home={before,after:captureMapView(cx.map),draws:cx.map.draws-draws,focus:document.activeElement.id,
+                prevented,keyDirty:scene.keyboardChangedSincePaint,retainedTap:!!scene.tapFrame,revision:cx.simulationRevision,view:cameraEvidence.drawView()};
+        };
     }
     const start=fromHud?hudRun:run;
     document.activeElement=focused?start:external;
@@ -200,6 +236,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         cameraEvidence.runPose=captureMapView(cx.map);cameraEvidence.runRect=frame();
         cameraEvidence.runDraws=cx.map.draws;cameraEvidence.stillPending=!!cx.pendingArlOpeningCamera;
         if(cameraEvidence.drawView)cameraEvidence.during=cameraEvidence.drawView();
+        if(homeAction&&!geometry.home.afterReplay)homeAction();
     }
     if(complete){
         assert.equal(cx.isPlaying,true);
@@ -240,6 +277,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         if(complete.manualReplay){
             document.activeElement=run;
             run.onclick({detail:0,isTrusted:true,currentTarget:run});
+            if(homeAction&&geometry.home.afterReplay)homeAction();
             if(complete.redeliverAfterReplay){
                 cx.payload=reached;
                 vm.runInContext(finishCode,cx);
@@ -538,4 +576,57 @@ test('historical opening does not move a healthy, restored, changed, covered, or
     assert.deepEqual(cam.runPose,cam.initialPose);
     assert.equal(cam.runDraws,cam.beforeDraws);
  }
+});
+
+test('actual focused ARL Home levels a manual or restored pose and retains the current opening corridor, even after resize',()=>{
+ for(const [width,height,variant,expected] of [
+    [320,440,{rotate:true},4],[390,740,{restored:true},4],[667,390,{rotate:true},8],[844,390,{rotate:true},8],
+    [390,740,{rotate:true,resize:[667,390]},8],[667,390,{rotate:true,resize:[320,440]},4],
+ ]){
+    const {restored,...home}=variant;
+    const r=exercise({width,initial:'fresh',geometry:{height,restored,home}}),h=r.camera.home;
+    assert.equal(h.prevented,true);assert.equal(h.focus,'canvas');
+    assert.equal(h.keyDirty,true);assert.equal(h.retainedTap,false,'the previous pointer cannot emit in the new projection');
+    assert.equal(h.draws,1,'only the accepted stable pose draws');
+    assert.notEqual(h.before.pitch,0);assert.notEqual(h.before.bearing,0);
+    assert.equal(h.after.pitch,0);assert.equal(h.after.bearing,0);
+    assert.deepEqual(h.view.stops,Array.from({length:expected},(_,i)=>i+1),JSON.stringify({width,height,variant,h}));
+    if(expected===8&&width<=700)assert.equal(h.view.vertices,129);
+    assert.deepEqual(r.commands,['START']);assert.equal(r.time,25212);assert.equal(r.budget,99999996.16666667);
+ }
+});
+
+test('blocked, retired, unfocused, synthetic, and modified ARL Home leave the current viewport and captured intent alone',()=>{
+ for(const [variant,opts] of [
+    ['foreign',{home:{foreign:true}}],['untrusted',{home:{synthetic:true}}],['wrong target',{home:{wrongTarget:true}}],
+    ['modified',{home:{alt:true}}],['retired source',{home:{staleSource:true}}],['old station source',{home:{staleStations:true}}],
+    ['detached canvas',{home:{detached:true}}],['inline hidden canvas',{home:{visibility:true}}],['not ready',{home:{unready:true}}],
+    ['ended reset authority',{home:{terminalReset:true}}],['mask',{mask:true,home:{}}],['covered',{covered:true,home:{}}],
+    ['open sheet blocks region',{tallSheet:true,home:{open:true}}],
+ ]){
+    const r=exercise({width:390,initial:'fresh',geometry:{height:740,...opts,home:{rotate:true,...opts.home}}}),h=r.camera.home;
+    assert.deepEqual(h.after,h.before,variant);
+    assert.equal(h.draws,0,variant);assert.equal(h.keyDirty,false,variant);assert.equal(h.retainedTap,true,variant);
+    assert.deepEqual(r.commands,['START'],variant);
+ }
+});
+
+test('warm explicit Replay can use Home with its current canonical sources without restarting again',()=>{
+ const r=exercise({width:390,initial:'fresh',complete:{manualReplay:true},geometry:{height:740,
+    home:{afterReplay:true,rotate:true,resize:[667,390]}}});
+ const h=r.camera.home;
+ assert.equal(r.completion.snapshot.done,true);assert.equal(r.completion.snapshot.arrived,5647);
+ assert.deepEqual(h.view.stops,[1,2,3,4,5,6,7,8]);assert.equal(h.draws,1);
+ assert.equal(h.revision,2);
+ assert.equal(r.time,25212);assert.equal(r.budget,99999996.16666667);
+ assert.deepEqual(r.commands,['START','PAUSE','SET_ARL','RESTORE_PROGRESS','START']);
+});
+
+test('the current ordinary Canvas Home and other ARL navigation keys retain their own camera behavior',()=>{
+ const ordinary=exercise({width:390,initial:'fresh',geometry:{height:740,home:{rotate:true,ordinary:true}}}).camera.home;
+ assert.deepEqual(ordinary.after.center,[100.5018,13.7563]);assert.equal(ordinary.after.pitch,0);assert.equal(ordinary.after.bearing,0);
+ assert.equal(ordinary.keyDirty,true);assert.equal(ordinary.retainedTap,false);
+ const zoom=exercise({width:390,initial:'fresh',geometry:{height:740,home:{rotate:true,key:'+'}}}).camera.home;
+ assert.equal(zoom.after.pitch,24);assert.equal(zoom.after.bearing,37);
+ assert.ok(zoom.after.zoom>zoom.before.zoom);assert.equal(zoom.keyDirty,true);
 });

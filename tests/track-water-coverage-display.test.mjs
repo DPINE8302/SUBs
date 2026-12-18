@@ -83,3 +83,30 @@ test('zero known wet metres in partial coverage never produces a dry or zero-out
     const narrow=fixture('BKK',[[100.5499,13.72453333],[100.550005,13.72453333]]).run();
     assert.match(narrow.note,/Less than 1 m lies outside the water map/);
 });
+
+test('an exact positive sub-metre water crossing is never reported as zero',()=>{
+    for(const [city,start,nearShore,subMetre,longer,total] of [
+        ['BKK',[100.496,13.747],[100.4961935,13.746997519],[100.49619592777238,13.746997488105482],
+            [100.49620759237592,13.746997338559282],'188334'],
+        ['NYC',[-74.009,40.705],[-74.00468261,40.704929223],[-74.00467950776685,40.704929172258474],
+            [-74.00466456365007,40.70492892727295],'3190587'],
+    ]){
+        const f=fixture(city,[start,nearShore]);
+        f.ctx.elevation=5;
+        assert.doesNotMatch(f.run().note,/mapped water crossed/);
+        assert.equal(f.price().quote.crossing.wetMeters,0);
+        f.ctx.drawingLinePoints=[start,subMetre];
+        const small=f.run();
+        assert.match(small.note,/Less than 1 m of mapped water crossed/);
+        assert.doesNotMatch(small.note,/ 0 m of mapped water crossed/);
+        assert.equal(small.total,total);
+        assert.equal(f.price().quote.crossing.surcharge,3150);
+        f.ctx.elevation=0;f.ctx.buildMethod='cut-and-cover';
+        const blocked=f.run();
+        assert.match(blocked.note,/Less than 1 m of mapped water crossed/);
+        assert.match(blocked.status,/Water crossing blocked/);
+        assert.equal(blocked.blocked,true);assert.equal(blocked.total,'');
+        f.ctx.elevation=5;f.ctx.buildMethod='viaduct';f.ctx.drawingLinePoints=[start,longer];
+        assert.match(f.run().note,/2 m of mapped water crossed/);
+    }
+});

@@ -27,7 +27,7 @@ const code=ts.transpile([
     part(renderer,'    private paintLabels(', '    remove(){'),
     part(renderer,'    private emit(event:', '    private resetView('),
     '}',
-    part(app,'function watchInspector(){','function renderLiveInspector('),
+    part(app,'let selectedReadyQueue:','function renderLiveInspector('),
     part(app,'function selectStationForInspection(','function stationServiceStop('),
     part(app,'function nearestBuildStation(','function onMapMouseMove('),
     part(app,'function onMapClick(e: any)','// --- INITIALIZATION ---'),

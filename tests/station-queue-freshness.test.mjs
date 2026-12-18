@@ -6,12 +6,12 @@ import ts from 'typescript';
 import {stationLive,stationQueueHeadline} from '../atlas-inspector-views.ts';
 
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
-const watch=app.slice(app.indexOf('function watchInspector(){'),app.indexOf('function showPanel('));
+const watch=app.slice(app.indexOf('let selectedReadyQueue:'),app.indexOf('function showPanel('));
 const receive=app.slice(app.indexOf("} else if(type==='INSPECTOR_TELEMETRY'){"),app.indexOf("} else if(type==='NYC_EXTENDED_UNAVAILABLE'){"));
 assert.ok(watch&&receive);
 const replay=ts.transpile(
     'let inspectorWatch="",inspectorTelemetry=null,simulationRevision=1,selectedStationId=1,selectedLineId=null, panelOpen=true,leftPanelMode="station-details";\n'+watch+
-    '\nfunction receive(type,payload){if(false){'+receive+'}}\n'+
+    '\nfunction receive(type,payload){const owner=simulationWorker;if(false){'+receive+'}}\n'+
     'globalThis.witness={receive,watch:watchInspector,edit(){simulationRevision++;inspectorWatch="";watchInspector();},select(id){selectedStationId=id;watchInspector();}};',
     {target:ts.ScriptTarget.ES2022});
 const station=(id,waiting)=>({id,waiting,waitingTransfers:0,byLine:{},recent:[],upcoming:[]});
@@ -20,7 +20,7 @@ function appFixture(){
     const count={textContent:'',hidden:true},label={textContent:'Count pending'},
         body={dataset:{},innerHTML:'',ownerDocument:{activeElement:null},querySelector:()=>null};
     const writes=[];
-    const context={ARL_MODE:false,RUSH_MODE:false,stationDetailsPanel:{querySelector:s=>({
+    const context={ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,stationDetailsPanel:{querySelector:s=>({
         '[data-station-queue]':count,'[data-station-queue-label]':label,'[data-observed-station]':body
     }[s])},routeDetailsPanel:null,atlasLabels:{station:id=>String(id),route:()=>null},
         simulationWorker:{postMessage:m=>writes.push(m)},simulationProgress:{simTime:25_296},
