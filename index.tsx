@@ -4462,6 +4462,12 @@ function renderRouteDetailsPanel() {
             const current=currentService();
             if(!current||intervalPicker.disabled)return;
             const interval=Number(intervalPicker.value);
+            // A native selection changes before onchange; do not leave a refused choice displayed.
+            if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)&&current===line&&
+                displayedRevision===simulationRevision&&panelOpen&&leftPanelMode==='route-details'&&
+                container===routeDetailsPanel&&intervalPicker.isConnected&&
+                container.querySelector('select[aria-label="Departure interval"]')===intervalPicker)
+                intervalPicker.value=String(departureInterval(current.properties.interval));
             const nextReplay=ARL_MODE&&arlState.done;
             if(nextReplay&&(!ownsReplaySetup(event,intervalPicker,current)||!currentEndedArlTimetable(current)||
                 !INTERVAL_OPTIONS.some(option=>String(option)===intervalPicker.value))){
