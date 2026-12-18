@@ -9,7 +9,7 @@ export type DepartureEstimate={trainId:number;lineId:InspectId;toward:InspectId;
 export type HeldDeparture={trainId:number;lineId:InspectId;toward:InspectId;heldAt:InspectId};
 /** A staged ordinary Auto train cannot use the next physical release. This is not a signal hold or an ETA. */
 export type AutoDepartureSpace={count:number;lineId?:InspectId;toward?:InspectId};
-export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number};
+export type TrainInspect={id:number;toward:InspectId;load:number;capacity:number;state:'moving'|'dwelling';speedKmh:number;withdrawing?:true};
 export type StationInspect={id:InspectId;byLine:Record<string,FlowCounts>;recent:StopEvent[];upcoming:DepartureEstimate[];heldDepartures?:HeldDeparture[];autoDepartureSpace?:AutoDepartureSpace;waiting:number;waitingTransfers:number};
 export type LineInspect={id:InspectId;byStation:Record<string,FlowCounts>;trains:TrainInspect[];
     /** Complete ready next-leg bookings for this service, omitted when not observed. */

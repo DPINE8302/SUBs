@@ -25,6 +25,14 @@ A separate paired Career check used the real packed Worker in both cities. When 
 
 The verified [#126 review tree](https://github.com/DPINE8302/SUBs/pull/126) also fills actual spare Auto seats at eligible terminal departures, preserves the original booked fare, and keeps other physically painted platforms selectable under moved captions. Its tests are separate from the Career checkout above.
 
+## Map reading and redraws
+
+- [Offscreen road filtering](https://github.com/DPINE8302/SUBs/pull/124) reduced projection work at one real 390-pixel Service Fit from 137,658 to 53,009 points in Bangkok and from 91,872 to 49,082 in New York. The visible Canvas commands matched, including roads that enter the viewport with both endpoints outside it. Broad views still draw the same relevant map.
+- [Resize correction](https://github.com/DPINE8302/SUBs/pull/125) repaints roads and buildings at the new view on the first resized draw. On the measured compact and landscape transitions the previous stale backdrop projected streets tens of CSS pixels away from the current rails.
+- Idle mouse inspection in the two Simple diagnostics now reuses exact projected rail alignments while the same map, source and view own the cache. In a valid 12-service projected fixture, 131 mouse moves kept the same rail hit order, cursor and distances. Only the first eligible view projected the 2,412 rail points; later moves reused them. Raw clicks, Track, Remove, touch, pan, and Street use their existing behavior.
+
+These are Canvas-command and Node work measurements, not native frame-rate or input-latency claims.
+
 ## Review boundary
 
 See the [08:00 player and benchmark snapshot](RAIL-OPERATIONS-REVIEW.md) for two-city setup, service, fares and cold reopen. These later construction checks used production app controllers, packed data, the actual simulation Worker and disposable saves. They are not native device tests or proof that the game matches the reference in all modes. Main and GitHub Pages are unchanged; the 11:00 review is not a release or a stop.

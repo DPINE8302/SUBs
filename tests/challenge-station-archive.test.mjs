@@ -19,8 +19,8 @@ const phase=part('            if(ARL_MODE&&payload.arl){','            if (newGr
 const guard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(guard);
 const observer=part("} else if(type==='INSPECTOR_TELEMETRY'){","} else if(type==='NYC_EXTENDED_UNAVAILABLE'){");
-const run=ts.transpile([...'watchInspector renderLiveInspector renderSelectedReadyQueue setPlaying prepareArl prepareRush'.split(' ').map(fn),
-    'function receiveTick(payload){'+guard+'const {simTime,budget,totalRidership,stationQueues}=payload;',
+const run=ts.transpile([...'watchInspector renderLiveInspector renderSelectedReadyQueue setPlaying prepareArl prepareRush rememberEndedArlTimetable'.split(' ').map(fn),
+    'function receiveTick(payload,owner=simulationWorker){'+guard+'const {simTime,budget,totalRidership,stationQueues}=payload;',
     'simulationProgress={simTime,budget};',phase,'}',
     'function receive(type,payload){const owner=simulationWorker;if(false){'+observer+'}}',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -54,7 +54,7 @@ function fixture(mode,opening=25200){
         route:()=>({name:historical?'Airport Rail Link':'Line 1 · Local',badge:'1',color:'#2255BB'})};
     const ctx={...rush,CAREER_MODE:false,ARL_MODE:historical,RUSH_MODE:challenge,pendingArlOpeningCamera:null,earlyArlRun:null,arlState:emptyArlScore(),rushState:rush.emptyRush(),
         rushStarted:false,rushBaseline:null,rushPlan:undefined,arlHudPauseHandoff:false,rushCard:null,
-        ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,rushStarterLayout,previewRushSetup,fleetSize,departureInterval,connectedTrackCount,
+        ARL_START,ARL_DRAIN_END,endedArlTimetable:null,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,rushStarterLayout,previewRushSetup,fleetSize,departureInterval,connectedTrackCount,
         simulationRevision:0,simulationProgress:{simTime:opening},inspectorWatch:'',inspectorTelemetry:null,selectedReadyQueue:undefined,
         panelOpen:true,leftPanelMode:'construction',selectedStationId:null,modeHint:null,isPlaying:false,
         rushCapitalBudget:rush.RUSH_BUDGET,completedSessionTrips:0,playBtn:{style:{}},pauseBtn:{style:{}},

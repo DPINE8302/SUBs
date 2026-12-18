@@ -102,7 +102,7 @@ const actualSaveSlot=city=>{
 
 const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','practicePinsAreDecorative','changeFleet',
     'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance',
-    'requestCareerStop','receiveCareerStop','requestCareerTrack','receiveCareerTrack','captureCareerTrackDraft','ownsCareerTrackDraft','bindCareerTrackFinishKeys','addProgressReset','handleFinishLineClick','createExpress','removeExpress','changeInterval','addNewYorkSix','startDemo','startBlueCorridor','addNewYorkQ'];
+    'requestCareerStop','receiveCareerStop','requestCareerTrack','receiveCareerTrack','updateCareerTrackSwitchNote','captureCareerTrackDraft','ownsCareerTrackDraft','bindCareerTrackFinishKeys','addProgressReset','handleFinishLineClick','createExpress','removeExpress','changeInterval','addNewYorkSix','startDemo','startBlueCorridor','addNewYorkQ'];
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text)||
     ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText()==='ROUTE_COLORS'))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -129,7 +129,8 @@ async function screen({progress,network=EMPTY,packaged=true,city='new-york',writ
         draftWriteGuard:guard,draftStatus:{},suppressSave:false,simulationRevision:1,ordinaryResetComplete:false,
         careerStopRequest:0,careerTrackRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,
         CAREER_TRACK_PENDING:'Checking funds for the submitted track…',careerFinishSpace:new WeakMap(),QUOTE_FORMATTER,trackAnchorCue:undefined,
-        window:{setTimeout(fn){ctx.lateTrack=fn;return 1;},clearTimeout(){}},CAREER_STOP_PENDING:'Checking construction funds for this station…',
+        window:{setTimeout(fn){ctx.lateTrack=fn;return 1;},clearTimeout(){}},
+        careerTrackModeNote:undefined,renderCityCareerTrackNote:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',
         showErrorBanner:message=>banners.push(message),
         stationsToggle:{checked:true},mapGeneration:1,map:{getLayer:()=>true,getSource:()=>lineSource,getCanvas:()=>canvas},
         document:{querySelector:()=>null,getElementById:()=>options,activeElement:canvas},matchMedia:()=>({matches:false}),
@@ -160,7 +161,7 @@ async function screen({progress,network=EMPTY,packaged=true,city='new-york',writ
     };
     const drain=()=>{const sent=live.outbox.splice(0);for(const m of sent)receive(m);return sent;};
     return {ctx,owner,live,packets,nodes,canvas,drain,receive,writes,store,banners,saveSlot,
-        readSave:()=>saveSlot.loadDraft(store),blockWrites(){denyWrite=true;},overwrite:(layout,progress,stamp)=>saveSlot.saveDraft(store,layout,progress,stamp),
+        readSave:()=>saveSlot.loadDraft(store),blockWrites(){denyWrite=true;},allowWrites(){denyWrite=false;},overwrite:(layout,progress,stamp)=>saveSlot.saveDraft(store,layout,progress,stamp),
         build:()=>ctx.startNewYork(),
         enterStation:()=>ctx.setMode('place-station'),
         station({coords=isNyc?[-73.985,40.74]:[100.50,13.77],defer=false}={}){
@@ -753,5 +754,50 @@ test('a paid Career Track receipt survives a retired renderer or newer editor, w
             assert.equal(f.writes.length,2);assert.equal(c.simulationProgress.budget,CASH-quote-nextQuote);
             assert.equal(f.readSave().layout.lines.length,3);
         }
+    }
+});
+
+test('both cities warn only about an accepted, still-local Career Track and clear after a real owned save',async()=>{
+    for(const [city,fixture] of Object.entries(trackCases))for(const status of ['quota','peer','saved','refused']){
+        const beforeCash=status==='refused'?1:CASH;
+        const f=await screen({city,writable:true,network:fixture.network(),progress:{simTime:OPENING,budget:beforeCash},packaged:false});
+        const c=f.ctx,quote=readyCareerTrack(f,city,fixture.coords),seen=[],modeNote={textContent:'',hidden:true};
+        c.careerTrackModeNote=modeNote;c.renderCityCareerTrackNote=t=>seen.push(t);
+        const selected={};c.document.activeElement=selected;
+        c.handleFinishLineClick({currentTarget:c.finishLineBtn});
+        const actual=f.live.outbox.findLast(m=>m.type===trackResult);
+        if(status==='refused'){
+            assert.equal(actual,undefined);
+            assert.equal(modeNote.hidden,true);assert.equal(seen.length,0);assert.equal(c.lines.features.length,1);
+            continue;
+        }
+        assert.equal(actual.payload.result,'accepted');assert.equal(modeNote.hidden,true);
+        const existing=f.readSave();
+        if(status==='peer'){
+            f.overwrite(existing.layout,{...existing.progress,budget:CASH+19},existing.savedAt);
+            f.writes.length=0;
+        }
+        if(status==='quota')f.blockWrites();
+        f.drain();
+        assert.equal(c.simulationProgress.budget,CASH-quote);
+        assert.equal(c.document.activeElement,selected);
+        if(status==='saved'){
+            assert.equal(modeNote.hidden,true);assert.equal(seen.length,0);assert.equal(f.writes.length,1);
+            continue;
+        }
+        assert.equal(f.writes.length,0);
+        assert.equal(modeNote.hidden,false);
+        assert.match(modeNote.textContent,/hasn’t been saved.*can’t restore Career progress/);
+        assert.equal(seen.at(-1),modeNote.textContent);
+        if(status==='peer'){
+            assert.equal(c.storeLayout(),'updated-elsewhere');
+            assert.equal(f.readSave().progress.budget,CASH+19);
+            assert.equal(modeNote.hidden,false);assert.equal(f.writes.length,0);
+        }else{
+            f.allowWrites();assert.equal(c.storeLayout(),'saved');
+            assert.equal(f.readSave().progress.budget,CASH-quote);
+            assert.equal(modeNote.hidden,true);assert.equal(seen.at(-1),'');assert.equal(f.writes.length,1);
+        }
+        assert.equal(c.document.activeElement,selected);
     }
 });

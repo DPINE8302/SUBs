@@ -11,17 +11,19 @@ const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const a=app.indexOf('function renderRushEntry('),b=app.indexOf("    uiContainer.dataset.experience='rush';",a);
 assert.ok(a>=0&&b>a);
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const formatters=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&['formatBoardingClock','formatCurrency','formatNumber']
+const formatters=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&['formatBoardingClock','formatCurrency','formatNumber','addCareerTrackModeNote']
  .includes(s.name?.text)).map(s=>s.getText()).join('\n');
 const render=ts.transpile(formatters+'\n'+app.slice(a,b)+'}\nrenderRushEntry();',{target:ts.ScriptTarget.ES2022});
+const setAttribute=function(name,value){this[name]=value;};
 function entry(url,saved,fallback='bangkok'){
  const u=new URL(url),selection=parseLaunchSelection(u.search,fallback);
- const links=[],notes=[];
+ const links=[],notes=[],modeNotes=[];
  const context={URL,location:{href:u.href},NYC_MODE:selection.city==='new-york',CAREER_MODE:selection.career,
-  CAREER_RULES,BANGKOK_MODE_LINK,simulationProgress:saved,RUSH_MODE:false,ARL_MODE:false,document:{createElement:tag=>({tag})},
-  constructionPanel:{appendChild:node=>links.push(node),prepend:node=>notes.push(node)}};
+  CAREER_RULES,BANGKOK_MODE_LINK,simulationProgress:saved,RUSH_MODE:false,ARL_MODE:false,careerTrackModeNote:undefined,updateCareerTrackSwitchNote(){},
+  document:{createElement:tag=>({tag,setAttribute})},
+  constructionPanel:{appendChild:node=>(node.tag==='a'?links:modeNotes).push(node),prepend:node=>notes.push(node)}};
  vm.runInNewContext(render,context);
- return {links,notes};
+ return {links,notes,modeNotes};
 }
 const links=url=>entry(url).links;
 const saveKey=href=>{
@@ -69,6 +71,10 @@ test('NYC Career names the finance rules at entry without promising to reset the
   'Career · New games start at 07:00 with $3.00B. Saves keep their balance and clock. Each completed trip earns $1,095 ($3 fare × 365). No subsidies or grants.');
  assert.deepEqual(resumed.notes,fresh.notes);
  assert.deepEqual(resumed.links,fresh.links);
+ assert.equal(fresh.modeNotes.length,1);
+ assert.equal(fresh.modeNotes[0].hidden,true,'healthy Career has no unsaved Track warning');
+ assert.equal(fresh.links[0]['aria-describedby'],fresh.modeNotes[0].id);
+ assert.equal(entry(nyc).modeNotes.length,0,'Sandbox does not inherit Career save notices');
  assert.equal(entry(nyc).notes.length,0,'Sandbox does not inherit Career pricing claims');
  const bkk=entry('https://example.invalid/SUBs/?city=bangkok&rules=career');
  assert.equal(bkk.notes.length,1);
