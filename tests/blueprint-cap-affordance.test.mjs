@@ -34,11 +34,11 @@ function fixture(city,layout){
     const at=q=>q===499?b:q===0?a:[a[0]+(b[0]-a[0])*q/499,a[1]+(b[1]-a[1])*q/499];
     const nodes=new Map(),get=k=>{if(!nodes.has(k))nodes.set(k,{dataset:{},textContent:'',value:''});return nodes.get(k);};
     const name=city==='bangkok'?'BKK':'NYC',water=JSON.parse(read('assets/cities/'+name+'/water.json'));
-    const sources=new Map([['drawing-guide',{data:fc([])}],['stations',{data:fc(layout.stations)}]]);
+    const sources=new Map([['drawing-guide',{data:fc([])}],['stations',{data:fc(layout.stations)}],['lines',{setData(){}}]]);
     const effects=[],paid=[],survey=[],canvas={style:{}},handlePicker=get('[data-draft-handle]');
     const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
         NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
-        mode:'draw-track',leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
+        mode:'draw-track',mapGeneration:1,uiContainer:{dataset:{mapReady:'true'}},leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
         constructionSurvey:{set:p=>survey.push(p),get:()=> 'unavailable'},stations:fc(layout.stations),stationsToggle:{checked:true},tracksToggle:{checked:true},lines:fc([]),SNAP_THRESHOLD:15,
         matchMedia:()=>({matches:true}),costDisplay:get('cost'),modeHint:get('inspectorStatus'),mapHint:get('visibleStatus'),

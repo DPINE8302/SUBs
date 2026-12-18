@@ -44,7 +44,7 @@ const fareTick=branch('            // Earlier same-revision ticks can still be q
     "            const transferText=");
 const controller=new vm.Script(ts.transpile([
     ...names.map(n=>app.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(app)),
-    'function observeService(data){const e={data},{payload}=data;'+service+'}',
+    'function observeService(data){const owner=simulationWorker,e={data},{payload}=data;'+service+'}',
     'function observeFareTick(payload){if(payload.revision!==simulationRevision)return;'+fareTick+'}'
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 const ORPHAN=[-73.92,40.77],ALSO=[-73.89,40.78],noop=()=>{},flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -79,7 +79,7 @@ function game({shared=false}={}){
         map:{getLayer:n=>['lines-main','stations-points'].includes(n),queryRenderedFeatures:()=>[{source:'stations',properties:{id:hit}}]},
         draftWriteGuard:guard,draftStatus:{},lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,
         simulationProgress:{...bank},simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},
-        selectedLineId:null,stationService:null,emptyFareComparison,normalizeProgress,FARE_PLANS,
+        takeExpressMarkerReset:()=>false,selectedLineId:null,stationService:null,emptyFareComparison,normalizeProgress,FARE_PLANS,
         nycDemandState:'ready',estimateFare:emptyFareComparison(),pendingRetainedFare:undefined,
         serviceScheduleFeedback:createServiceScheduleFeedback(),trainsCountDisplay:{},serviceCounts:{},fleetChangeMessage:'',
         fareFleetRequest:0,rushState:{done:false},connectedStopCount,MAX_FLEET,departureInterval,fleetSize,

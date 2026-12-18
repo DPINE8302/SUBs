@@ -129,6 +129,7 @@ let buildMethod: BuildMethod = 'cut-and-cover';
 let lines: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
 let stations: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
 const trains: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] };
+let pendingExpressMarkerReset:{worker:Worker;revision:number}|undefined;
 let stationRidership: { [key: string]: number } = {};
 let lineRidership:Record<string,number>|null={};
 let pendingImportedLineRidership:number|undefined;
@@ -312,18 +313,39 @@ function updateDataSource(sourceId: string, data: any) {
     map.getSource(sourceId).setData(data);
 }
 
-function clearTrainsFromCurrentServiceSnapshot(payload:unknown){
-    if(!trains.features.length||isPlaying||Object.prototype.toString.call(payload)!=='[object Object]')return;
-    const snapshot=payload as Record<string,unknown>;
-    if(Object.keys(snapshot).length!==lines.features.length)return;
-    // The worker reports every line and counts withdrawing, staged, and held trains in active.
-    for(const line of lines.features){
-        const id=String(line.properties.id);
-        if(!Object.hasOwn(snapshot,id))return;
-        const value=snapshot[id];
-        if(Object.prototype.toString.call(value)!=='[object Object]')return;
-        const row=value as Partial<ServiceStats>;
-        if(!Object.hasOwn(row,'active')||!Object.hasOwn(row,'retiring')||row.active!==0||row.retiring!==0)return;
+function takeExpressMarkerReset(worker:Worker,revision:unknown,kind:'service'|'tick',snapshot?:unknown){
+    const pending=pendingExpressMarkerReset;
+    if(!pending)return false;
+    if(pending.worker!==simulationWorker||pending.revision!==simulationRevision){
+        pendingExpressMarkerReset=undefined;
+        return false;
+    }
+    if(pending.worker!==worker||pending.revision!==revision)return false;
+    if(kind==='service'){
+        if(Object.prototype.toString.call(snapshot)!=='[object Object]')return false;
+        const services=snapshot as Record<string,unknown>;
+        if(Object.keys(services).length!==lines.features.length||
+            lines.features.some(line=>!Object.hasOwn(services,line.properties.id)))return false;
+    }
+    pendingExpressMarkerReset=undefined;
+    return true;
+}
+
+function clearTrainsFromCurrentServiceSnapshot(payload:unknown,expressRebuilt=false){
+    if(!trains.features.length)return;
+    if(!expressRebuilt){
+        if(isPlaying||Object.prototype.toString.call(payload)!=='[object Object]')return;
+        const snapshot=payload as Record<string,unknown>;
+        if(Object.keys(snapshot).length!==lines.features.length)return;
+        // The worker reports every line and counts withdrawing, staged, and held trains in active.
+        for(const line of lines.features){
+            const id=String(line.properties.id);
+            if(!Object.hasOwn(snapshot,id))return;
+            const value=snapshot[id];
+            if(Object.prototype.toString.call(value)!=='[object Object]')return;
+            const row=value as Partial<ServiceStats>;
+            if(!Object.hasOwn(row,'active')||!Object.hasOwn(row,'retiring')||row.active!==0||row.retiring!==0)return;
+        }
     }
     trains.features=[];
     updateDataSource('trains',trains);
@@ -881,16 +903,24 @@ function canExtendNYCSave(){
     return false;
 }
 function captureNYCCappedDraftRefresh(scene:NonNullable<typeof map>,source:unknown,addition:Layout){
-    if(lines.features.length+stations.features.length+addition.lines.length+addition.stations.length!==1000)return;
+    const capped=lines.features.length+stations.features.length+addition.lines.length+addition.stations.length===1000;
+    if(!capped&&(mode!=='draw-track'||!panelOpen||drawingLinePoints.length<3))return;
     const quote=costDisplay,workbench=leftPanelContainer,points=drawingLinePoints,revision=simulationRevision;
     const owns=()=>source&&map===scene&&scene.getSource('lines')===source&&uiContainer.dataset.mapReady==='true'&&
         mode==='draw-track'&&panelOpen&&leftPanelMode==='construction'&&leftPanelContainer===workbench&&
         drawingLinePoints===points&&points.length>=2&&quote&&quote===costDisplay&&workbench.contains(quote)&&visibleLayerControl(quote);
     if(!owns())return;
+    // A new platform at an interior handle can remove a fillet and change the price of an open draft.
+    const drawingSource=capped?null:scene.getSource('drawing-line');
+    if(!capped&&(!drawingSource||!addition.stations.some(({geometry:{coordinates:[x,y]}})=>
+        points.some((point,i)=>i>0&&i<points.length-1&&point[0]===x&&point[1]===y))))return;
+    const preparedBefore=capped?'':JSON.stringify(seekAlignment().coordinates);
     return ()=>{
-        if(owns()&&simulationRevision===revision+1&&lines.features.length+stations.features.length===1000&&
-            lines.features.at(-1)===addition.lines.at(-1)&&stations.features.at(-1)===addition.stations.at(-1))
-            updateCostDisplay();
+        if(!owns()||simulationRevision!==revision+1||lines.features.at(-1)!==addition.lines.at(-1)||
+            stations.features.at(-1)!==addition.stations.at(-1))return;
+        const changed=capped?lines.features.length+stations.features.length===1000:
+            drawingSource===scene.getSource('drawing-line')&&JSON.stringify(seekAlignment().coordinates)!==preparedBefore;
+        if(changed)updateCostDisplay();
     };
 }
 function selectAndFitNYCExtension(scene:NonNullable<typeof map>,source:unknown,route:Feature<LineString>,combined:boolean){
@@ -1249,7 +1279,7 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false):SaveOutcome {
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false, origin?:'express-edit'):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
@@ -1272,17 +1302,21 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
     pendingRetainedCatchment=!NYC_MODE?pendingRetainedFare:undefined;
     const joinedSave=careerStopAccepted?storeLayout():undefined;
     replaceStationQueueObservation(null);
-    if(!careerStopAccepted)simulationWorker.postMessage({
-        type: 'UPDATE_NETWORK',
-        payload: {
-            lines: lines.features,
-            stations: stations.features,
-            revision: simulationRevision,
-            persist, additive,
-            ...(removedStation===undefined?{}:{removedStation}),
-            ...(observeImportedLines?{fileLayoutReplacement:true}:{}),
-        }
-    });
+    if(!careerStopAccepted){
+        simulationWorker.postMessage({
+            type: 'UPDATE_NETWORK',
+            payload: {
+                lines: lines.features,
+                stations: stations.features,
+                revision: simulationRevision,
+                persist, additive,
+                ...(removedStation===undefined?{}:{removedStation}),
+                ...(observeImportedLines?{fileLayoutReplacement:true}:{}),
+            }
+        });
+        if(origin==='express-edit'&&!CAREER_MODE&&!ARL_MODE&&!RUSH_MODE&&!additive&&!fileImport&&removedStation===undefined)
+            pendingExpressMarkerReset={worker:simulationWorker,revision:simulationRevision};
+    }
     invalidateTrip();
     const saved=joinedSave??(persist?storeLayout():'skipped');
     if(RUSH_MODE)renderRush();
@@ -1807,6 +1841,8 @@ function setBuildToolFromInspector(source:HTMLButtonElement,target:'draw-track'|
 function handleFinishLineClick(event?:MouseEvent) {
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if (drawingLinePoints.length < 2) return;
+    const source=event?.currentTarget;
+    if(source&&source!==quickFinish&&source!==finishLineBtn)return;
     if(trackLayoutAtLimit()){
         if(RUSH_MODE||ARL_MODE||mode!=='draw-track'){
             modeHint.textContent='Layout limit reached. Remove something before building.';
@@ -1819,13 +1855,23 @@ function handleFinishLineClick(event?:MouseEvent) {
         }
         return;
     }
+    const scene=map,generation=mapGeneration,linesSource=scene?.getSource('lines');
+    const checkoutReady=()=>!!scene&&!!linesSource&&scene===map&&generation===mapGeneration&&
+        uiContainer.dataset.mapReady==='true'&&scene.getSource('lines')===linesSource&&typeof linesSource.setData==='function';
+    const waitForMap=()=>{
+        const message='The map isn’t ready. Your track draft is unchanged.';
+        for(const hint of [modeHint,mapHint])if(hint&&hint.textContent!==message)hint.textContent=message;
+    };
+    // A Settings reload may leave Finish visible after retiring the map.
+    // With no current map, setMode cannot consume the paid draft.
+    if(!checkoutReady()){waitForMap();return;}
     const alignment=seekAlignment();
     constructionSurvey.set(alignment.coordinates);
     const review=placedQuote(alignment),q=review.quote;
     if(!review.ready){updateCostDisplay();return;}
     const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
-    const source=event?.currentTarget;
+    if(!checkoutReady()){waitForMap();return;}
     const focusedFinish=source===document.activeElement&&(source===quickFinish||source===finishLineBtn);
     const finishView=mapHint?.isConnected&&mode==='draw-track'&&leftPanelMode==='construction'&&!panelOpen&&
         !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&mapActions?.contains(mapHint)&&uiContainer.dataset.mapReady==='true'&&
@@ -3684,15 +3730,18 @@ function createExpress(line:Feature<LineString>){
     lines.features.push({type:'Feature',id,geometry:line.geometry,
         properties:{...line.properties,id,sharedWith:line.id,fleet:2,interval:0,cost:0,color:'#C44E25'}});
     updateDataSource('lines',lines);
-    updateSimulationNetwork();setSelectedLine(id);
+    updateSimulationNetwork(true,false,undefined,false,false,lines.features.includes(line)?'express-edit':undefined);
+    setSelectedLine(id);
 }
 function removeExpress(line:Feature<LineString>){
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(!line.properties.sharedWith)return;
+    const owned=lines.features.includes(line);
     if(isPlaying)setPlaying(false);
     lines.features=lines.features.filter(l=>l.id!==line.id);
     updateDataSource('lines',lines);
-    updateSimulationNetwork();setSelectedLine(line.properties.sharedWith);
+    updateSimulationNetwork(true,false,undefined,false,false,owned?'express-edit':undefined);
+    setSelectedLine(line.properties.sharedWith);
 }
 function changeInterval(line:Feature<LineString>,value:number){
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
@@ -4661,6 +4710,13 @@ function renderUI() {
                 document.activeElement===closePanel&&matchMedia('(max-width:700px)').matches&&
                 visibleLayerControl(closePanel)&&getComputedStyle(closePanel).visibility==='visible'&&
                 !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]');
+            const buildOwner=event.isTrusted&&event.detail===0&&event.currentTarget===closePanel&&
+                panelOpen&&leftPanelMode==='construction'&&mode==='none'&&!RUSH_MODE&&!ARL_MODE&&!ordinaryResetComplete&&
+                leftPanelContainer.contains(closePanel)&&document.activeElement===closePanel&&
+                matchMedia('(max-width:700px)').matches&&visibleLayerControl(closePanel)&&
+                getComputedStyle(closePanel).visibility==='visible'&&
+                !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')?leftPanelContainer:null;
+            const buildDock=buildOwner?uiContainer.querySelector<HTMLButtonElement>('#ac-build'):null;
             const journeyDock=ownedJourney?uiContainer.querySelector<HTMLButtonElement>('#ac-journey'):null;
             dismissInspector();
             const active=document.activeElement;
@@ -4670,6 +4726,14 @@ function renderUI() {
                 getComputedStyle(journeyDock).visibility==='visible'&&
                 !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')){
                 journeyDock.focus({preventScroll:true});
+            }
+            if(buildDock&&!ordinaryResetComplete&&buildOwner===leftPanelContainer&&buildOwner.hidden&&buildOwner.inert&&
+                !panelOpen&&leftPanelMode==='construction'&&mode==='none'&&
+                (active===closePanel||active===document.body||active===null)&&
+                uiContainer.querySelector('#ac-build')===buildDock&&visibleLayerControl(buildDock)&&
+                getComputedStyle(buildDock).visibility==='visible'&&
+                !document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')){
+                buildDock.focus({preventScroll:true});
             }
             if(ownedService&&!panelOpen&&(active===closePanel||active===document.body||active===null)){
                 const dock=uiContainer.querySelector<HTMLButtonElement>('#service-dock');
@@ -6040,7 +6104,9 @@ function initSimulationWorker() {
             renderFirstService();
         } else if (type === 'SERVICE_STATE') {
             if(!serviceScheduleFeedback.observe(e.data.revision,simulationRevision,e.data.scheduleAck))return;
-            clearTrainsFromCurrentServiceSnapshot(payload);
+            // UPDATE_NETWORK emits its own Service snapshot before a later fleet or schedule reply.
+            const reformed=!e.data.scheduleAck&&!e.data.fleetAck&&takeExpressMarkerReset(owner,e.data.revision,'service',payload);
+            clearTrainsFromCurrentServiceSnapshot(payload,reformed);
             const edit=pendingFareReset;
             // Only a worker-confirmed, still-owned unused-stop removal can retain these estimates.
             const observation=e.data.retainedFareComparison;
@@ -6156,6 +6222,8 @@ function initSimulationWorker() {
                 storeLayout();
             }
 
+            // A current physical observation supersedes an unpainted rebuild.
+            takeExpressMarkerReset(owner,payload.revision,'tick');
             trains.features = trainData.features;
             // Keep the latest positions for Show without scheduling invisible Canvas paints.
             if(!(map instanceof SchematicMap)||map.getLayer('trains-layer')?.layout?.visibility!=='none')
@@ -6257,6 +6325,17 @@ function offerEditionMigration() {
         const summary=`${prior.layout.stations.length} stations · ${prior.layout.lines.length} tracks · ${formatCurrency(prior.progress.budget)}. The earlier save will stay intact.`;
         const replacement=' This replaces your current Bangkok Sandbox save. A new recovery copy is made only if none exists when you switch. An existing copy will be kept instead. Export layout keeps tracks and stations, not balance or clock.';
         info.textContent=summary+(current?replacement:'');
+        const recoveryKey='bangkok-transit.pre-consolidation.v1';
+        const topology=(raw:string|null)=>{
+            const layout=loadDraft({getItem:()=>raw})?.layout;
+            return JSON.stringify([
+                layout?.stations.map(s=>[s.id,s.geometry.coordinates])??[],
+                layout?.lines.map(l=>[l.id,l.geometry.coordinates,l.properties.sharedWith,l.properties.elevation,
+                    l.properties.trackCount,l.properties.buildMethod,l.properties.speedZones])??[],
+            ]);
+        };
+        const changedTopology={};
+        let confirmation:{revision:number;raw:string|null}|undefined;
         let committed=false;
         button.onclick = () => {
             if(committed)return;
@@ -6268,8 +6347,9 @@ function offerEditionMigration() {
                 const hasLocalWork=lines.features.length||stations.features.length||drawingLinePoints.length||
                     cityHasUnfinishedTrack()||isPlaying||simulationProgress.simTime>INITIAL_PROGRESS.simTime||
                     simulationProgress.budget!==INITIAL_PROGRESS.budget;
-                if(button.dataset.confirm!=='yes'&&(existing||hasLocalWork)){
-                    button.dataset.confirm='yes';button.textContent='Confirm switch';
+                if(!confirmation&&(existing||hasLocalWork)){
+                    confirmation={revision:simulationRevision,raw:existing};
+                    button.textContent='Confirm switch';
                     if(existing)info.textContent=summary+replacement;
                     else info.textContent='This tab has unsaved work. Export layout first to keep built tracks and stations. Balance, time, and unfinished drawings are not included.';
                     return;
@@ -6278,8 +6358,19 @@ function offerEditionMigration() {
                     // This runs only after the first exact check. Save recovery bytes before any overwrite.
                     if(localStorage.getItem(DRAFT_KEY)!==existing)throw new Error('Another tab updated your network. No switch was made.');
                     if(localStorage.getItem(SECOND_EDITION_KEY)!==legacyBytes)throw new Error('The earlier network changed. No switch was made.');
-                    if(existing&&!localStorage.getItem('bangkok-transit.pre-consolidation.v1'))
-                        localStorage.setItem('bangkok-transit.pre-consolidation.v1',existing);
+                    const backup=existing?localStorage.getItem(recoveryKey):null;
+                    // Ordinary progress checkpoints can advance without a new layout.
+                    // Ask again only if this revision saved new infrastructure an older archive won't preserve.
+                    if(existing&&backup&&confirmation&&confirmation.raw!==existing&&confirmation.revision!==simulationRevision){
+                        const currentTopology=topology(existing);
+                        let backupTopology:string|undefined;
+                        try{backupTopology=topology(backup);}catch{/* An unreadable archive cannot confirm what it preserves. */}
+                        if(currentTopology!==topology(confirmation.raw)&&currentTopology!==backupTopology){
+                            confirmation={revision:simulationRevision,raw:existing};
+                            throw changedTopology;
+                        }
+                    }
+                    if(existing&&!backup)localStorage.setItem(recoveryKey,existing);
                     return prior.layout;
                 },prior.progress);
                 if(switched?.kind==='conflict')throw new Error('Another tab updated your network. No switch was made.');
@@ -6292,7 +6383,11 @@ function offerEditionMigration() {
                 info.textContent='Earlier layout saved. Reload the page to open the current save; this tab cannot autosave the old layout.';
                 try{localStorage.setItem(MIGRATION_KEY,'yes');}catch{/* Network already migrated. */}
                 try{window.location.reload();}catch{/* Keep the completed receipt while this page remains open. */}
-            }catch(error){info.textContent=error instanceof Error?error.message:'Could not switch networks.';}
+            }catch(error){
+                info.textContent=error===changedTopology
+                    ? summary+replacement+' The saved layout changed. Review it before confirming again.'
+                    : error instanceof Error?error.message:'Could not switch networks.';
+            }
         };
         card.open = new URLSearchParams(location.search).has('continue');
     } catch {

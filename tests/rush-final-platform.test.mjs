@@ -14,7 +14,7 @@ import {connectedStopCount} from '../shared-service.ts';
 
 const root=new URL('../',import.meta.url),file=new URL('index.tsx',root),app=readFileSync(file,'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['initSimulationWorker','updateSimulationNetwork','renderRush','prepareRush','recordRushResult','rushBaselineLabel','formatLedger'];
+const names=['initSimulationWorker','takeExpressMarkerReset','updateSimulationNetwork','renderRush','prepareRush','recordRushResult','rushBaselineLabel','formatLedger'];
 const functions=names.map(name=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name).getText(ast));
 const code=new vm.Script(ts.transpile(functions.join('\n').replaceAll('import.meta.url',JSON.stringify(file.href)),{target:ts.ScriptTarget.ES2022}));
 const layout=advisor.rushStarterLayout();
@@ -32,7 +32,7 @@ function screen(network=layout,{rushMode=true,playing=true}={}){
     const node=k=>{if(!nodes.has(k))nodes.set(k,{textContent:'',dataset:{},focus:noop,querySelector:child=>node(k+' '+child)});return nodes.get(k);};
     class FakeWorker{postMessage(message){commands.push(structuredClone(message));}}
     const ctx={...rush,...advisor,...recovery,matchedRushCoverage,MAX_FLEET,fleetSize,departureInterval,normalizeProgress,URL,connectedStopCount,Worker:FakeWorker,
-        RUSH_MODE:rushMode,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',map:undefined,SchematicMap:class {},
+        RUSH_MODE:rushMode,ARL_MODE:false,pendingExpressMarkerReset:undefined,CAREER_MODE:false,NYC_MODE:false,ACTIVE_CITY:'bangkok',map:undefined,SchematicMap:class {},
         rushState:rush.emptyRush(),rushStarted:true,rushFinalWaiting:null,rushClosingBudget:null,rushCapitalBudget:opening,rushFirstStudy:null,rushPlan:undefined,rushOperations:undefined,rushPreparedReplay:undefined,
         rushCard:rushMode?{querySelector:node,querySelectorAll:()=>[],dataset:{}}:undefined,playBtn:{},
         lines:{features:network.lines},stations:{features:network.stations},trains:{features:[]}, simulationRevision:1,

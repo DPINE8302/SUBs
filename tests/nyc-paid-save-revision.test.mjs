@@ -46,7 +46,7 @@ function fixture(name,{state='current',preview=false,anchors,reverse=[]}={}){
     if(state==='denied')blocked=true;
     const expected=rows.get(DRAFT_KEY)??null,length=layout.lines.length;
     const flags={
-        NYC_MODE:true,map:{getSource:()=>true,fitBounds:()=>changes.push('fit')},
+        NYC_MODE:true,mode:'none',map:{getSource:()=>true,fitBounds:()=>changes.push('fit')},
         unionL:NYC_PLATFORM.L03,unionSix:NYC_PLATFORM[635],usesUnion:route=>route===NYC_PLATFORM.L03||isQ,matchesQ:()=>false,
         qLoading:false,qPack:preview?undefined:qPack,qButton:{},refreshSix(){},
         CAREER_MODE:false,loadNycBrooklynService:async()=>qPack,nextStationId:isQ?17:7,nextLineId:isQ?3:2,

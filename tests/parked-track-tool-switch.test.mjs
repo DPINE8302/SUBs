@@ -34,13 +34,16 @@ const citySource=readFileSync(new URL('../atlas-console.ts',import.meta.url),'ut
 const cityStart=citySource.indexOf(" const city=document.createElement('button');"),cityEnd=citySource.indexOf(" const dock=parent.querySelector",cityStart);
 assert.ok(cityStart>=0&&cityEnd>cityStart);
 const citySetup=citySource.slice(cityStart,cityEnd);
+const buildDockSetup=citySource.slice(citySource.indexOf(' const addTool='),citySource.indexOf(" addTool(dock.querySelector('#layers-trigger')"));
+const closeBinding=part('    let closePressed=false;', '    leftPanelContainer.appendChild(closePanel);');
+const exportBinding=part("    document.getElementById('export-btn').onclick =","    window.addEventListener('storage'");
 const start=[100.5018,13.7445], authored=[[100.5019,13.7446],[100.5044,13.7454],[100.5065,13.746]];
 const unsafeClick=[100.5096,13.7468];
-function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}={}){
-    const writes=[],commands=[],mapSources=[],focusLog=[];let active=null,hit=null,onResume=false,modalOn=!!resumeCase.modal;
+function app(width,{historical=false,city='bangkok',career=false,resumeCase={},closeCase={}}={}){
+    const writes=[],commands=[],mapSources=[],focusLog=[],downloads=[];let active=null,hit=null,onResume=false,onClose=false,modalOn=!!resumeCase.modal;
     class Elem{
         constructor(name){this.name=name;this.attrs={};this.dataset={};this.style={};this.hidden=false;this.isConnected=true;this.scrollTop=0;this.children=new Map();this.classList={toggle(){},contains(){return false;}};this.textContent='';}
-        focus(){active=this;focusLog.push(this.name);}
+        focus(options){active=this;this.focusOptions=options;focusLog.push(this.name);}
         getClientRects(){return this.visible()?[this.getBoundingClientRect()]:[];}
         getBoundingClientRect(){return {top:240,left:10,width:44,height:44};}
         visible(){return this.isConnected&&!this.hidden&&!this.inert&&(this.visibleInLayout?.()??true);}
@@ -60,6 +63,18 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
         inspector=new Elem('Inspector'),optionsTrigger=new Elem('Options'),blueprintCard=new Elem('Paused track'),pauseResume=new Elem('Resume track'),
         discardBtn=new Elem('Discard draft'), rootUI=new Elem('Game'),
         modeHint=new Elem('Mode hint'),mapHint=new Elem('Map hint'),mapActions=new Elem('Map actions');
+    const closePanel=new Elem('Close inspector'),exportLayout=new Elem('Export layout'),exportNotice=new Elem('Export receipt'),
+        dockModel=new Elem('Transit dock');
+    closePanel.tag=exportLayout.tag='button';
+    inspector.children.set('close',closePanel);inspector.children.set('export',exportLayout);
+    for(const control of [closePanel,exportLayout])control.visibleInLayout=()=>ctx.panelOpen&&!inspector.inert;
+    dockModel.insertBefore=node=>{
+        if(node.id!=='ac-build')return;
+        rootUI.children.set('#ac-build',node);node.name='Build dock';
+        node.visibleInLayout=()=>!closeCase.hiddenBuild;
+        if(closeCase.disabledBuild)node.disabled=true;
+        if(closeCase.invisibleBuild)node.style.visibility='hidden';
+    };
     options.children.set('button:not(:disabled)',option);
     mapActions.children.set('[data-map-options]',optionsTrigger);
     optionsTrigger.tag=pauseResume.tag='button';
@@ -70,7 +85,19 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
         get(){return this.nowHidden??false;},
         set(yes){
             this.nowHidden=yes;
-            if(yes&&active===pauseResume)active=body;
+            if(yes&&(active===pauseResume||active===closePanel||active===exportLayout||
+                    onClose&&active===option))active=body;
+            if(yes&&onClose){
+                if(closeCase.outsideAfter)external.focus();
+                if(closeCase.sameIdReplacement){
+                    const replacement=new Elem('Replacement Build dock');
+                    replacement.id='ac-build';replacement.onclick=rootUI.querySelector('#ac-build').onclick;
+                    rootUI.children.set('#ac-build',replacement);
+                }
+                if(closeCase.lateModal)modalOn=true;
+                if(closeCase.retireInspector)ctx.leftPanelContainer=new Elem('Replacement inspector');
+                if(closeCase.terminal)ctx.ordinaryResetComplete=true;
+            }
             if(!yes||!onResume)return;
             if(resumeCase.outsideAfter)external.focus();
             if(resumeCase.replaceMap)ctx.map={...ctx.map};
@@ -90,9 +117,10 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
     const handlePicker=new Elem('Handle chooser');handlePicker.options=[];
     handlePicker.replaceChildren=(...args)=>{handlePicker.options=args;};
     const body=new Elem('BODY'),title=new Elem('Metro Atlas title'),dialogs=[];
-    title.append=()=>{};body.append=node=>{if(node.tag==='dialog')dialogs.push(node);};
+    title.append=()=>{};body.append=node=>{if(node.tag==='dialog')dialogs.push(node);};body.appendChild=body.append;
     const createElement=tag=>{
         const node=new Elem(tag);node.tag=tag;node.append=()=>{};
+        if(tag==='a'){node.click=()=>downloads.push({...node.attrs});node.remove=()=>{};}
         if(tag==='dialog'){
             const close=new Elem('Close city selector'),links=new Elem('Cities');
             close.closest=s=>s==='button,a'?close:null;links.append=node=>links.children.set(String(links.children.size),node);
@@ -105,10 +133,11 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
     };
     const document={body,createElement,hasFocus:()=>true,visibilityState:'visible',get activeElement(){return active;},querySelector:s=>
         s==='[data-draft-handle]'?handlePicker:s.includes('dialog[open]')?dialogs.find(n=>n.open)??(modalOn?external:null):null,
-        getElementById:s=>s==='construction-options'?options:null,addEventListener(k,callback){if(k==='keydown')document.keys=callback;}};
+        getElementById:s=>s==='construction-options'?options:s==='export-btn'?exportLayout:s==='layout-export-notice'?exportNotice:null,
+        addEventListener(k,callback){if(k==='keydown')document.keys=callback;}};
     const noop=()=>{};let layerSource={};
     rootUI.dataset.mapReady=resumeCase.unready?'false':'true';
-    const ctx={practiceMarkers:[],Element:Elem,HTMLButtonElement:Elem,document,title,icon:()=>'',CITY:{name:city==='bangkok'?'Bangkok':'New York'},ACTIVE_CITY:city,handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
+    const ctx={closePanel,dock:dockModel,TextEncoder,MAX_IMPORT_BYTES:2*1024*1024,practiceMarkers:[],Element:Elem,HTMLButtonElement:Elem,document,title,icon:()=>'',CITY:{name:city==='bangkok'?'Bangkok':'New York'},ACTIVE_CITY:city,handlePicker,Option:class{constructor(label,value){Object.assign(this,{label,value});}},
         map:{getLayer:()=>true,getSource:()=>layerSource,getCanvas:()=>surface,
             setFeatureState:(key,value)=>mapSources.push([String(key.id),value.selected]),
             project:coords=>({x:coords[0]*1e5,y:coords[1]*1e5}),queryRenderedFeatures:(_point,{layers})=>
@@ -136,9 +165,10 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
         simulationProgress:{budget:5_000_000_000,simTime:25200},simulationRevision:1,inspectorWatch:'',catchmentDemand:{stops:0,attempts:0,rail:0,source:"loading"},estimateFare:null,pendingFareReset:undefined,costDisplay:null};
     const fn=['turfDistance','payForConstruction','renderBlueprintMemory','stationPlacementHint','formatCurrency','updateDrawingUIState','draftOptionsOpen',
         'updateDraftOptionsToggle','canTransferCanvasFocus','showPanel','dismissInspector','setLeftPanelMode','setMode','practicePinsAreDecorative','refreshDraftEditor','handleUndoPointClick',
-        'handleRedoPointClick','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork','cityHasUnfinishedTrack',
+        'handleRedoPointClick','handleExportScenario','handleCancelDrawClick','clearStationHover','nearestBuildStation','inspectMapHit','onMapClick','updateSimulationNetwork','cityHasUnfinishedTrack',
         ...(historical?['setSelectedLine']:[])].map(get);
-    const code=ts.transpile([part('const HIDDEN_STOP_LAYER_HINT=','function stationPlacementHint('),...fn,visibleLayerControl.toString(),dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,optionsClick,'const c={hasUnfinishedTrack:cityHasUnfinishedTrack};',citySetup,'globalThis.cityWitness={city,dialog};',shortcuts,
+    const code=ts.transpile([part('const HIDDEN_STOP_LAYER_HINT=','function stationPlacementHint('),...fn,visibleLayerControl.toString(),dock,dockButtons,'globalThis.editDock=[stopBtn,trackBtn];',resume,discard,picker,optionsClick,'const c={hasUnfinishedTrack:cityHasUnfinishedTrack,openBuild:()=>setLeftPanelMode("construction")};',
+        citySetup,buildDockSetup,closeBinding,exportBinding,'globalThis.cityWitness={city,dialog};',shortcuts,
         'globalThis.actions={useTool,onMapClick,dismissInspector,setLeftPanelMode,undo:handleUndoPointClick,clear:handleCancelDrawClick,show:showPanel,enterRemove:()=>setMode(mode==="delete"?"none":"delete")};'].join('\n'),
         {target:ts.ScriptTarget.ES2022});
     vm.runInNewContext(code,ctx);
@@ -146,7 +176,21 @@ function app(width,{historical=false,city='bangkok',career=false,resumeCase={}}=
     rootUI.children.set('button[data-dock-tool="draw-track"]',mountedTrack);
     rootUI.querySelectorAll=q=>q==='[data-dock-tool]'?[mountedStop,mountedTrack]:[];
     mountedTrack.tag='button';
-    return {ctx,api,commands,writes,mapSources,focusLog,stop:mountedStop,track:mountedTrack,editDock:ctx.editDock,
+    return {ctx,api,commands,writes,mapSources,focusLog,downloads,exportNotice,
+        build(){const node=rootUI.querySelector('#ac-build');node.focus();node.onclick();},
+        followBuild(){const node=rootUI.querySelector('#ac-build');if(active===node)node.onclick();},
+        buildFocus:()=>rootUI.querySelector('#ac-build').focusOptions,
+        export(){exportLayout.focus();exportLayout.onclick();},
+        close({detail=0,trusted=true,pressed=true,wrongTarget=false,outside=false,modal=false,sourceRetired=false,escape=false}={}){
+            if(outside)external.focus();else closePanel.focus();
+            if(sourceRetired)closePanel.isConnected=false;
+            if(modal)modalOn=true;
+            if(detail&&pressed)closePanel.onpointerdown();
+            onClose=true;
+            if(escape)document.keys({key:'Escape',isTrusted:true,target:active,preventDefault(){}});
+            else closePanel.onclick({isTrusted:trusted,detail,currentTarget:wrongTarget?external:closePanel});
+            onClose=false;
+        },stop:mountedStop,track:mountedTrack,editDock:ctx.editDock,
         repeatCurrent(key){
             const target=active,event={key,repeat:true,isTrusted:true,target,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
             document.keys(event);
@@ -418,16 +462,24 @@ test('compact Resume retains pointer/protected behavior and skips the handoff wh
 });
 
 
-function earlierChoice(f){
+function earlierChoice(f,{current}={}){
     const layouts=blueCorridorLayout(),values=new Map(),writes=[],reads=[],reloads=[];
     const legacy=JSON.stringify({version:2,network:{
         lines:{type:'FeatureCollection',features:layouts.lines},
         stations:{type:'FeatureCollection',features:layouts.stations}
     },checkpoint:{elapsed:25680,budget:4_975_002_770.14}});
     values.set(SECOND_EDITION_KEY,legacy);
+    if(current)values.set(DRAFT_KEY,JSON.stringify({version:2,savedAt:400,layout:current,progress:{simTime:25200,budget:5e9}}));
     const storage={getItem(key){reads.push(key);return values.get(key)??null;},setItem(key,raw){values.set(key,raw);writes.push(key);}};
     const guard=createDraftWriteGuard(storage);
-    assert.equal(guard.load(),undefined);
+    const adopted=guard.load();
+    assert.equal(Boolean(adopted),Boolean(current));
+    if(adopted){
+        f.ctx.lines.features=adopted.layout.lines;
+        f.ctx.stations.features=adopted.layout.stations;
+        f.ctx.nextStationId=adopted.layout.stations.length+1;
+        f.ctx.storeLayout=()=>guard.save(()=>({lines:f.ctx.lines.features,stations:f.ctx.stations.features}),f.ctx.simulationProgress);
+    }
     let card;
     const original=f.ctx.document.createElement;
     f.ctx.document.createElement=tag=>{
@@ -440,7 +492,7 @@ function earlierChoice(f){
     const location={search:'?city=bangkok&continue&map=simple',reload(){reloads.push('older network');}};
     Object.assign(f.ctx,{localStorage:storage,location,window:{location},URLSearchParams,Error,loadDraft,readSecondEdition,
         draftWriteGuard:guard,INITIAL_PROGRESS,DRAFT_KEY,SECOND_EDITION_KEY,MIGRATION_KEY,
-        simulationProgress:{...INITIAL_PROGRESS},isPlaying:false,draftStatus:{before(n){card=n;}}});
+        simulationProgress:adopted?.progress??{...INITIAL_PROGRESS},isPlaying:false,draftStatus:{before(n){card=n;}}});
     vm.runInContext(ts.transpile(get('offerEditionMigration'),{target:ts.ScriptTarget.ES2022}),f.ctx);
     f.ctx.offerEditionMigration();
     assert.equal(card.open,true);
@@ -552,5 +604,153 @@ test('a real failed current-draft write leaves the same Use earlier network step
         assert.equal(m.button.attrs['aria-disabled'],'true');assert.equal(f.ctx.document.activeElement,m.button);
         assert.equal(m.values.get(SECOND_EDITION_KEY),m.legacy);
         assert.equal(f.ctx.suppressSave,true);
+    }
+});
+
+for(const city of ['bangkok','new-york'])test(city+' compact Build Close returns a keyboard owner to the safe Build dock after export',()=>{
+    for(const [width,career,redoes] of [[320,false,1],[390,false,3],[700,true,1],[700,false,3],[701,true,3],[1120,false,1]]){
+        const f=app(width,{city,career});
+        const expected=stageBuildExportDraft(f,city,redoes);
+        const before={writes:f.writes.length,commands:f.commands.length,budget:f.budget(),paint:f.mapSources.length};
+        f.close();
+        assert.equal(f.focus(),width<=700?'Build dock':'BODY');
+        if(width<=700)assert.equal(f.buildFocus().preventScroll,true);
+        assert.equal(f.ctx.mode,'none');assert.equal(f.ctx.panelOpen,false);
+        assert.equal(f.ctx.uiContainer.dataset.panel,'map');
+        assert.deepEqual([f.writes.length,f.commands.length,f.budget(),f.mapSources.length],Object.values(before));
+        if(width<=700)f.followBuild();else f.build();
+        assert.equal(f.ctx.panelOpen,true);assert.equal(f.ctx.mode,'none');
+        assert.ok(f.ctx.blueprintMemory.summary.canRedo);
+        f.resume();
+        assert.deepEqual(f.draft(),expected);
+        assert.deepEqual([f.writes.length,f.commands.length,f.budget(),f.downloads.length],[before.writes,before.commands,before.budget,1]);
+    }
+});
+function stageBuildExportDraft(f,city,redoes){
+    const layout=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    f.ctx.lines.features=layout.lines;f.ctx.stations.features=layout.stations;f.ctx.stationsToggle.checked=true;
+    f.build();f.api.useTool('draw-track');
+    const anchors=layout.stations.slice(0,3).map(s=>s.geometry.coordinates);
+    for(const at of anchors)f.click(at);
+    for(let i=0;i<redoes;i++)f.api.undo();
+    if(redoes===1)f.arm(1);
+    const before=f.draft();assert.deepEqual(before.points,anchors.slice(0,3-redoes));assert.equal(before.redo.length,redoes);
+    f.api.setLeftPanelMode('route-details');f.build();
+    assert.equal(f.ctx.mode,'none');assert.equal(f.ctx.panelOpen,true);
+    assert.equal(f.ctx.blueprintMemory.summary.points,3-redoes);
+    assert.equal(f.ctx.blueprintMemory.summary.canRedo,true);
+    f.export();
+    assert.equal(f.focus(),'Export layout');
+    assert.equal(f.downloads.length,1);
+    assert.equal(f.downloads[0].download,'Metro-Atlas-'+city+'-scenario.json');
+    assert.deepEqual(JSON.parse(decodeURIComponent(f.downloads[0].href.split(',')[1])),layout);
+    assert.match(f.exportNotice.textContent,/not balance or clock/);
+    return before;
+}
+
+test('compact Build Close leaves pointer, Escape, protected, active Track and stale/current outside focus paths alone',()=>{
+    const variants=[
+        [{},{detail:1},'BODY'],
+        [{},{detail:1,pressed:false},'Close inspector',true],
+        [{},{trusted:false},'BODY'],
+        [{},{wrongTarget:true},'BODY'],
+        [{},{outside:true},'Layers'],
+        [{},{escape:true},'BODY'],
+        [{},{modal:true},'BODY'],
+        [{},{sourceRetired:true},'BODY'],
+        [{outsideAfter:true},{},'Layers'],
+        [{sameIdReplacement:true},{},'BODY'],
+        [{hiddenBuild:true},{},'BODY'],
+        [{invisibleBuild:true},{},'BODY'],
+        [{disabledBuild:true},{},'BODY'],
+        [{lateModal:true},{},'BODY'],
+        [{retireInspector:true},{},'BODY'],
+        [{terminal:true},{},'BODY'],
+    ];
+    for(const city of ['bangkok','new-york'])for(const [closeCase,event,after,stillOpen=false] of variants){
+        const f=app(390,{city,closeCase});
+        stageBuildExportDraft(f,city,3);
+        const before=JSON.stringify(f.ctx.blueprintMemory.summary);
+        f.close(event);
+        assert.equal(f.focus(),after,JSON.stringify({city,closeCase,event}));
+        assert.equal(f.ctx.panelOpen,stillOpen);
+        assert.equal(JSON.stringify(f.ctx.blueprintMemory.summary),before);
+        assert.deepEqual([f.writes.length,f.commands.length,f.downloads.length],[0,0,1]);
+    }
+    for(const [historical,rush] of [[true,false],[false,true]]){
+        const f=app(390,{historical,resumeCase:{rush}});
+        f.build();f.close();
+        assert.equal(f.focus(),'BODY');assert.equal(f.ctx.panelOpen,false);
+    }
+    const active=app(390);
+    const layout=blueCorridorLayout();
+    active.ctx.lines.features=layout.lines;active.ctx.stations.features=layout.stations;
+    active.build();active.api.useTool('draw-track');
+    for(const stop of layout.stations.slice(0,3))active.click(stop.geometry.coordinates);
+    active.api.undo();active.api.show(true);const before=active.draft();
+    active.close();
+    assert.equal(active.focus(),'Options');
+    assert.equal(active.ctx.mode,'draw-track');assert.deepEqual(active.draft(),before);
+    assert.deepEqual([active.writes.length,active.commands.length,active.downloads.length],[0,0,0]);
+});
+
+test('legacy switch asks again after a paid station reaches the owned save but not the reserved archive',()=>{
+    const f=app(1120,{city:'bangkok'}),flow=earlierChoice(f,{current:blueCorridorLayout()});
+    const backup='bangkok-transit.pre-consolidation.v1',opening=flow.values.get(DRAFT_KEY);
+    flow.values.set(backup,opening);
+    flow.button.onclick();
+    assert.equal(flow.button.textContent,'Confirm switch');
+    f.api.useTool('place-station');f.click([100.5135,13.74]);
+    assert.deepEqual(f.commands.map(m=>m.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+    assert.equal(f.budget(),4_975_000_000);
+    const built=flow.values.get(DRAFT_KEY);
+    assert.equal(loadDraft(flow.storage).layout.stations.length,7);
+    flow.writes.length=0;
+    flow.button.onclick();
+    assert.match(flow.info.textContent,/saved layout changed.*confirming again/);
+    assert.equal(flow.values.get(DRAFT_KEY),built);
+    assert.equal(flow.values.get(backup),opening);
+    assert.deepEqual(flow.writes,[]);assert.deepEqual(flow.reloads,[]);
+    flow.button.onclick();
+    assert.deepEqual(flow.writes,[DRAFT_KEY,MIGRATION_KEY]);assert.equal(flow.reloads.length,1);
+    assert.equal(flow.values.get(backup),opening);
+    assert.equal(f.commands.length,2);
+});
+
+test('legacy switch retains existing consent for a clock, fare, unsaved build or currently recoverable topology',()=>{
+    for(const kind of ['no archive','matching topology archive','only clock and fare','unchanged rebuilt topology','unsaved local build']){
+        const f=app(1120,{city:'bangkok'}),flow=earlierChoice(f,{current:blueCorridorLayout()});
+        const backup='bangkok-transit.pre-consolidation.v1',initial=flow.values.get(DRAFT_KEY);
+        if(kind!=='no archive')flow.values.set(backup,initial);
+        flow.button.onclick();
+        if(kind==='only clock and fare'){
+            f.ctx.simulationProgress={simTime:25212,budget:4_999_999_992,fareCents:240};
+            f.ctx.storeLayout();
+        }else if(kind==='unchanged rebuilt topology'){
+            f.ctx.updateSimulationNetwork(true,false);
+        }else{
+            if(kind==='unsaved local build'){
+                const set=flow.storage.setItem;
+                flow.storage.setItem=(key,raw)=>{if(key===DRAFT_KEY)throw Error('synthetic quota');set(key,raw);};
+                const save=f.ctx.storeLayout;
+                f.ctx.storeLayout=()=>{try{return save();}catch{return {kind:'unavailable'};}};
+                f.api.useTool('place-station');f.click([100.5135,13.74]);
+                flow.storage.setItem=set;
+                assert.equal(flow.values.get(DRAFT_KEY),initial);
+            }else{
+                f.api.useTool('place-station');f.click([100.5135,13.74]);
+                if(kind==='matching topology archive'){
+                    const same=JSON.parse(flow.values.get(DRAFT_KEY));
+                    same.savedAt--;same.progress.simTime--;
+                    flow.values.set(backup,JSON.stringify(same));
+                }
+            }
+        }
+        const latest=flow.values.get(DRAFT_KEY),reserved=flow.values.get(backup);
+        flow.writes.length=0;
+        flow.button.onclick();
+        assert.equal(flow.reloads.length,1,kind);
+        assert.deepEqual(flow.writes,kind==='no archive'?[backup,DRAFT_KEY,MIGRATION_KEY]:[DRAFT_KEY,MIGRATION_KEY]);
+        assert.equal(flow.values.get(backup),kind==='no archive'?latest:reserved);
     }
 });

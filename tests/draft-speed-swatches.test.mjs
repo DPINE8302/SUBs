@@ -61,11 +61,13 @@ function fixture(city,points,{rush=false,arl=false}={}){
     for(const key of ['build-method-control','elevation-slider','elevation-value'])items.set(key,new Node());
     state.lines.features=baseline.lines;
     const layers=new Map(),paints=new Map(),alignmentReview=new Node();
+    const rails={setData(d){state.lines=d;change.push('lines');}};
     const ctx={CAREER_MODE:false,...palette,prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,
        NYC_MODE:ny,RUSH_MODE:rush,ARL_MODE:arl,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
        constructionSurvey:{get:()=> 'unavailable',set:noop},drawingLinePoints:points,stations:{features:baseline.stations},lines:state.lines,simulationProgress:{budget:5e9},
        items,document:{activeElement:null,createElement:()=>new Node(),getElementById:k=>items.get(k),querySelector:k=>k==='[data-alignment-review]'?alignmentReview:items.get(k.slice(1))},rightPanel:new Node(),
-       map:{setPaintProperty(id,key,value){paints.set(id+':'+key,value);},getSource:id=>state[id]&&{setData(d){state[id]=d;change.push(id);}},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,key,value){layers.set(id,{id,layout:{[key]:value}});}},
+       mapGeneration:1,uiContainer:{dataset:{mapReady:'true'}},
+       map:{setPaintProperty(id,key,value){paints.set(id+':'+key,value);},getSource:id=>id==='lines'?rails:state[id]&&{setData(d){state[id]=d;change.push(id);}},getLayer:id=>layers.get(id)??{id},setLayoutProperty(id,key,value){layers.set(id,{id,layout:{[key]:value}});}},
        trackLegend:new Node(),costDisplay:new Node(),modeHint:new Node(),mapHint:new Node(),mapPrice:new Node(),finishLineBtn:new Node(),quickFinish:new Node(),routeDetailsPanel:null,
        formatCurrency:n=>'$'+n,ROUTE_COLORS:['#116699'],
        panelOpen:true,leftPanelMode:'construction',selectedLineId:null,mapRidership:false,cohortOverlayActive:false,
