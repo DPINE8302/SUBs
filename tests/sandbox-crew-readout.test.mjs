@@ -13,7 +13,7 @@ import {RUSH_BUDGET,TRAIN_PURCHASE} from '../rush-hour.ts';
 import {createServiceScheduleFeedback} from '../service-schedule-feedback.ts';
 import {sandboxCrewReadout} from '../sandbox-crew-readout.ts';
 import {CAREER_RULES} from '../career-finance.ts';
-import {ARL_START} from '../arl-cohort.ts';
+import {ARL_START,emptyArlScore} from '../arl-cohort.ts';
 import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
 import {serviceLive,stationLive,stationQueueHeadline} from '../atlas-inspector-views.ts';
 import {departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR} from '../service-fleet.ts';
@@ -125,7 +125,7 @@ function renderCosts(board,tick,id,{
     };
     const panel={ownerDocument:{},querySelector,querySelectorAll:()=>[]};
     const context={
-        CAREER_MODE:career,RUSH_MODE:rush,isPersistableExpressParentId,rushStarted,TRAIN_PURCHASE,ARL_MODE:arl,NYC_MODE:nyc,routeDetailsPanel:panel,
+        CAREER_MODE:career,RUSH_MODE:rush,isPersistableExpressParentId,rushStarted,TRAIN_PURCHASE,ARL_MODE:arl,arlState:tick.arl??emptyArlScore(),NYC_MODE:nyc,routeDetailsPanel:panel,
         lines:{features:board.lines},stations:{features:board.stations},selectedLineId:id,simulationRevision:revision,confirmedServiceRevision:confirmedRevision,
         indexTrackStops,routePanelSignature:'',servicePanelRender:0,renderedServiceId:undefined,stationServiceStop:()=>null,panelOpen:false,
         simulationProgress:{budget:tick.budget},fareReceipts:tick.fareReceipts,servicePayments:tick.servicePayments,
@@ -254,7 +254,7 @@ const inspectorCode=ts.transpile(ast.statements.find(node=>ts.isFunctionDeclarat
 function inspectorMarkup(board,packet,{ARL_MODE=true,revision=1,selected=1,station=null}={}){
     const body={dataset:{},innerHTML:'',querySelector:()=>null,ownerDocument:{activeElement:null}};
     const byId=new Map(board.stations.map(s=>[String(s.id),s.properties.name]));
-    const context={ARL_MODE,RUSH_MODE:false,renderSelectedReadyQueue(){},arlState:{done:false},panelOpen:true,isPlaying:false,simulationRevision:revision,inspectorTelemetry:packet,simulationProgress:{simTime:ARL_START},selectedLineId:selected,selectedStationId:station,
+    const context={ARL_MODE,RUSH_MODE:false,selectedReadyQueue:undefined,renderSelectedReadyQueue(){},arlState:{done:false},panelOpen:true,isPlaying:false,simulationRevision:revision,inspectorTelemetry:packet,simulationProgress:{simTime:ARL_START},selectedLineId:selected,selectedStationId:station,
         leftPanelMode:station===null?'route-details':'station-details',routeDetailsPanel:{querySelector:()=>body},
         stationDetailsPanel:{querySelector:key=>key==='[data-observed-station]'?body:null},serviceLive,stationLive,stationQueueHeadline,
         atlasLabels:{station:id=>byId.get(String(id))??String(id),route:()=>({name:'Airport Rail Link',badge:'ARL',color:'#994441'})}};

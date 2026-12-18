@@ -500,6 +500,7 @@ self.onmessage = (e) => {
             break;
         }
         case 'SET_FLEET': {
+            if(arlEnabled&&arlScore.done)break;
             const line = simLines[payload.id];
             if (!line || line.stationDistances.length < 2) break;
             const count=fleetSize(payload.count),requested=payload.request!==undefined||payload.revision!==undefined;
@@ -1238,12 +1239,14 @@ function publishInspector(force=false){
     const queue=s?stationQueues[s.id]??[]:[];
     let waiting=0,waitingTransfers=0;
     for(const p of queue)if(p.readyAt<=simTime){waiting++;if(p.currentLegIndex>0)waitingTransfers++;}
-    const readyForService=l&&stationId==null&&!careerClock&&!rushEnabled&&!arlEnabled?selectedServiceReady(l):undefined;
+    const selectedSandboxLine=l&&stationId==null&&!careerClock&&!rushEnabled&&!arlEnabled?l:null;
+    const readyForService=selectedSandboxLine?selectedServiceReady(selectedSandboxLine):undefined;
     const packet:InspectorSnapshot={revision,at:simTime,day:Math.floor(simTime/86400)+1,
         station:s?{id:s.id,waiting,waitingTransfers,byLine:inspector.byLine(s.id),recent:inspector.events(s.id),
             ...upcomingAt(s,lineId==null)}:null,
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
-            id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
+            id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity,
+            ...(selectedSandboxLine&&t.retiring?{withdrawing:true as const}:{})
         })),...(readyForService===undefined?{}:{readyForService})}:null};
     publishNetworkObservation({type:'INSPECTOR_TELEMETRY',payload:packet});
 }

@@ -6,7 +6,8 @@ import {indexTrackStops} from '../rail-stop-index.ts';
 import {gunzipSync} from 'node:zlib';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {serviceLive} from '../atlas-inspector-views.ts';
-import {arlCorridorLayout} from '../arl-corridor.ts';
+import {arlCorridorLayout,ARL_BASE_BUDGET} from '../arl-corridor.ts';
+import {ARL_START,ARL_DRAIN_END,emptyArlScore} from '../arl-cohort.ts';
 import {connectedStopCount} from '../shared-service.ts';
 import {manualSaveMessage} from '../save-shortcut.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
@@ -24,10 +25,14 @@ import {rushStarterLayout,previewRushSetup} from '../rush-advisor.ts';
 const tempLocation=globalThis.location;
 globalThis.location={search:'?city=bangkok&challenge=rush'};
 const rushStorage=await import('../scenario-storage.ts?rush-service');
+globalThis.location={search:'?city=bangkok&challenge=arl2018'};
+const arlStorage=await import('../scenario-storage.ts?arl-service');
 if(tempLocation===undefined)delete globalThis.location;else globalThis.location=tempLocation;
 assert.equal(rushStorage.DRAFT_KEY,'bangkok-transit.rush.v1');
+assert.equal(arlStorage.DRAFT_KEY,'bangkok-transit.arl2018.v1');
 
 const src=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
+const focusSource=readFileSync(new URL('../layers-focus.ts',import.meta.url),'utf8');
 const part=(start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return src.slice(a,b);};
 const serviceBranch=part("        } else if (type === 'SERVICE_STATE') {","        } else if (type === 'TICK') {").split('\n').slice(1).join('\n');
 const pairScope=part('    type ServiceRenderScope=', '    simulationWorker.onmessage =');
@@ -35,6 +40,8 @@ const pairReset='        pairedServiceTick=undefined;';
 const pairLead=part('        const previousServiceTick=pairedServiceTick;',pairReset)+pairReset+'\n';
 const pairReceive=part("        } else if(type==='INSPECTOR_TELEMETRY'){","        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){").split('\n').slice(1).join('\n');
 const pairTickTail=part('            stationRidership = dailyStationRidership;', "        } else if (type === 'INCIDENT_EVENT')");
+const captureHistoricalEnd=src.split('\n').find(line=>line.includes('if(payload.arl.done&&!arlState.done)rememberEndedArlTimetable('));
+assert.ok(captureHistoricalEnd);
 const state=[
  'let simulationRevision=1,confirmedServiceRevision=-1,selectedLineId=1,routePanelSignature="",servicePanelRender=0,renderedServiceId=null,mapQueueSignature="",fleetChangeMessage="";',
  'let lines,stations,nextLineId,nextStationId,lastProgressSave,lastSavedTimestamp,savedMinute;',
@@ -43,6 +50,7 @@ const state=[
  'const serviceScheduleFeedback=createServiceScheduleFeedback();',
 ].join('\n');
 const output=ts.transpile([state,
+ focusSource.slice(focusSource.indexOf('function visibleLayerControl')),
  part('function formatCurrency(', 'function formatTime('),
  part('function takeExpressMarkerReset(', '// --- LOGIC ---'),
  part('function currentLayout()', 'function runManualSave()'),
@@ -57,6 +65,7 @@ const output=ts.transpile([state,
  part('function setPlaying(', 'function setPlayingFromHud('),
  part('function changeFleet(', 'function recordRushResult('),
  part('function renderRush(', 'function prepareRush('),
+ part('function renderArl(){','function initializeRushBaseline('),
  'function bindRushSetupBuy(){'+part("    rushCard.querySelector<HTMLButtonElement>('[data-rush-add]')!.onclick=","    rushCard.querySelector<HTMLSelectElement>('[data-rush-interval]')!")+'}',
  part('function changeInterval(', 'function updateFundingDisplay('),
  part('function renderRouteDetailsPanel(', 'let cohortMapRequest'),
@@ -64,7 +73,9 @@ const output=ts.transpile([state,
  `function pairPacket(type,payload){${pairLead}if(type==='TICK'){
  if(payload.revision!==simulationRevision)return;const {simTime,budget,stationQueues,dailyStationRidership,dailyLineRidership}=payload;
  simulationProgress={...simulationProgress,simTime,budget};${pairTickTail}}else if(type==='INSPECTOR_TELEMETRY'){${pairReceive}}}`,
- `function observeService(data){const e={data},payload=data.payload;${serviceBranch}}`,
+ `function observeService(data){const owner=simulationWorker,e={data},payload=data.payload;${serviceBranch}}`,
+ `function finishHistorical(payload,owner=simulationWorker){if(payload.revision!==simulationRevision)return;${captureHistoricalEnd}\narlState=payload.arl;}`,
+ 'function replayFromCard(){leftPanelMode="construction";panelOpen=true;createArlPanel();return arlCard.querySelector("[data-arl-run]");}',
  'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,pairOpen(value){panelOpen=value;watchInspectorOnApp();},retireWatchWorker(){simulationWorker={postMessage(){}};},mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
@@ -75,14 +86,19 @@ function sample(fleet,depart,tag,ids=[1]){
   lines:ids.map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[coordA,coordB,coordC]},properties:{id,fleet,interval:depart,cost:0}}))
  });
 }
-function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false,renderer}={}){
+function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false,renderer}={}){
  const chooserInputs=[],reads=[];
- const document={activeElement:null,getElementById:()=>null,createElement(tag){assert.equal(tag,'input');return {click(){chooserInputs.push(this);}};}};
+ let modal=false;
+ const document={activeElement:null,getElementById:()=>null,querySelector:()=>modal?{}:null,createElement(tag){
+  if(arl&&tag==='section')return {querySelector:setupNode};
+  assert.equal(tag,'input');return {click(){chooserInputs.push(this);}};
+ }};
+ class Button{}
  const writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
  let ridership;
  const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push([key,raw]);records.set(key,raw);}};
- const draftApi=rush?rushStorage:{createDraftWriteGuard,loadDraft};
- if(initialLayout)records.set(rushStorage.DRAFT_KEY,JSON.stringify({version:2,savedAt:1000,layout:initialLayout,progress:{simTime:25200,budget}}));
+ const draftApi=rush?rushStorage:arl?arlStorage:{createDraftWriteGuard,loadDraft};
+ if(initialLayout)records.set(arl?arlStorage.DRAFT_KEY:rushStorage.DRAFT_KEY,JSON.stringify({version:2,savedAt:1000,layout:initialLayout,progress:{simTime:25200,budget}}));
  const draftWriteGuard=draftApi.createDraftWriteGuard(storage);
  const hydrated=draftWriteGuard.load();
  const setupNodes=new Map(),setupNode=key=>{
@@ -97,10 +113,11 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
    if(key==='[data-observed-route]'&&(this.missingReadout||!this.markup.includes('data-observed-route')))return null;
    if(key==='button[data-station-return]')key='[data-station-return]';
    if(key==='[data-station-return]'&&!this.markup.includes('data-station-return'))return null;
-   if(!this.nodes.has(key))this.nodes.set(key,{isConnected:true,hidden:false,disabled:false,open:false,dataset:{fleet:key===plus?'1':'-1'},style:{},
+   if(!this.nodes.has(key))this.nodes.set(key,Object.assign(new Button(),{isConnected:true,hidden:false,disabled:false,open:false,dataset:{fleet:key===plus?'1':'-1'},style:{},
     textContent:'',value:'',getAttribute(k){return this[k];},setAttribute(k,v){this[k]=v;},
+    getClientRects(){return this.isConnected&&!this.hidden?[{}]:[];},closest(){return null;},
     after:noop,focus(options){this.focusOptions=options;document.activeElement=this;},
-    matches(selector){return selector===':disabled,[hidden]'?(this.disabled||this.hidden):selector===key||(key==='[data-station-return]'&&selector==='button[data-station-return]');}});
+    matches(selector){return selector===':disabled,[hidden]'?(this.disabled||this.hidden):selector===key||(key==='[data-station-return]'&&selector==='button[data-station-return]');}}));
    return this.nodes.get(key);
   },
   querySelectorAll(){return [this.querySelector('button[data-fleet="-1"]'),this.querySelector(plus)];},
@@ -115,7 +132,10 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
   invalidateTrip:noop,setSelectedLine(id){if(expressControls)ctx.probe.selectLineOnMap(id);},updateRidershipVisibility:noop,renderFareComparison:noop,updateFundingDisplay:noop,updateProgressDisplay:noop,
   attachLineWorkspaces(_p,stops){stopLabels.push(Array.from(stops,s=>s.label));},showErrorBanner:message=>errors.push(message),
   createExpress(line){assert.equal(expressControls,true,'unexpected express edit');ctx.probe.addExpressFromService(line);},removeExpress(){throw Error('unexpected express removal');},
-  requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:rush,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,
+  requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:rush,ARL_MODE:arl,CAREER_MODE:false,NYC_MODE:false,
+  ARL_START,ARL_DRAIN_END,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,arlCard:null,arlState:emptyArlScore(),arlHudPauseHandoff:false,endedArlTimetable:null,
+  earlyArlRun:null,pendingArlOpeningCamera:null,constructionPanel:{prepend:noop},leftPanelContainer:{},ordinaryResetComplete:false,cashflowDisplay:null,
+  HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility??'visible'}),formatNumber:n=>n.toLocaleString('en-US'),
   rushStarted:false,rushState:emptyRush(),mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
   rushCard:rush?{dataset:{},querySelector:setupNode}:null,playBtn:{style:{}},pauseBtn:{style:{}},rushPlan:undefined,rushPreparedReplay:undefined,
   rushBaseline:null,rushFirstStudy:null,rushOperations:undefined,rushFinalWaiting:null,rushCompared:false,rushCapitalBudget:budget,
@@ -132,6 +152,7 @@ function fixture({rush=false,budget=5e9,initialLayout,onPost,distance=()=>1,expr
  };
  vm.runInNewContext(output,ctx);
  return {...ctx.probe,routeDetailsPanel,document,writes,messages,errors,stopLabels,hydrated,setupNode,
+  historicalCtl:{accept(score){ctx.arlState=score;},finish:ctx.finishHistorical,modal(state){modal=state;},rerenderForReplay(){return vm.runInNewContext('replayFromCard()',ctx);}},
   chooseFile(layout){const text=JSON.stringify(layout);ctx.probe.handleImportScenario();chooserInputs.at(-1).onchange({target:{files:[{text,size:Buffer.byteLength(text)}]}});reads.at(-1)();},
   status:()=>ctx.draftStatus.textContent,lastRidership:()=>ridership,stored:()=>draftApi.loadDraft(storage),node:key=>routeDetailsPanel.querySelector(key)};
 }
@@ -170,6 +191,231 @@ test('a same-ID/same-vertex-count import edits the replacement service even befo
  const kept=fx.node(plus);kept.focus();fx.render();fx.render();
  assert.equal(fx.routeDetailsPanel.rebuilds,2,'ordinary re-render leaves control object intact');
  assert.equal(fx.document.activeElement,kept);
+});
+
+async function historicalWorker(layout){
+ const url=new URL('../simulation.worker.ts',import.meta.url),worker=readFileSync(url,'utf8'),modules=new Map();
+ for(const {fileName} of ts.preProcessFile(worker).importedFiles){
+    if(!fileName.startsWith('.'))continue;
+    const file=new URL(fileName.endsWith('.json')?fileName:fileName+'.ts',url);
+    modules.set(fileName,await import(file.href,fileName.endsWith('.json')?{with:{type:'json'}}:undefined));
+ }
+ let timer,seed=429;
+ const math=Object.create(Math),packets=new Map(),sent=[];
+ math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+ const self={postMessage:m=>packets.set(m.type,structuredClone(m)),setInterval(fn){timer=fn;return 1;},clearInterval(){timer=null;}};
+ const engine=ts.transpile(worker.replaceAll('import.meta.url',JSON.stringify(url.href)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
+ vm.runInNewContext(engine,{self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:k=>modules.get(k)});
+ const send=(type,payload)=>{sent.push(type);self.onmessage({data:{type,payload}});};
+ send('SET_CITY',{city:'bangkok'});send('SET_ARL',{enabled:true});
+ send('RESTORE_PROGRESS',{simTime:ARL_START,budget:ARL_BASE_BUDGET});
+ send('UPDATE_NETWORK',{...layout,revision:1,persist:false});send('WATCH_INSPECTOR',{lineId:1});
+ return {send,packets,sent,tick(n){for(let i=0;i<n;i++){assert.ok(timer);timer();}return packets.get('TICK').payload;}};
+}
+
+test('finished historical Service stages assigned trains for Replay without changing the recorded fleet',async()=>{
+ const board=arlCorridorLayout(2,600),w=await historicalWorker(board);
+ w.send('START');const final=w.tick((ARL_DRAIN_END-ARL_START)/12);
+ assert.deepEqual(final.arl,{released:5647,arrived:3025,waiting:1797,onboard:825,unserved:0,done:true});
+ assert.equal(final.budget,100001712.20678031);
+ const f=fixture({arl:true,initialLayout:board,budget:final.budget,onPost:({type,payload})=>w.send(type,payload)});
+ const observe=()=>w.packets.get('INSPECTOR_TELEMETRY').payload;
+ const previous=observe();
+ f.adopt(structuredClone(board));f.historicalCtl.finish(final);f.setProgress({simTime:final.simTime,budget:final.budget});
+ f.observeCrew(final.services,1);f.observeStops(final,previous,1);
+ const before=f.node('[data-departures]').innerHTML,metrics=f.node('[data-slot-summary]').textContent;
+ assert.equal(before.match(/departure-row/g)?.length,6);
+ assert.match(metrics,/6 on time.*14 canceled/);
+ const click=(btn,options={})=>btn.onclick({isTrusted:true,currentTarget:btn,detail:0,...options});
+ const stale=f.node(plus);
+ f.historicalCtl.modal(true);click(stale);f.historicalCtl.modal(false);
+ click(stale,{isTrusted:false});click(stale,{currentTarget:null});
+ stale.visibility='hidden';click(stale);stale.visibility='visible';
+ f.setProgress({simTime:final.simTime-12,budget:final.budget});click(stale);
+ f.setProgress({simTime:final.simTime,budget:final.budget});
+ f.select(null);f.select(1);click(stale);
+ assert.equal(f.line(1).properties.fleet,2);assert.deepEqual(f.messages,[]);assert.deepEqual(f.writes,[]);
+ const add=f.node(plus);add.focus();click(add);
+ assert.equal(f.document.activeElement,add);assert.equal(f.line(1).properties.fleet,3);
+ assert.deepEqual(f.messages,[]);assert.equal(f.writes.at(-1)[0],arlStorage.DRAFT_KEY);assert.equal(f.stored().layout.lines[0].properties.fleet,3);
+ assert.equal(f.node('[data-fleet-target]').textContent,'3');
+ assert.equal(f.node('[data-fleet-live]').textContent,'2 trains present · paused');
+ assert.match(f.node('[data-fleet-message]').textContent,/Replay same morning/);
+ w.send('WATCH_INSPECTOR',{lineId:1});assert.deepEqual(observe(),previous);
+ assert.equal(w.packets.get('TICK').payload,final);
+ assert.equal(f.node('[data-departures]').innerHTML,before);assert.equal(f.node('[data-slot-summary]').textContent,metrics);
+ assert.deepEqual(final.trains.features.map(train=>train.properties.id),[1,2]);
+ for(let i=3;i<MAX_FLEET;i++)click(add);
+ assert.equal(f.line(1).properties.fleet,MAX_FLEET);assert.equal(add.disabled,true);
+ const maxWrites=f.writes.length;click(add);assert.equal(f.writes.length,maxWrites);
+ for(let i=MAX_FLEET;i>1;i--)click(f.node('button[data-fleet="-1"]'));
+ assert.equal(f.line(1).properties.fleet,1);assert.equal(f.node('button[data-fleet="-1"]').disabled,true);
+ const minWrites=f.writes.length;click(f.node('button[data-fleet="-1"]'));assert.equal(f.writes.length,minWrites);
+ click(add);click(add);
+ assert.equal(f.stored().layout.lines[0].properties.fleet,3);assert.deepEqual(f.messages,[]);
+
+ const replay=f.historicalCtl.rerenderForReplay();click(replay);
+ assert.deepEqual(f.messages.map(m=>m.type),['SET_ARL','RESTORE_PROGRESS','UPDATE_NETWORK','START']);
+ assert.equal(f.messages[2].payload.lines[0].properties.fleet,3);
+ assert.equal(f.messages[2].payload.lines[0].properties.interval,600);
+ const first=w.tick(1);w.send('PAUSE');
+ assert.equal(first.simTime,ARL_START+12);assert.equal(first.arl.done,false);
+ assert.deepEqual(first.trains.features.map(train=>train.properties.id),[3,4,5]);
+});
+
+test('historical Fleet changes respect the actual final Worker step, not delivery order',async t=>{
+ const cases=[
+  {fleet:4,interval:360,delta:1,arrived:5540,onboard:107,waiting:0,budget:100003347.04770125,liveBudget:100003346.63103458},
+  {fleet:2,interval:600,delta:-1,arrived:3025,onboard:825,waiting:1797,budget:100001712.20678031,liveBudget:100001712.20678031},
+ ];
+ for(const c of cases)for(const order of ['terminal-first','edit-queued-until-terminal','edit-before-terminal']){
+  await t.test((c.delta>0?'+':'−')+' '+order,async()=>{
+   const board=arlCorridorLayout(c.fleet,c.interval),worker=await historicalWorker(board),queued=[];
+   let hold=order==='edit-queued-until-terminal';
+   const f=fixture({arl:true,initialLayout:board,onPost:packet=>{
+    if(hold&&packet.type==='SET_FLEET')queued.push(packet);
+    else worker.send(packet.type,packet.payload);
+   }});
+   const click=control=>control.onclick({isTrusted:true,currentTarget:control,detail:0});
+   const roster=()=>worker.packets.get('INSPECTOR_TELEMETRY').payload;
+   const ids=tick=>tick.trains.features.map(train=>train.properties.id);
+   const baseIds=Array.from({length:c.fleet},(_,i)=>i+1),chosen=c.fleet+c.delta;
+   const live=order==='edit-before-terminal';
+   f.adopt(structuredClone(board));worker.send('START');
+   const previous=worker.tick((ARL_DRAIN_END-ARL_START)/12-1);
+   assert.equal(previous.simTime,ARL_DRAIN_END-12);assert.equal(previous.arl.done,false);
+   f.pairBegin();f.historicalCtl.accept(previous.arl);
+   f.setProgress({simTime:previous.simTime,budget:previous.budget});
+   f.observeCrew(previous.services,1);
+
+   // Delay only summary delivery or Fleet dispatch. The Worker advances with actual ticks.
+   let final=order==='terminal-first'?worker.tick(1):null;
+   if(final)worker.send('WATCH_INSPECTOR',{lineId:1});
+   const beforeEditService=worker.packets.get('SERVICE_STATE'),beforeEditRoster=roster();
+   click(f.node(c.delta>0?plus:'button[data-fleet="-1"]'));
+   assert.deepEqual(f.messages,[{type:'SET_FLEET',payload:{id:1,count:chosen}}]);
+   assert.equal(f.stored().layout.lines[0].properties.fleet,chosen);
+   if(!final){final=worker.tick(1);worker.send('WATCH_INSPECTOR',{lineId:1});}
+   const beforeDeliveryService=order==='terminal-first'?beforeEditService:worker.packets.get('SERVICE_STATE');
+   const beforeDeliveryRoster=order==='terminal-first'?beforeEditRoster:roster();
+   if(hold){
+    assert.deepEqual(queued,f.messages);hold=false;
+    for(const {type,payload} of queued)worker.send(type,payload);
+   }
+
+   assert.equal(final.simTime,ARL_DRAIN_END);
+   assert.deepEqual(final.arl,{released:5647,arrived:c.arrived,waiting:c.waiting,onboard:c.onboard,unserved:0,done:true});
+   const finalIds=live&&c.delta>0?[...baseIds,chosen]:baseIds;
+   assert.deepEqual(ids(final),finalIds);
+   assert.equal(final.services['1'].retiring,live&&c.delta<0?1:0);
+   assert.equal(final.budget,live?c.liveBudget:c.budget);
+   if(!live){
+    assert.equal(worker.packets.get('SERVICE_STATE'),beforeDeliveryService,'no Service reply for a known-ended fleet change');
+    assert.deepEqual(roster(),beforeDeliveryRoster,'no phantom roster from a late edit');
+   }
+   worker.send('WATCH_INSPECTOR',{lineId:1});
+   assert.deepEqual(roster().line.trains.map(train=>train.id),finalIds);
+   assert.deepEqual(roster(),beforeDeliveryRoster,'an explicit new watch reports the same completed roster');
+   assert.equal(worker.packets.get('TICK').payload,final);
+
+   f.historicalCtl.finish(final);f.pairPause();
+   f.setProgress({simTime:final.simTime,budget:final.budget});f.observeCrew(final.services,1);f.observeStops(final,roster(),1);
+   assert.match(f.node('[data-fleet-message]').textContent,/Replay same morning/);
+   click(f.historicalCtl.rerenderForReplay());
+   assert.deepEqual(f.messages.map(m=>m.type),['SET_FLEET','SET_ARL','RESTORE_PROGRESS','UPDATE_NETWORK','START']);
+   assert.equal(f.messages[2].payload.budget,ARL_BASE_BUDGET);
+   assert.equal(f.messages[3].payload.lines[0].properties.fleet,chosen);
+   const next=worker.tick(1);
+   assert.equal(next.simTime,ARL_START+12);assert.equal(next.arl.done,false);
+   assert.deepEqual(ids(next),Array.from({length:chosen},(_,i)=>finalIds.length+i+1));
+  });
+ }
+});
+
+test('a genuinely paused historical attempt still accepts a live fleet change before Resume',async()=>{
+ const board=arlCorridorLayout(2,600),w=await historicalWorker(board);
+ w.send('START');const held=w.tick(96);w.send('PAUSE');
+ const f=fixture({arl:true,initialLayout:board,budget:held.budget,onPost:({type,payload})=>w.send(type,payload)});
+ f.adopt(structuredClone(board));f.historicalCtl.accept(held.arl);f.setProgress({simTime:held.simTime,budget:held.budget});
+ f.observeCrew(held.services,1);
+ const add=f.node(plus);add.onclick({isTrusted:true,currentTarget:add,detail:0});
+ assert.deepEqual(f.messages.map(m=>m.type),['SET_FLEET']);
+ assert.equal(w.packets.get('SERVICE_STATE').payload['1'].active,3);
+ f.setPlaying(true);const next=w.tick(1);
+ assert.equal(next.simTime,held.simTime+12);assert.equal(next.arl.done,false);
+ assert.deepEqual(next.trains.features.map(train=>train.properties.id),[1,2,3]);
+ f.historicalCtl.accept(next.arl);f.setProgress({simTime:next.simTime,budget:next.budget});
+ add.onclick({isTrusted:true,currentTarget:add,detail:0});
+ const running=w.tick(1);f.setPlaying(false);
+ assert.deepEqual(f.messages.map(m=>m.type),['SET_FLEET','START','SET_FLEET','PAUSE']);
+ assert.deepEqual(running.trains.features.map(train=>train.properties.id),[1,2,3,4]);
+});
+
+for(const [initial,selected,riders] of [[600,0,3025],[0,600,3498]])
+test(`finished ${initial?'timed':'Auto'} historical cadence follows the real terminal window, not the next option or a later acknowledgement`,async()=>{
+ for(const order of ['next only','terminal before ack','ack before terminal']){
+    const board=arlCorridorLayout(2,initial),w=await historicalWorker(board),delayed=[];
+    let hold=order!=='next only';
+    const f=fixture({arl:true,initialLayout:board,onPost:m=>hold&&m.type==='SET_INTERVAL'?delayed.push(m):w.send(m.type,m.payload)});
+    w.send('START');const before=w.tick((ARL_DRAIN_END-ARL_START)/12-1);
+    f.adopt(structuredClone(board));f.historicalCtl.accept(before.arl);f.setProgress({simTime:before.simTime,budget:before.budget});
+    f.observeCrew(before.services,1);
+    const option=f.node(interval),log=f.node('[data-departures]'),summary=f.node('[data-slot-summary]');
+    const edit=(value,overrides={})=>{option.value=String(value);option.onchange({isTrusted:true,currentTarget:option,...overrides});};
+    option.focus();
+    const deliver=()=>{const m=delayed.shift();w.send(m.type,m.payload);f.observeService(w.packets.get('SERVICE_STATE'));};
+    if(hold){
+        edit(selected);hold=false;
+        assert.equal(delayed.length,1);assert.equal(summary.textContent,'Updating timetable…');
+        if(order==='ack before terminal')deliver();
+    }
+    const final=w.tick(1);
+    const last=final.services['1'],lastWasTimed=(order==='ack before terminal'?selected:initial)>0;
+    assert.equal(final.arl.arrived,riders);assert.equal(Boolean(last.dispatchReliability),lastWasTimed);
+    assert.equal(last.recent.length,order==='ack before terminal'?0:6);
+    f.setProgress({simTime:final.simTime,budget:final.budget});f.historicalCtl.finish(final);
+    f.observeCrew(final.services,1);
+    const archivedRows=log.innerHTML,archivedSummary=summary.textContent;
+    if(last.recent.length)assert.equal(archivedRows.match(/departure-row/g)?.length,last.recent.length);
+    else assert.match(archivedRows,/No terminal departures in the last timetable window/);
+    if(lastWasTimed){
+        assert.match(archivedSummary,new RegExp(last.dispatchReliability.onTime+' on time.*'+last.dispatchReliability.canceled+' canceled'));
+    }else assert.match(archivedSummary,/Last timetable window: Auto release; no reserved slots/);
+    const priorMessages=f.messages.length;
+    if(order==='next only'){
+        edit(selected,{isTrusted:false});assert.equal(f.line(1).properties.interval,initial);assert.equal(option.value,String(initial));
+        f.historicalCtl.modal(true);edit(selected);f.historicalCtl.modal(false);assert.equal(option.value,String(initial));
+        edit('');assert.equal(f.line(1).properties.interval,initial);
+        edit(selected);
+        assert.equal(f.messages.length,priorMessages);
+        assert.equal(f.writes.at(-1)[0],arlStorage.DRAFT_KEY);
+    }
+    if(order==='terminal before ack')deliver();
+    assert.equal(f.document.activeElement,option);
+    assert.equal(log.innerHTML,archivedRows);assert.equal(summary.textContent,archivedSummary);
+    assert.match(f.node('[data-fleet-message]').textContent,/departures apply when you choose Replay/);
+    assert.equal(f.stored().layout.lines[0].properties.interval,selected);
+    assert.equal(w.packets.get('TICK').payload,final);
+    const replay=f.historicalCtl.rerenderForReplay();replay.onclick({isTrusted:true,currentTarget:replay,detail:0});
+    const next=w.tick(1);w.send('PAUSE');
+    assert.equal(next.simTime,ARL_START+12);assert.equal(Boolean(next.services['1'].dispatchReliability),selected>0);
+    assert.equal(f.messages.findLast(m=>m.type==='UPDATE_NETWORK').payload.lines[0].properties.interval,selected);
+ }
+});
+
+test('the ended historical selector does not stage an unowned or missing terminal window',async()=>{
+ const board=arlCorridorLayout(2,600),w=await historicalWorker(board);
+ w.send('START');const final=w.tick((ARL_DRAIN_END-ARL_START)/12);
+ for(const [packet,useOwner] of [[final,false],[{...final,services:{}},true]]){
+    const f=fixture({arl:true,initialLayout:board,onPost:()=>assert.fail('unverified final window must not post')});
+    f.adopt(structuredClone(board));f.setProgress({simTime:final.simTime,budget:final.budget});
+    f.historicalCtl.finish(packet,useOwner?undefined:{});f.observeCrew(final.services,1);
+    const picker=f.node(interval);
+    assert.equal(picker.disabled,true);assert.match(f.node('[data-slot-summary]').textContent,/Final timetable unavailable.*Replay same morning/);
+    assert.match(f.node('[data-departures]').innerHTML,/Final departures unavailable/);
+    picker.value='0';picker.onchange({isTrusted:true,currentTarget:picker});
+    assert.equal(f.line(1).properties.interval,600);assert.deepEqual(f.writes,[]);assert.deepEqual(f.messages,[]);
+ }
 });
 const distanceCode=ts.transpile(part('function turfDistance(', 'function updateDataSource('),{target:ts.ScriptTarget.ES2022});
 const realDistance=vm.runInNewContext(distanceCode+'\nturfDistance');
@@ -803,4 +1049,36 @@ test('only a matching selected-Service queue sample can paint the distinct ready
  f.retireWatchWorker();receive(2,at+12,2,74);assert.equal(q(),'—','the retired Worker cannot paint this row');
  const rush=fixture({rush:true});rush.adopt(sample(3,120,'Challenge'));
  assert.doesNotMatch(rush.routeDetailsPanel.markup,/Ready for this service|Station queues · all services/);
+});
+
+test('only the current pure Service roster can mark an actual withdrawing consist',()=>{
+ const f=fixture();f.adopt(sample(4,120,'Service one',[1,2]));f.watchInspectorOnApp();
+ const at=25200,read=()=>f.node('[data-observed-route]').innerHTML;
+ const train={id:4,toward:2,load:54,capacity:200,state:'moving',speedKmh:18};
+ const send=(rev,time,id,withdrawing,station=null)=>{
+  const observed={...train,...(withdrawing?{withdrawing:true}:{})};
+  f.pairPacket('INSPECTOR_TELEMETRY',{revision:rev,at:time,day:1,station,
+   line:{id,byStation:{},trains:[observed],readyForService:11}});
+ };
+ send(1,at,1,false);
+ const ordinary=read();
+ assert.match(ordinary,/<strong>Train 4<\/strong><small>Toward 2 · 18 km\/h<\/small>/);
+ send(1,at-12,1,true);assert.equal(read(),ordinary,'older clock cannot mark the existing row');
+ send(1,at,1,true,{id:1});assert.equal(read(),ordinary,'mixed Station and Service observation cannot authorize the label');
+ send(1,at,1,true);
+ assert.match(read(),/<strong>Train 4<\/strong><small>Toward 2 · 18 km\/h · Withdrawing · no new boarding<\/small>/);
+ assert.match(read(),/54 \/ 200/);assert.equal(f.node('[data-service-ready]').textContent,'11');
+ f.pairOpen(false);send(1,at,1,true);f.pairOpen(true);f.render();
+ assert.doesNotMatch(read(),/Withdrawing/,'closed observation cannot paint reopened Service');
+ send(1,at,1,true);assert.match(read(),/Withdrawing/);
+ f.select(2);f.watchInspectorOnApp();send(1,at,1,true);
+ assert.doesNotMatch(read(),/Withdrawing/,'another selected route cannot own this row');
+ f.select(1);f.load(sample(4,120,'Replacement same route number',[1,2]));
+ send(1,at,1,true);assert.doesNotMatch(read(),/Withdrawing/);
+ send(2,at,1,false);assert.equal(read(),ordinary,'recreated train ID is not an old live withdrawing train');
+ send(2,at,1,true);assert.match(read(),/Withdrawing/);
+ f.retireWatchWorker();f.render();
+ assert.equal(read(),ordinary,'an already-rendered old flag expires as soon as its Worker is retired');
+ send(2,at,1,true);
+ assert.equal(read(),ordinary,'old Worker cannot mark the matching public number and clock');
 });

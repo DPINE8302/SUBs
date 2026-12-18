@@ -163,7 +163,7 @@ test('real same-clock Pause reveals the already-accepted live challenge estimate
     }
 });
 
-const playbackFns=['setPlaying','setPlayingFromHud','prepareArl','prepareRush'].map(name=>
+const playbackFns=['setPlaying','setPlayingFromHud','prepareArl','prepareRush','rememberEndedArlTimetable'].map(name=>
     ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===name).getText(ast));
 const hud=app.match(/    (?:(?:play|pause)Btn\.onclick = event => setPlayingFromHud[^\n]+)/g);
 const terminalStart=app.indexOf('            if(ARL_MODE&&payload.arl){');
@@ -171,7 +171,7 @@ const terminalEnd=app.indexOf('            if (newGrant ||',terminalStart);
 const guard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(hud?.length===2&&terminalStart>0&&terminalEnd>terminalStart&&guard);
 const playbackCode=new vm.Script(ts.transpile([...playbackFns,...hud,
-    'function receiveTerminal(payload){'+guard,
+    'function receiveTerminal(payload,owner=simulationWorker){'+guard,
     'const {simTime,budget,totalRidership,stationQueues}=payload;simulationProgress={simTime,budget};',
     app.slice(terminalStart,terminalEnd)+'}',
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
@@ -190,7 +190,7 @@ function cutoffGame(mode,opening=ARL_START){
     const send=(type,payload)=>{sent.push(type);self.onmessage({data:{type,payload}});};
     const body={},ctx={
         ARL_MODE:arl,RUSH_MODE:rush,pendingArlOpeningCamera:null,earlyArlRun:null,arlHudPauseHandoff:false,rushState:emptyRush(),arlState:emptyArlScore(),
-        ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,RUSH_END,rushClosingBudget:null,emptyRush,rushOpeningProgress,
+        ARL_START,ARL_DRAIN_END,endedArlTimetable:null,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,RUSH_END,rushClosingBudget:null,emptyRush,rushOpeningProgress,
         rushStarterLayout,rushResultArrived,rushObservedOperations,rushFinalPlatformWaiting,connectedTrackCount,fleetSize,departureInterval,
         rushStarted:true,rushCapitalBudget:RUSH_BUDGET,rushCard:null,arlCard:null,rushPlan:undefined,
         completedSessionTrips:0,simulationRevision:0,simulationProgress:{simTime:opening},isPlaying:false,

@@ -11,7 +11,7 @@ const paths={
  arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',coins:'<path d="M3 6h18v12H3z"/><circle cx="12" cy="12" r="3"/>'
 };
 const icon=(s:keyof typeof paths)=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+paths[s]+'</svg>';
-type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void;hasUnfinishedTrack:()=>boolean; buildStarter:()=>StarterResult;starterLoading:()=>string;firstAction:(action:DispatchAction)=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
+type Config={parent:HTMLElement; openBuild:()=>void;openTrip:()=>void;hasUnfinishedTrack:()=>boolean; attachCareerTrackSaveNote?:(render:(text:string)=>void)=>()=>void; buildStarter:()=>StarterResult;starterLoading:()=>string;firstAction:(action:DispatchAction)=>void;primary:HTMLButtonElement;challenge:boolean;modeName:string; starterCost:string;preview:(visible:boolean)=>void};
 export function installAtlasConsole(c:Config){
  const {parent}=c;document.documentElement.classList.add('atlas-console');
  const html=document.documentElement;html.dataset.mapPaper='night';
@@ -35,11 +35,28 @@ export function installAtlasConsole(c:Config){
   el.innerHTML='<span class="ac-city-code">'+code+'</span><span><strong>'+name+'</strong><small>'+summary+'</small></span>'+(current?'<b>Current</b>':icon('arrow'));dialog.querySelector('.ac-cities')!.append(el);
  }
  const draftNote=dialog.querySelector<HTMLElement>('#ac-city-unfinished')!;
+ const careerNote=c.attachCareerTrackSaveNote?document.createElement('p'):null;
+ const describeCityNotes=()=>{
+   const ids=[draftNote,careerNote].filter(n=>n&&!n.hidden).map(n=>n!.id);
+   if(ids.length)dialog.setAttribute('aria-describedby',ids.join(' '));
+   else dialog.removeAttribute('aria-describedby');
+ };
+ let refreshCareerTrackSave:(()=>void)|undefined;
+ if(careerNote){
+   careerNote.id='ac-city-career-track-save';
+   careerNote.hidden=true;
+   dialog.querySelector('.ac-cities')!.before(careerNote);
+   refreshCareerTrackSave=c.attachCareerTrackSaveNote?.(text=>{
+     if(careerNote.textContent!==text)careerNote.textContent=text;
+     careerNote.hidden=!text;
+     if(dialog.open)describeCityNotes();
+   });
+ }
  document.body.append(dialog);
  city.onclick=()=>{
    draftNote.hidden=!c.hasUnfinishedTrack();
-   if(draftNote.hidden)dialog.removeAttribute('aria-describedby');
-   else dialog.setAttribute('aria-describedby',draftNote.id);
+   refreshCareerTrackSave?.();
+   describeCityNotes();
    dialog.showModal();
  };
  dialog.querySelector('button')!.onclick=()=>dialog.close();dialog.onclose=()=>city.focus();dialog.onclick=e=>{if(e.target===dialog&&!(e.offsetX>=0&&e.offsetX<=dialog.clientWidth&&e.offsetY>=0&&e.offsetY<=dialog.clientHeight))dialog.close();};

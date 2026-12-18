@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {ARL_START,emptyArlScore} from '../arl-cohort.ts';
+import {ARL_START,ARL_DRAIN_END,emptyArlScore} from '../arl-cohort.ts';
 import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
 import {connectedTrackCount} from '../first-service.ts';
 import {departureInterval,fleetSize} from '../service-fleet.ts';
@@ -27,7 +27,7 @@ const workerCode=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true);
 const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel','setLeftPanelMode',
- 'fitCompactBangkokOpening','fitArlOpeningMap','revealArlOpeningAfterRun','resetArlCorridorFromHome','fitArlCorridor'];
+ 'fitCompactBangkokOpening','fitArlOpeningMap','revealArlOpeningAfterRun','resetArlCorridorFromHome','fitArlCorridor','rememberEndedArlTimetable'];
 const renderer=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
 const part=(source,a,b)=>{
  const start=source.indexOf(a),end=source.indexOf(b,start+a.length);assert.ok(start>=0&&end>start,a);
@@ -59,8 +59,8 @@ const startupCode=ts.transpile([
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(tickGuard);
-const finishCode=ts.transpile('(function(payload){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
- app.indexOf('            if(RUSH_MODE&&payload.rush){'))+'})(payload)',{target:ts.ScriptTarget.ES2022});
+const finishCode=ts.transpile('(function(payload,owner){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
+ app.indexOf('            if(RUSH_MODE&&payload.rush){'))+'})(payload,simulationWorker)',{target:ts.ScriptTarget.ES2022});
 const setupTip='Before starting, set trains and departures in Service → Line 1. Changes mid-run affect that run. To compare from 07:00, finish and choose Replay same morning.';
 const runCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fns.includes(s.name?.text))
  .map(s=>s.getText()).join('\n')+'\n'+app.match(/    (?:(?:play|pause)Btn\.onclick = event => setPlayingFromHud|playBtn\.onblur =)[^\n]+/g).join('\n')+'\ncreateArlPanel();renderArl();',{target:ts.ScriptTarget.ES2022});
@@ -174,7 +174,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     arlMapOpened:false,pendingArlOpeningCamera:null,earlyArlRun:undefined,
     pendingMapView:null,selectedStationId:null,selectedLineId:null,
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,simulationRevision:1,arlHudPauseHandoff:false,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
-    ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,
+    ARL_START,ARL_DRAIN_END,endedArlTimetable:null,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,
     simulationProgress:{simTime:last?.simTime??ARL_START,budget:last?.budget??ARL_BASE_BUDGET},
     matchMedia:q=>({matches:q==='(min-width:701px)'?viewportWidth>=701:q==='(max-width:700px)'?viewportWidth<=700:q==='(min-width:1100px)'?viewportWidth>=1100:false}),
     getComputedStyle:target=>({visibility:target.visibility==='hidden'?'hidden':target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,

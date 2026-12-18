@@ -19,6 +19,10 @@ type Feature = { id?:number|string; geometry:{type:string;coordinates:any}; prop
 type QueryHit=Feature&{source:string;distance:number};
 type Data = Feature | {features:Feature[]};
 type Layer = {id:string;source:string;layout?:{visibility?:string}};
+type InspectionHoverPath={coords:unknown;offset:number;parent:ReturnType<typeof speedParent>|undefined;
+    points:XY[];bounds:GroundRect};
+type InspectionHoverPaths={layer:Layer;data:Data;epoch:object;view:readonly number[];
+    paths:WeakMap<Feature,InspectionHoverPath>;vertices:number;count:number};
 type Atlas=Record<'water'|'park'|'road'|'minor',number[][][]>&{meta?:{originE5?:[number,number]}};
 type ParkSurvey={meta:{originE5:[number,number]};polygons:number[][][][]};
 const NYC_PARK_SURVEY=new URL('./assets/cities/NYC/nyc-parkland.json.gz',import.meta.url);
@@ -102,6 +106,8 @@ export class SchematicMap {
     private keyboardChangedSincePaint=false;
     private physicalChangedSincePaint=false;
     private normalRailRevision=0;
+    private inspectionPathsEpoch={};
+    private inspectionHoverPaths?:InspectionHoverPaths;
     private paintedExpressFrame?:{revision:number;view:string;features:readonly Feature[]};
     private frame=0;
     private moveTimer=0;
@@ -223,7 +229,7 @@ export class SchematicMap {
             const to={x:client.x-rect.left,y:client.y-rect.top}, priorClient=this.gesture.get(e.pointerId);
             if(!priorClient) {
                 this.hoverClientX=e.clientX;this.hoverClientY=e.clientY;
-                this.emit('mousemove',to);return;
+                this.emit('mousemove',to,e.pointerType==='mouse');return;
             }
             const from={x:priorClient.x-rect.left,y:priorClient.y-rect.top};
             if(this.orbit&&this.gesture.size===1){
@@ -359,7 +365,7 @@ export class SchematicMap {
         this.keyboardChangedSincePaint=true;
     }
     private relative(e:MouseEvent){const r=this.canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
-    private emit(event:string,input:XY){
+    private emit(event:string,input:XY,mouseInspection=false){
         const tool=this.host.ownerDocument.getElementById('ui-container')?.dataset.tool;
         // A built stop's caption can inspect it or name a plan endpoint, never edit it.
         // Use the source coordinate unchanged so the planner can resolve the exact station name.
@@ -367,7 +373,8 @@ export class SchematicMap {
         const point=target?.anchor??input,c=target?.station??this.unproject(point);
         const stationCaption=event==='click'&&tool==='none'?target?.caption:undefined;
         for(const cb of this.listeners.get(event)??[])
-            cb({point,lngLat:{lng:c[0],lat:c[1]},...(stationCaption?{stationCaption,captionOwner:this}:{})});
+            cb({point,lngLat:{lng:c[0],lat:c[1]},...(stationCaption?{stationCaption,captionOwner:this}:{}),
+                ...(event==='mousemove'&&mouseInspection&&tool==='none'?{inspectionHoverOwner:this}:{})});
     }
     private resetView(){this.setSceneView({center:HOME,zoomScale:CITY.scale,bearing:0,pitch:0});}
     private syncCamera(){
@@ -404,6 +411,7 @@ export class SchematicMap {
     setCityBuildingsVisible(visible:boolean){this.cityVolumeVisibility=visible;if(!visible){this.host.dataset.visibleFootprints='0';this.host.dataset.extrudedBuildings='0';}this.volumeKey='';this.draw();}
     private rebuildHeadings(){
         this.normalRailRevision++;
+        this.inspectionPathsEpoch={};this.inspectionHoverPaths=undefined;
         this.routeFitTerminals=null;
         this.headingIndex.clear();this.speedParents.clear();const data=this.getSource('lines')?.data;
         for(const feature of !data?[]:'features' in data?data.features:[data]){
@@ -608,8 +616,13 @@ export class SchematicMap {
         return {remove:()=>{this.markers.delete(el);el.remove();}};
     }
     addSource(id:string,source:{data:Data}){
-        const s={data:source.data,setData:(d:Data)=>{s.data=d;if(id==='lines')this.rebuildHeadings();this.draw();}};
-        this.sources.set(id,s);if(id==='lines')this.rebuildHeadings();this.draw();
+        const refresh=()=>{
+            if(id==='lines')this.rebuildHeadings();
+            else if(id==='lines-speed'){this.inspectionPathsEpoch={};this.inspectionHoverPaths=undefined;}
+            this.draw();
+        };
+        const s={data:source.data,setData:(d:Data)=>{s.data=d;refresh();}};
+        this.sources.set(id,s);refresh();
     }
     getSource(id:string){return this.sources.get(id);}
     addLayer(l:Layer){this.layers.push(l);this.draw();}
@@ -617,6 +630,10 @@ export class SchematicMap {
     setLayoutProperty(id:string,_key:string,value:string){
         const l=this.getLayer(id); if(l){
             if((id==='lines-main'||id==='lines-glow')&&(l.layout?.visibility==='none')!==(value==='none'))this.normalRailRevision++;
+            if((id==='lines-main'||id==='lines-depth'||id==='lines-speed'||id==='stations-points')&&
+                (l.layout?.visibility==='none')!==(value==='none')){
+                this.inspectionPathsEpoch={};this.inspectionHoverPaths=undefined;
+            }
             l.layout={...l.layout,visibility:value};if(id==='mapped-buildings'&&this.cityVolumeVisibility!==(value!=='none'))this.setCityBuildingsVisible(value!=='none');this.draw();
         }
     }
@@ -701,7 +718,27 @@ export class SchematicMap {
         }))return;
         return express.id;
     }
-    queryRenderedFeatures(point:XY,opts:{layers:string[]}){
+    queryInspectionHover(point:XY,opts:{layers:string[]}){
+        const speed=this.getLayer('lines-speed'),depth=this.getLayer('lines-depth'),main=this.getLayer('lines-main');
+        const showSpeed=!!speed&&speed.layout?.visibility!=='none',showDepth=!!depth&&depth.layout?.visibility!=='none';
+        const layer=showSpeed!==showDepth?(showSpeed?speed:depth):undefined,c=this.camera;
+        // Only the active diagnostic on a current CSS viewport can lend a path.
+        const data=layer&&this.getSource(layer.source)?.data;
+        if(this.removed||!layer||!data||layer.source!==(showSpeed?'lines-speed':'lines')||this.pickingPointer==='touch'||
+            !opts.layers.includes(layer.id)||(main&&main.layout?.visibility!=='none')||
+            this.canvas.clientWidth!==c.cx*2||this.canvas.clientHeight!==c.cy*2||
+            c.x!==this.center[0]||c.y!==this.center[1]||c.s!==this.scale)return this.queryRenderedFeatures(point,opts);
+        const view=[c.x,c.y,c.s,c.cs,c.sn,c.cp,c.sp,c.f,c.cx,c.cy,c.lonRatio,this.pitch,this.bearing];
+        if(!view.every(Number.isFinite))return this.queryRenderedFeatures(point,opts);
+        let memo=this.inspectionHoverPaths;
+        if(!memo||memo.epoch!==this.inspectionPathsEpoch||memo.layer!==layer||memo.data!==data||
+            !view.every((n,i)=>Object.is(n,memo!.view[i]))){
+            memo={epoch:this.inspectionPathsEpoch,layer,data,view,paths:new WeakMap(),vertices:0,count:0};
+            this.inspectionHoverPaths=memo;
+        }
+        return this.queryRenderedFeatures(point,opts,memo);
+    }
+    queryRenderedFeatures(point:XY,opts:{layers:string[]},inspection?:InspectionHoverPaths){
         const hits:QueryHit[]=[];
         for(const id of opts.layers){
             const l=this.getLayer(id);if(!l||l.layout?.visibility==='none')continue;
@@ -721,8 +758,29 @@ export class SchematicMap {
                     // Picking follows the same corridor centre and half-width as its visible rails.
                     const thin=id==='lines-speed';
                     const corridor=corridorMetrics(this.scale,f.properties?.trackCount??2,!!f.properties?.sharedWith);
-                    const path=thin?speedPath(this.camera,coords,this.speedParents.get(String(f.properties?.lineId))):trackPath(this.camera,coords,corridor.center);
+                    const parent=thin?this.speedParents.get(String(f.properties?.lineId)):undefined;
+                    const memo=inspection?.layer===l?inspection:undefined;
+                    let sample=memo?.paths.get(f);
+                    if(sample&&(sample.coords!==coords||sample.parent!==parent||sample.offset!==corridor.center))sample=undefined;
+                    const path=sample?.points??(thin?speedPath(this.camera,coords,parent):trackPath(this.camera,coords,corridor.center));
+                    if(!sample&&memo&&path.length>=2&&memo.count<2048&&memo.vertices+path.length<=24000){
+                        let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+                        for(const p of path){
+                            left=Math.min(left,p.x);top=Math.min(top,p.y);right=Math.max(right,p.x);bottom=Math.max(bottom,p.y);
+                        }
+                        if([left,top,right,bottom].every(Number.isFinite)){
+                            sample={coords,offset:corridor.center,parent,points:path,bounds:{left,top,right,bottom}};
+                            memo.paths.set(f,sample);memo.vertices+=path.length;memo.count++;
+                        }
+                    }
                     if(!thin)tolerance=Math.max(tolerance,corridorHitRadius(corridor,this.pickingPointer==='touch'));
+                    // A straight projected segment cannot approach from beyond
+                    // its whole-path bounds. Leave a pixel for rounding, then
+                    // use the original distance and stable sort on real candidates.
+                    if(sample){
+                        const {left,top,right,bottom}=sample.bounds,pad=tolerance+1;
+                        if(point.x<left-pad||point.x>right+pad||point.y<top-pad||point.y>bottom+pad)continue;
+                    }
                     for(let j=1;j<path.length;j++)distance=Math.min(distance,segment(point,path[j-1],path[j]));
                 }
                 if(distance<=tolerance)hits.push({...f,source:l.source,distance});

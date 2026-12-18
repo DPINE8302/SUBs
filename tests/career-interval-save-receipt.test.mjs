@@ -29,7 +29,7 @@ const picker='select[aria-label="Departure interval"]';
 const markup=part('                <label class="fleet-picker schedule-picker">','                <dl class="fleet-metrics">');
 const bind=part('        const intervalPicker=','        for (const btn of container.querySelectorAll<HTMLButtonElement>');
 const render=part("    if(CAREER_MODE){\n        const note=container.querySelector<HTMLElement>('#career-interval-save');",
-    "    const timetableKnown=");
+    "    const liveTimetableKnown=");
 const branch=part("        } else if (type === 'SERVICE_STATE') {","        } else if (type === 'TICK') {").split('\n').slice(1).join('\n');
 const controller=ts.transpile(part('function currentLayout()','function runManualSave()')+
     part('function changeInterval(','function updateFundingDisplay(')+

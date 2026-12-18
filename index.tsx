@@ -180,6 +180,8 @@ let nycFirstServiceAccess:{revision:number;maxStops:0|1}|undefined;
 let nycFirstServiceJobs:number|undefined;
 let nycConnectedChoices=false;
 let arlState:ArlScore=emptyArlScore();
+type ArlTimetableWindow=Pick<ServiceStats,'headway'|'platformWait'|'recent'|'dispatchReliability'>;
+let endedArlTimetable:{worker:Worker;revision:number;route:Feature<LineString>;window:ArlTimetableWindow}|null=null;
 let arlCard:HTMLElement|undefined;
 let rushState:RushScore=emptyRush();
 let rushBaseline:RushRun|null=null;
@@ -234,7 +236,13 @@ const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]]
 // --- DOM ELEMENTS ---
 let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
-let draftStatus: HTMLParagraphElement & {reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere'|'too-large')=>void};
+type UnsavedCareerTracks={worker:Worker;writer:typeof draftWriteGuard;lines:Set<Feature<LineString>>};
+let draftStatus: HTMLParagraphElement & {
+    reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere'|'too-large')=>void;
+    unsavedCareerTracks?:UnsavedCareerTracks;
+};
+let careerTrackModeNote:HTMLParagraphElement|undefined;
+let renderCityCareerTrackNote:((text:string)=>void)|undefined;
 let lastSavedTimestamp = 0;
 let draftWriteGuard:ReturnType<typeof createDraftWriteGuard>|undefined;
 let lastProgressSave = 0;
@@ -572,8 +580,27 @@ function currentLayout():Layout{
     return normalizeLayout({lines:lines.features,stations:stations.features});
 }
 
+function updateCareerTrackSwitchNote(){
+    const note=draftStatus?.unsavedCareerTracks;
+    if(note){
+        if(note.worker!==simulationWorker||note.writer!==draftWriteGuard)delete draftStatus.unsavedCareerTracks;
+        else{
+            const live=new Set(lines.features);
+            for(const line of note.lines)if(!live.has(line))note.lines.delete(line);
+            if(!note.lines.size)delete draftStatus.unsavedCareerTracks;
+        }
+    }
+    const message=draftStatus?.unsavedCareerTracks
+        ?'Track built in this tab hasn’t been saved. Export layout copies tracks and stations, but can’t restore Career progress.':'';
+    if(careerTrackModeNote){
+        if(careerTrackModeNote.textContent!==message)careerTrackModeNote.textContent=message;
+        careerTrackModeNote.hidden=!message;
+    }
+    renderCityCareerTrackNote?.(message);
+}
 function storeLayout():SaveOutcome {
     if (!draftStatus||suppressSave)return 'skipped';
+    const unsavedCareerTracks=draftStatus.unsavedCareerTracks;
     // Retain the normal autosave throttle even when this tab cannot write.
     lastProgressSave=Date.now();
     try {
@@ -594,6 +621,7 @@ function storeLayout():SaveOutcome {
             draftStatus.textContent=manualSaveMessage('unavailable',0);
             return 'unavailable';
         }
+        if(unsavedCareerTracks&&unsavedCareerTracks===draftStatus.unsavedCareerTracks)delete draftStatus.unsavedCareerTracks;
         lastSavedTimestamp=result.savedAt;
         savedMinute=Math.floor(simulationProgress.simTime/60);
         draftStatus.textContent=RUSH_MODE?'Rush Hour setup saved. A reload restarts at 07:00.':
@@ -618,6 +646,8 @@ function storeLayout():SaveOutcome {
     }catch{
         draftStatus.textContent=manualSaveMessage('unavailable',0);
         return 'unavailable';
+    }finally{
+        if(unsavedCareerTracks){try{updateCareerTrackSwitchNote();}catch{}}
     }
 }
 
@@ -1539,7 +1569,7 @@ const atlasLabels={
         return line?{name:serviceName(line),badge:mappedRouteBadge(line)??String(line.id),color:String(line.properties.color??'#70869e')}:null;
     }
 };
-let selectedReadyQueue:{revision:number;at:number;lineId:number|string;count?:number}|undefined;
+let selectedReadyQueue:{revision:number;at:number;lineId:number|string;count?:number;roster?:InspectorTelemetry['line'];rosterOwner?:Worker}|undefined;
 function renderSelectedReadyQueue(){
     if(CAREER_MODE||RUSH_MODE||ARL_MODE||!panelOpen||leftPanelMode!=='route-details')return;
     const node=routeDetailsPanel?.querySelector<HTMLElement>('[data-service-ready]');
@@ -1574,9 +1604,13 @@ function renderLiveInspector(){
         const target=routeDetailsPanel?.querySelector<HTMLElement>('[data-observed-route]');
         const currentObservation=inspectorTelemetry?.revision===simulationRevision;
         if(target){
+            const owned=selectedReadyQueue;
+            const exactRoster=!!line&&owned?.roster===line&&owned.rosterOwner===simulationWorker&&owned.revision===simulationRevision&&
+                owned.at===simulationProgress.simTime&&owned.lineId===selectedLineId;
             serviceLive(target,line?.id===selectedLineId?line:null,atlasLabels,
                 ARL_MODE&&currentObservation,
-                panelOpen&&currentObservation&&!ARL_MODE&&!RUSH_MODE&&!isPlaying);
+                panelOpen&&currentObservation&&!ARL_MODE&&!RUSH_MODE&&!isPlaying,
+                panelOpen&&currentObservation&&exactRoster);
             return target;
         }
     }
@@ -2700,13 +2734,15 @@ function removableMapHit(point:any):{source:'lines'|'stations';id:number}|undefi
 }
 
 type InspectMapHit={source:'stations'}|{source:'lines';id:number|string};
-function inspectMapHit(point:{x:number;y:number},includeStations=false):InspectMapHit|undefined {
+function inspectMapHit(point:{x:number;y:number},includeStations=false,hoverOwner?:unknown):InspectMapHit|undefined {
     const layers=[
         ...(tracksToggle?.checked?['lines-main','lines-depth','lines-speed']:[]),
         ...(includeStations&&stationsToggle?.checked?['stations-points']:[]),
     ].filter(id=>map.getLayer(id));
     if(!layers.length)return;
-    for(const feature of map.queryRenderedFeatures(point,{layers})){
+    const features=includeStations&&hoverOwner===map&&typeof map.queryInspectionHover==='function'?
+        map.queryInspectionHover(point,{layers}):map.queryRenderedFeatures(point,{layers});
+    for(const feature of features){
         if(includeStations&&feature.source==='stations')return {source:'stations'};
         if(feature.source!=='lines'&&feature.source!=='lines-speed')continue;
         // A speed ribbon is drawn for its owning route, not a separate service.
@@ -2722,7 +2758,7 @@ function onMapMouseMove(e: any) {
         return;
     }
     if (mode==='none') {
-        map.getCanvas().style.cursor = inspectMapHit(e.point,true) ? 'pointer' : '';
+        map.getCanvas().style.cursor = inspectMapHit(e.point,true,e.inspectionHoverOwner) ? 'pointer' : '';
         return;
     }
     if (mode !== 'draw-track') return;
@@ -3050,6 +3086,13 @@ function receiveCareerTrack(owner:Worker,reply:CareerTrackReceipt){
     updateDataSource('lines',lines);
     updateProgressDisplay();
     if(mode==='draw-track')updateCostDisplay();
+    if(saved==='updated-elsewhere'||saved==='unavailable'||saved==='too-large'){
+        let unsaved=draftStatus.unsavedCareerTracks;
+        if(!unsaved||unsaved.worker!==owner||unsaved.writer!==draftWriteGuard)
+            draftStatus.unsavedCareerTracks=unsaved={worker:owner,writer:draftWriteGuard,lines:new Set()};
+        unsaved.lines.add(sent.line);
+        updateCareerTrackSwitchNote();
+    }
     if(saved==='updated-elsewhere')showErrorBanner('Track built in this tab, but another tab changed this save. Export layout before reloading.');
     else if(saved==='unavailable'||saved==='too-large')showErrorBanner('Track built in this tab, but could not be saved. See Build for recovery.');
 
@@ -3449,11 +3492,20 @@ function escapeHtml(text: unknown): string {
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 }
 
-function changeFleet(line:Feature<LineString>,delta:number){
+function changeFleet(line:Feature<LineString>,delta:number,ownedReplaySetup=false){
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
     const current=fleetSize(line.properties.fleet),count=current+delta;
     if(!Number.isSafeInteger(count)||count===current||count<1||count>MAX_FLEET||rushState.done)return;
+    if(ARL_MODE&&arlState.done){
+        if(!ownedReplaySetup||ordinaryResetComplete||isPlaying||simulationProgress.simTime!==ARL_DRAIN_END||
+            (delta!==1&&delta!==-1)||line.id===undefined||line.id!==selectedLineId||
+            lines.features.length!==1||lines.features[0]!==line||connectedStopCount(stations.features,line)<2)return;
+        // Replay rebuilds from this saved setup; the completed worker stays an observation of the old run.
+        line.properties.fleet=count;
+        storeLayout();renderRouteDetailsPanel();
+        return;
+    }
     const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
     if(sandbox&&(line.id===undefined||line.id!==selectedLineId||!lines.features.includes(line)||connectedStopCount(stations.features,line)<2))return;
     if(RUSH_MODE&&delta>0){
@@ -3935,6 +3987,16 @@ function openRushReset(){
     dialog.showModal();cancel.focus();
 }
 
+function addCareerTrackModeNote(link:HTMLAnchorElement){
+    const note=document.createElement('p');
+    note.id='career-track-mode-save-note';
+    note.className='local-draft-note';
+    note.hidden=true;
+    link.setAttribute('aria-describedby',note.id);
+    constructionPanel.appendChild(note);
+    careerTrackModeNote=note;
+    updateCareerTrackSwitchNote();
+}
 function renderRushEntry(){
     if(NYC_MODE){
         const career=document.createElement('a');
@@ -3948,6 +4010,7 @@ function renderRushEntry(){
         career.textContent=CAREER_MODE?'Return to Sandbox · original NYC save':'Play Career · separate NYC save';
         constructionPanel.appendChild(career);
         if(CAREER_MODE){
+            addCareerTrackModeNote(career);
             const note=document.createElement('p');note.className='mode-hint';
             const fare=CAREER_RULES.fareCents/100,scale=CAREER_RULES.multiplier;
             note.textContent=`Career · New games start at ${formatBoardingClock(CAREER_RULES.openingTime).slice(0,5)} with ${formatCurrency(CAREER_RULES.openingDollars)}. Saves keep their balance and clock. Each completed trip earns $${formatNumber(fare*scale)} ($${formatNumber(fare)} fare × ${scale}). No subsidies or grants.`;
@@ -3965,6 +4028,7 @@ function renderRushEntry(){
         career.href=target.href;career.textContent=CAREER_MODE?'Return to Sandbox · original save':'Play Career · 365× operations';
         constructionPanel.appendChild(career);
         if(CAREER_MODE){
+            addCareerTrackModeNote(career);
             const note=document.createElement('p');note.className='mode-hint';note.textContent='Career · Start at 07:00 with a separate save. Earn fares, pay for train time, track and stations. No Sandbox grants. Start on the practice route or build your own.';constructionPanel.prepend(note);return;
         }
         const historical=document.createElement('a');historical.className='rush-entry';
@@ -4102,11 +4166,18 @@ function removeExpress(line:Feature<LineString>){
     updateSimulationNetwork(true,false,undefined,false,false,owned?'express-edit':undefined);
     setSelectedLine(line.properties.sharedWith);
 }
-function changeInterval(line:Feature<LineString>,value:number){
+function changeInterval(line:Feature<LineString>,value:number,ownedReplaySetup=false){
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
     const changed=departureInterval(line.properties.interval)!==interval;
+    if(ARL_MODE&&arlState.done){
+        if(!ownedReplaySetup||ordinaryResetComplete||isPlaying||line.id!==selectedLineId||
+            interval!==value||!changed||!currentEndedArlTimetable(line))return;
+        line.properties.interval=interval;
+        storeLayout();renderRouteDetailsPanel();
+        return;
+    }
     if(changed)estimateFare=emptyFareComparison();
     line.properties.interval=interval;
     const edit=changed&&line.id!==undefined?serviceScheduleFeedback.begin(simulationRevision,line.id,interval):undefined;
@@ -4120,6 +4191,29 @@ function changeInterval(line:Feature<LineString>,value:number){
     if(CAREER_MODE&&edit&&panelOpen&&leftPanelMode==='route-details')serviceScheduleFeedback.recordSave(edit,outcome);
     renderRush();
     if(leftPanelMode==='route-details')renderRouteDetailsPanel();
+}
+
+function rememberEndedArlTimetable(worker:Worker,revision:number,at:number,services?:Record<string,ServiceStats>){
+    if(worker!==simulationWorker||revision!==simulationRevision||at!==ARL_DRAIN_END)return;
+    const route=lines.features.length===1?lines.features[0]:undefined;
+    const report=route?.id===undefined?undefined:services?.[String(route.id)];
+    if(!route||!report||!Array.isArray(report.recent))return;
+    const {headway,platformWait,recent,dispatchReliability}=report;
+    // The actual final tick says whether the last window had slots, not its numeric cadence.
+    endedArlTimetable={worker,revision,route,window:{headway,platformWait,recent,dispatchReliability}};
+}
+
+function currentEndedArlTimetable(line:Feature<LineString>){
+    const record=endedArlTimetable;
+    return record&&record.worker===simulationWorker&&record.revision===simulationRevision&&record.route===line&&
+        lines.features.length===1&&lines.features[0]===line&&simulationProgress.simTime===ARL_DRAIN_END?record.window:null;
+}
+
+function endedArlTimetableSummary(window:ArlTimetableWindow){
+    const slots=window.dispatchReliability;
+    if(!slots)return 'Last timetable window: Auto release; no reserved slots.';
+    const {onTime,late,canceled,pending}=slots;
+    return `Last timetable window: ${formatNumber(onTime)} on time · ${formatNumber(late)} released late · ${formatNumber(canceled)} canceled · ${formatNumber(pending)} still held.`;
 }
 function updateFundingDisplay(){
     const target=document.querySelector('[data-city-funding]');
@@ -4278,9 +4372,14 @@ function renderRouteDetailsPanel() {
         const history=container.querySelector<HTMLDetailsElement>('.departure-log');
         if(history&&historyWasOpen)history.open=true;
         // Guard even the short window before the worker acknowledges a replacement.
-        const displayedId=line?.id,displayedExpress=Boolean(line?.properties.sharedWith);
+        const displayedId=line?.id,displayedExpress=Boolean(line?.properties.sharedWith),displayedRevision=simulationRevision;
         const currentService=()=>
             displayedId!==undefined&&displayedId===selectedLineId?lines.features.find(f=>f.id===displayedId):undefined;
+        const ownsReplaySetup=(event:Event|undefined,control:HTMLElement,current:Feature<LineString>)=>
+            !!event?.isTrusted&&event.currentTarget===control&&panelOpen&&leftPanelMode==='route-details'&&
+            container===routeDetailsPanel&&container.contains(control)&&displayedRevision===simulationRevision&&current===line&&
+            visibleLayerControl(control)&&getComputedStyle(control).visibility==='visible'&&
+            !document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])');
         const fleetCard=container.querySelector('.fleet-card');
         if(fleetCard)container.querySelector('.line-account')?.after(fleetCard);
         if(line&&stopPattern){
@@ -4359,12 +4458,23 @@ function renderRouteDetailsPanel() {
             if(displayedExpress)removeExpress(current);else createExpress(current);
         };
         const intervalPicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]');
-        if(intervalPicker&&line)intervalPicker.onchange=()=>{
+        if(intervalPicker&&line)intervalPicker.onchange=event=>{
             const current=currentService();
-            if(current&&!intervalPicker.disabled)changeInterval(current,Number(intervalPicker.value));
+            if(!current||intervalPicker.disabled)return;
+            const interval=Number(intervalPicker.value);
+            const nextReplay=ARL_MODE&&arlState.done;
+            if(nextReplay&&(!ownsReplaySetup(event,intervalPicker,current)||!currentEndedArlTimetable(current)||
+                !INTERVAL_OPTIONS.some(option=>String(option)===intervalPicker.value))){
+                intervalPicker.value=String(departureInterval(current.properties.interval));return;
+            }
+            changeInterval(current,interval,nextReplay);
         };
         for (const btn of container.querySelectorAll<HTMLButtonElement>('button[data-fleet]')) {
-            btn.onclick=()=>{const current=currentService();if(current&&!btn.disabled)changeFleet(current,Number(btn.dataset.fleet));};
+            btn.onclick=event=>{
+                const current=currentService();
+                if(!current||btn.disabled)return;
+                changeFleet(current,Number(btn.dataset.fleet),ARL_MODE&&arlState.done&&ownsReplaySetup(event,btn,current));
+            };
         }
     }
     const liveReadout=renderLiveInspector();
@@ -4467,10 +4577,13 @@ function renderRouteDetailsPanel() {
     const fleetNotice=sandboxCrew?(activeLine?sandboxCrew.message:''):(running.retiring?fleetChangeMessage:'');
     const rushRemovalNotice=RUSH_MODE&&activeLine&&!rushSetupLocked&&count>1
         ?`Removing a train doesn’t refund its purchase. Adding one again costs ${formatCurrency(TRAIN_PURCHASE)}.`:'';
-    setText('[data-fleet-message]', [rushSetupNotice,rushRemovalNotice,fleetNotice].filter(Boolean).join(' '));
+    const endedReplay=ARL_MODE&&arlState.done,archived=endedReplay?currentEndedArlTimetable(line):null;
+    setText('[data-fleet-message]', endedReplay?(archived?'Assigned trains and departures apply when you choose Replay same morning.':
+        'Assigned trains apply when you choose Replay same morning.'):
+        [rushSetupNotice,rushRemovalNotice,fleetNotice].filter(Boolean).join(' '));
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
-    servicePicker.disabled=!activeLine||rushSetupLocked;
+    servicePicker.disabled=!activeLine||rushSetupLocked||endedReplay&&!archived;
     let targetHeadway='—';
     if(activeLine){
         if(interval)targetHeadway=formatJourneyTime(interval);
@@ -4493,24 +4606,28 @@ function renderRouteDetailsPanel() {
             if(note.textContent!==text)note.textContent=text;
         }
     }
-    const timetableKnown=feedback==='current'&&observedService!==undefined;
+    const liveTimetableKnown=feedback==='current'&&observedService!==undefined;
+    const timetableKnown=endedReplay?!!archived:liveTimetableKnown,measured=endedReplay?archived:running;
     const waiting=feedback==='schedule-pending'?'Updating timetable…':'Waiting for current service data.';
-    setText('[data-measured-headway]',!timetableKnown||running.headway==null?'—':formatJourneyTime(running.headway));
-    setText('[data-platform-wait]',!timetableKnown||running.platformWait==null?'—':formatJourneyTime(running.platformWait));
-    const signalMessage=timetableKnown&&(running.signalSeconds||running.signalHeld||running.runningLimited)?
+    setText('[data-measured-headway]',!timetableKnown||measured?.headway==null?'—':formatJourneyTime(measured.headway));
+    setText('[data-platform-wait]',!timetableKnown||measured?.platformWait==null?'—':formatJourneyTime(measured.platformWait));
+    const signalMessage=liveTimetableKnown&&(running.signalSeconds||running.signalHeld||running.runningLimited)?
         'Shared track: '+formatNumber(running.signalHeld??0)+' held at terminals · '+formatNumber(running.runningLimited??0)+' slowed behind trains. Total wait at terminal signals across trains: '+formatNumber(running.signalSeconds??0)+' s.':'';
-    setText('[data-slot-summary]',timetableKnown?terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber):waiting);
+    setText('[data-slot-summary]',endedReplay?(archived?endedArlTimetableSummary(archived):
+        'Final timetable unavailable. Choose Replay same morning to set departures.'):
+        timetableKnown?terminalSummary(interval,running.missed,running.dispatchReliability,formatNumber):waiting);
     setText('[data-signal-summary]',signalMessage);
     const signalRow=container.querySelector<HTMLElement>('[data-signal-summary]')!;
     signalRow.hidden=!signalMessage;
     const log=container.querySelector<HTMLElement>('[data-departures]')!;
-    const departs=timetableKnown?(running.recent??[]).slice().reverse():[];
+    const departs=timetableKnown?(measured?.recent??[]).slice().reverse():[];
     const rowsLog=departs.map(d=>{
         const time=[Math.floor(d.at/3600)%24,Math.floor(d.at/60)%60,Math.floor(d.at%60)].map(n=>String(n).padStart(2,'0')).join(':');
         const name=stations.features.find(s=>s.id===d.stationId)?.properties.name??'Terminal';
         const timing=departureTiming(d.scheduleDelaySeconds);
         return `<p class="departure-row"><time>${time}</time><span>${escapeHtml(name)}${timing?' · '+timing:''}</span></p>`;
-    }).join('')||`<p class="mode-hint">${timetableKnown?'No terminal departures measured yet.':waiting}</p>`;
+    }).join('')||`<p class="mode-hint">${endedReplay?(archived?'No terminal departures in the last timetable window.':'Final departures unavailable.'):
+        timetableKnown?'No terminal departures measured yet.':waiting}</p>`;
     if(log.dataset.rendered!==rowsLog){log.innerHTML=rowsLog;log.dataset.rendered=rowsLog;}
 
     const plannedCrewRate=CAREER_MODE?CAREER_RULES.trainCentsPerHour/100*CAREER_RULES.multiplier:TRAIN_CREW_PER_HOUR;
@@ -5664,7 +5781,8 @@ function renderUI() {
     createAboutPanel();
     updateApiBanner();
     renderMapActions();
-    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),hasUnfinishedTrack:cityHasUnfinishedTrack,buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
+    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),hasUnfinishedTrack:cityHasUnfinishedTrack,
+        attachCareerTrackSaveNote:CAREER_MODE?render=>{renderCityCareerTrackNote=render;updateCareerTrackSwitchNote();return updateCareerTrackSwitchNote;}:undefined,buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
     setLeftPanelMode('construction');
     showPanel(RUSH_MODE);
     renderJourneyPlannerPanel(); // Initial render
@@ -6491,7 +6609,7 @@ function initSimulationWorker() {
             if(ownsReady){
                 const count=payload.line.readyForService;
                 selectedReadyQueue={revision:payload.revision,at:payload.at,lineId:selectedLineId,
-                    count:Number.isSafeInteger(count)&&count>=0&&count<=16_384?count:undefined};
+                    count:Number.isSafeInteger(count)&&count>=0&&count<=16_384?count:undefined,roster:payload.line,rosterOwner:owner};
             }
             if(panelOpen&&leftPanelMode==='route-details'&&!rerenderLiveOnly)renderRouteDetailsPanel();else renderLiveInspector();
         } else if(type==='NYC_EXTENDED_UNAVAILABLE'){
@@ -6588,6 +6706,7 @@ function initSimulationWorker() {
             updateProgressDisplay(previousTickBudget);
             updateJourneyAge();
             if(ARL_MODE&&payload.arl){
+                if(payload.arl.done&&!arlState.done)rememberEndedArlTimetable(owner,payload.revision,payload.simTime,payload.services);
                 const compactFinish=payload.arl.done&&matchMedia('(max-width:700px)').matches;
                 // The worker can finish before a player's last Pause reaches the UI.
                 const latePause=compactFinish&&!arlState.done&&!isPlaying&&arlHudPauseHandoff&&document.activeElement===playBtn;
