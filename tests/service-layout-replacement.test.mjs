@@ -31,7 +31,8 @@ const src=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const part=(start,end)=>{const a=src.indexOf(start),b=src.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return src.slice(a,b);};
 const serviceBranch=part("        } else if (type === 'SERVICE_STATE') {","        } else if (type === 'TICK') {").split('\n').slice(1).join('\n');
 const pairScope=part('    type ServiceRenderScope=', '    simulationWorker.onmessage =');
-const pairLead=part('        const previousServiceTick=pairedServiceTick;', "        if (type === 'CHECKPOINT')");
+const pairReset='        pairedServiceTick=undefined;';
+const pairLead=part('        const previousServiceTick=pairedServiceTick;',pairReset)+pairReset+'\n';
 const pairReceive=part("        } else if(type==='INSPECTOR_TELEMETRY'){","        } else if(type==='NYC_EXTENDED_UNAVAILABLE'){").split('\n').slice(1).join('\n');
 const pairTickTail=part('            stationRidership = dailyStationRidership;', "        } else if (type === 'INCIDENT_EVENT')");
 const state=[

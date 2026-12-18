@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST as cost} from '../career-stop-command.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -28,7 +29,6 @@ const observe=`function observeRush(payload){${tickGuard}
     ${app.slice(phaseStart,phaseEnd)}
 }`;
 const viewSource=ts.transpile(functions.join('\n')+'\n'+observe+'\n'+buildWiring+'\nfunction currentHint(){let hint;const write=(k,v)=>hint=v;const uncleared=rushState.rail-rushState.arrived;const cash=formatCurrency(simulationProgress.budget);'+app.slice(begin,end)+'\nreturn hint;}',{target:ts.ScriptTarget.ES2022});
-const cost=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
 const opening=rush.RUSH_BUDGET-rush.TRAIN_PURCHASE;
 function exercise(action,{paused=false,reserve=opening,at=160}={}){
  let timer,tick,checkpoint;

@@ -49,7 +49,7 @@ function fixture(name,{state='current',preview=false,anchors,reverse=[]}={}){
         NYC_MODE:true,map:{getSource:()=>true,fitBounds:()=>changes.push('fit')},
         unionL:NYC_PLATFORM.L03,unionSix:NYC_PLATFORM[635],usesUnion:route=>route===NYC_PLATFORM.L03||isQ,matchesQ:()=>false,
         qLoading:false,qPack:preview?undefined:qPack,qButton:{},refreshSix(){},
-        loadNycBrooklynService:async()=>qPack,nextStationId:isQ?17:7,nextLineId:isQ?3:2,
+        CAREER_MODE:false,loadNycBrooklynService:async()=>qPack,nextStationId:isQ?17:7,nextLineId:isQ?3:2,
         lines:{features:layout.lines},stations:{features:layout.stations},simulationProgress:{...progress},
         showErrorBanner:s=>errors.push(s),showBanner:message=>{changes.push('success');notices.push(message);},
         nycInterchanges,nycInterchangeServedIds,NYC_PLATFORM,samePlatformPoint,indexTrackStops,walkTrackChainage,servedStops,

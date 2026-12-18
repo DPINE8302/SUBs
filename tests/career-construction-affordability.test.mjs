@@ -1,3 +1,5 @@
+import {blueCorridorLayout} from '../blue-corridor.ts';
+import {STATION_BUILD_COST as stationCost} from '../career-stop-command.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -5,7 +7,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {parseLaunchSelection} from '../launch-selection.ts';
 import {CAREER_RULES} from '../career-finance.ts';
-import {nycCorridorLayout,NYC_CORRIDOR_COST} from '../nyc-corridor.ts';
+import {nycCorridorLayout,nycSixLayout,NYC_CORRIDOR_COST} from '../nyc-corridor.ts';
 import {loadDraft,normalizeLayout,normalizeProgress,saveDraft} from '../scenario-storage.ts';
 import {fleetSize,MAX_FLEET} from '../service-fleet.ts';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
@@ -30,7 +32,7 @@ const boot=commands('initSimulationWorker');
 const EMPTY={stations:[],lines:[]},OPENING=CAREER_RULES.openingTime,CASH=CAREER_RULES.openingDollars;
 const usd=value=>Math.round(value*100)/100;
 const byMode={
-    nyc:['nyc-ground-alternatives.json.gz','nyc-corridor-job-pairs-2024.json.gz'],
+    nyc:['nyc-ground-alternatives.json.gz','nyc-corridor-job-pairs-2024.json.gz','nyc-l-6-job-pairs-2024.json.gz','nyc-l-6-ground-alternatives.json.gz'],
     bkk:['bangkok-real-places.json.gz','bangkok-walk.json.gz'],
 };
 
@@ -38,10 +40,11 @@ async function runtime(search,{network=EMPTY,progress,packaged=false}={}){
     const mode=parseLaunchSelection(search),nyc=mode.city==='new-york';
     let state=627,callback,ready;
     const demand=new Promise(resolve=>{ready=resolve;});
-    const latest=new Map(),math=Object.create(Math),pack=byMode[nyc?'nyc':'bkk'];
+    const outbox=[],latest=new Map(),math=Object.create(Math),pack=byMode[nyc?'nyc':'bkk'];
     math.random=()=>((state=(Math.imul(1664525,state)+1013904223)>>>0)/4294967296);
     const self={
         postMessage(m){
+            outbox.push(structuredClone(m));
             latest.set(m.type,structuredClone(m.payload));
             if(m.type==='NYC_DATA_STATE'||m.type==='PLACEMAP_DATA'||
                (m.type==='PLACEMAP_UNAVAILABLE'&&!nyc))ready(m);
@@ -72,37 +75,60 @@ async function runtime(search,{network=EMPTY,progress,packaged=false}={}){
         if(nyc)assert.deepEqual({...result.payload},{state:'ready',jobs:124492,extended:false});
         else assert.equal(result.payload.footprints.length,6177);
     }
-    return {startup,send,latest:type=>latest.get(type),checkpoint:()=>latest.get('CHECKPOINT').progress,
+    return {startup,send,outbox,latest:type=>latest.get(type),checkpoint:()=>latest.get('CHECKPOINT').progress,
         run(n){for(let i=0;i<n;i++)callback();return latest.get('TICK');}};
 }
 const NYC='?city=new-york',CAREER='&rules=career';
+const saveModuleUrl=new URL('../scenario-storage.ts',import.meta.url),saveModuleSource=readFileSync(saveModuleUrl,'utf8');
+const saveImports=new Map();
+for(const {fileName} of ts.preProcessFile(saveModuleSource).importedFiles){
+    const url=new URL(fileName.endsWith('.ts')?fileName:fileName+'.ts',saveModuleUrl);
+    saveImports.set(fileName,await import(url.href));
+}
+const saveCode=new vm.Script(ts.transpile(saveModuleSource,{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
+const actualSaveSlot=city=>{
+    const exports={};
+    saveCode.runInNewContext({exports,location:{search:`?city=${city}${CAREER}`},
+        require:key=>key==='./city-profile.ts'?{...saveImports.get(key),ACTIVE_CITY:city}:saveImports.get(key)});
+    assert.equal(exports.DRAFT_KEY,`metro-atlas.${city}.career.v1`);
+    return exports;
+};
 
 
 
 const fn=['payForConstruction','loadScenario','updateSimulationNetwork','startNewYork','onMapClick','setMode','practicePinsAreDecorative','changeFleet',
-    'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance'];
+    'updateDrawingUIState','stationPlacementHint','clearResolvedStationBudgetHint','setPlaying','currentLayout','storeLayout','showStarterSaveReceipt','formatCurrency','formatLedger','turfDistance',
+    'requestCareerStop','receiveCareerStop','addProgressReset','handleFinishLineClick','createExpress','removeExpress','changeInterval','addNewYorkSix','startDemo','startBlueCorridor','addNewYorkQ'];
 const uiCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&fn.includes(s.name?.text))
     .map(s=>s.getText()).join('\n'),{target:ts.ScriptTarget.ES2022});
-const stationCost=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
 const nyc=NYC+CAREER;
-async function screen({progress,network=EMPTY,packaged=true}={}){
-    const live=await runtime(nyc,{network,progress,packaged});
-    const packets=[],nodes=[],noop=()=>{};
+async function screen({progress,network=EMPTY,packaged=true,city='new-york',writable=false}={}){
+    const isNyc=city==='new-york';
+    const live=await runtime(`?city=${city}${CAREER}`,{network,progress,packaged});
+    live.outbox.length=0;
+    const packets=[],nodes=[],writes=[],banners=[],noop=()=>{};
+    const records=new Map(),store={getItem:key=>records.get(key)??null,removeItem:key=>records.delete(key),
+        setItem:(key,value)=>{records.set(key,value);writes.push(value);}};
+    const saveSlot=actualSaveSlot(city);
+    let guard;
+    if(writable){saveSlot.saveDraft(store,network,live.checkpoint(),1000);guard=saveSlot.createDraftWriteGuard(store);guard.load();writes.length=0;}
     const copy=x=>structuredClone(x);
     const button=()=>({style:{},classList:{toggle(){}},setAttribute(){},focus(){nodes.push('unexpected focus');}});
     const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}};
     const ctx={
-        practiceMarkers:[],NYC_MODE:true,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
+        practiceMarkers:[],NYC_MODE:isNyc,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
         normalizeProgress,normalizeLayout,nycCorridorLayout,NYC_CORRIDOR_COST,STATION_BUILD_COST:stationCost,
         fleetSize,MAX_FLEET,loadDraft:()=>null,localStorage:{getItem:()=>null},lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,
         lines:{features:copy(network.lines)},stations:{features:copy(network.stations)},simulationProgress:live.checkpoint(),
-        draftWriteGuard:undefined,draftStatus:{},suppressSave:false,simulationRevision:1,
+        draftWriteGuard:guard,draftStatus:{},suppressSave:false,simulationRevision:1,ordinaryResetComplete:false,
+        careerStopRequest:0,pendingCareerStop:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',
+        showErrorBanner:message=>banners.push(message),
         stationsToggle:{checked:true},map:{getLayer:()=>true,getSource:()=>true,getCanvas:()=>canvas},
         document:{querySelector:()=>null,getElementById:()=>options,activeElement:canvas},matchMedia:()=>({matches:false}),
         panelOpen:true,leftPanelMode:'construction',mode:'none',modeHint,mapHint,
-        nextStationId:1,nextLineId:1,drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,costDisplay:null,
+        nextStationId:1+Math.max(0,...network.stations.map(s=>s.id)),nextLineId:1+Math.max(0,...network.lines.map(l=>l.id)),drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,costDisplay:null,
         playBtn:button(),pauseBtn:button(),buildTrackBtn:button(),buildStationBtn:button(),deleteBtn:button(),
-        blueCorridorCard:null,blueprintMemory:{summary:null},finder:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,mapActions:null,
+        blueCorridorCard:null,blueCorridorError:{},blueprintMemory:{summary:null},finder:null,undoPointBtn:null,finishLineBtn:null,quickUndo:null,quickFinish:null,mapActions:null,
         uiContainer:{dataset:{panel:'open'},querySelectorAll:()=>[]},
         isPlaying:false,rushStarted:false,rushState:{done:false},fleetChangeMessage:'',serviceCounts:{},
         hoveredStationId:null,selectedStationId:null,selectedLineId:null,stationService:null,
@@ -116,10 +142,21 @@ async function screen({progress,network=EMPTY,packaged=true}={}){
         renderRouteDetailsPanel:noop,showBanner:noop,manualSaveMessage:()=>'',estimateFare:null,pendingFareReset:undefined,catchmentDemand:null,inspectorWatch:'',
     };
     vm.createContext(ctx);vm.runInContext(uiCode,ctx);
-    return {ctx,live,packets,nodes,canvas,
+    const owner=ctx.simulationWorker;
+    const receive=m=>{
+        if(m.type==='CAREER_STOP_RESULT')ctx.receiveCareerStop(owner,m.payload);
+        if(m.type==='TICK'&&m.payload.revision===ctx.simulationRevision){
+            ctx.simulationProgress=normalizeProgress(m.payload);
+        }
+    };
+    const drain=()=>{const sent=live.outbox.splice(0);for(const m of sent)receive(m);return sent;};
+    return {ctx,owner,live,packets,nodes,canvas,drain,receive,writes,store,banners,saveSlot,
+        readSave:()=>saveSlot.loadDraft(store),overwrite:(layout,progress,stamp)=>saveSlot.saveDraft(store,layout,progress,stamp),
         build:()=>ctx.startNewYork(),
         enterStation:()=>ctx.setMode('place-station'),
-        station:()=>ctx.onMapClick({point:{x:80,y:20},lngLat:{lng:-73.985,lat:40.74}}),
+        station({coords=isNyc?[-73.985,40.74]:[100.50,13.77],defer=false}={}){
+            const [lng,lat]=coords;ctx.onMapClick({point:{x:80,y:20},lngLat:{lng,lat}});if(!defer)drain();
+        },
         addTrain:()=>ctx.changeFleet(ctx.lines.features[0],1),
         tick(n){
             const t=live.run(n);
@@ -194,9 +231,9 @@ test('one cent below station price writes a visible map status; exact funds debi
     assert.deepEqual(f.nodes,[]);
     assert.equal(f.ctx.document.activeElement,f.canvas);
     assert.equal(f.ctx.stations.features.length,Number(enough));
-    assert.equal(f.live.checkpoint().budget,enough?0:budget);
-    assert.equal(f.live.checkpoint().simTime,25992);
-    assert.equal(f.packets.filter(m=>m.type==='BUILD_INFRASTRUCTURE').length,Number(enough));
+    assert.equal(f.ctx.simulationProgress.budget,enough?0:budget);
+    assert.equal(f.ctx.simulationProgress.simTime,25992);
+    assert.deepEqual(f.packets.map(m=>m.type),['BUILD_CAREER_STOP']);
     if(!enough){
         assert.equal(f.ctx.mapHint.textContent,'Station costs $25.0M. $0.01 short.');
         assert.equal(f.ctx.modeHint.textContent,f.ctx.mapHint.textContent);
@@ -205,7 +242,7 @@ test('one cent below station price writes a visible map status; exact funds debi
         f.live.send('RESTORE_PROGRESS',{simTime:25992,budget:stationCost});
         f.ctx.simulationProgress=f.live.checkpoint();
         f.station();
-        assert.equal(f.live.checkpoint().budget,0);
+        assert.equal(f.ctx.simulationProgress.budget,0);
         assert.equal(f.ctx.stations.features.length,1);
         assert.equal(f.ctx.mapHint.textContent,'Tap the map to place a station ($25.0M in-game).');
         assert.equal(f.ctx.document.activeElement,f.canvas);
@@ -329,7 +366,7 @@ test('an active station refusal survives real low-fund ticks, then clears only o
     assert.equal(f.ctx.mapHint.dataset.stationBudgetRefusal,undefined);
     assert.equal(f.ctx.document.activeElement,f.canvas);
     assert.deepEqual(f.nodes,[]);
-    assert.deepEqual(f.packets.map(m=>m.type),['START'],'only actual Worker fares changed affordability');
+    assert.deepEqual(f.packets.map(m=>m.type),['START','BUILD_CAREER_STOP'],'the rejected purchase cannot change affordability');
     assert.deepEqual(replay.writes,[normal],'stable affordable ticks must not reannounce');
 });
 
@@ -361,4 +398,190 @@ test('offline low funds remain refused, and a funded tick does not overwrite the
     assert.deepEqual(o.writes,['Tap an existing track or station to remove it.']);
     assert.equal(online.ctx.document.activeElement,online.canvas);
     assert.deepEqual(online.nodes,[]);
+});
+
+const stopCheck='BUILD_CAREER_STOP',stopResult='CAREER_STOP_RESULT';
+const postedStop=f=>f.packets.find(m=>m.type===stopCheck);
+const stage=f=>{f.enterStation();f.station({defer:true});};
+const receipt=f=>f.live.outbox.find(m=>m.type===stopResult);
+
+for(const billFirst of [true,false])test(`an actual queued Career maintenance tick ${billFirst?'before':'after'} Stop preserves truthful cash and cold layout`,async()=>{
+    const f=await screen({network:nycCorridorLayout(),progress:{simTime:OPENING,budget:stationCost},writable:true});
+    f.ctx.setPlaying(true);f.tick(24);f.live.outbox.length=0;
+    assert.equal(f.ctx.simulationProgress.simTime,25488);
+    if(billFirst)assert.equal(f.live.run(1).budget,24999959);
+    stage(f);
+    assert.equal(f.ctx.simulationProgress.budget,stationCost,'no optimistic debit');
+    assert.equal(f.ctx.stations.features.length,6,'no optimistic station');
+    assert.equal(f.writes.length,0);
+    assert.equal(f.ctx.document.activeElement,f.canvas);
+    assert.equal(f.ctx.mapHint.textContent,'Checking construction funds for this station…');
+    const result=receipt(f);
+    assert.equal(result.payload.result,billFirst?'funds':'accepted');
+    if(billFirst)assert.equal(result.payload.availableCents,2_499_995_900);
+    else assert.deepEqual([result.payload.progress.simTime,result.payload.progress.budget],[25488,0]);
+    assert.deepEqual(f.packets.map(m=>m.type),['START',stopCheck]);
+    f.station({defer:true});
+    assert.equal(f.packets.length,2,'second pointer activation does not send or charge');
+    f.live.send(stopCheck,postedStop(f).payload); // duplicate transport delivery is ignored
+    assert.equal(f.live.outbox.filter(m=>m.type===stopResult).length,1);
+    const packets=f.drain();
+    assert.equal(f.ctx.stations.features.length,billFirst?6:7);
+    assert.deepEqual(packets.map(m=>m.type),billFirst?['TICK',stopResult]:[stopResult,'SERVICE_STATE']);
+    if(billFirst)assert.match(f.ctx.mapHint.textContent,/\$41\.00 short/);
+    else assert.equal(f.readSave().progress.budget,0,'one authoritative joined write before later operating expense');
+    assert.equal(f.writes.length,billFirst?0:1);
+    f.receive(result);assert.equal(f.writes.length,billFirst?0:1,'duplicate result cannot write again');
+    assert.equal(f.ctx.isPlaying,true);
+    if(!billFirst)f.live.run(1);
+    f.drain();f.ctx.storeLayout(); // same real guarded save called by ordinary checkpoint path
+    const cold=f.readSave();
+    assert.deepEqual([cold.progress.simTime,cold.progress.budget,cold.layout.stations.length],
+        [25500,billFirst?24999959:-41.16,billFirst?6:7]);
+    const fresh=await screen({network:cold.layout,progress:cold.progress,packaged:false});
+    assert.deepEqual(normalizeProgress(fresh.ctx.simulationProgress),structuredClone(cold.progress));
+});
+
+test('Career Stop pending gates committed edits, but Pause and tools do not revoke the owned same-Worker receipt',async()=>{
+    const f=await screen({network:nycCorridorLayout(),progress:{simTime:25488,budget:stationCost},writable:true});
+    stage(f);
+    const result=receipt(f),line=f.ctx.lines.features[0],before=JSON.stringify(f.ctx.lines.features);
+    assert.equal(result.payload.result,'accepted');
+    f.ctx.changeFleet(line,1);f.ctx.changeInterval(line,240);f.ctx.createExpress(line);f.ctx.removeExpress(line);
+    f.ctx.handleFinishLineClick();f.ctx.startDemo();f.ctx.startBlueCorridor();f.ctx.startNewYork();
+    f.ctx.addNewYorkSix();await f.ctx.addNewYorkQ();
+    assert.equal(f.ctx.loadScenario(EMPTY),'skipped');
+    f.ctx.setMode('delete');f.station({defer:true});
+    assert.deepEqual(f.packets.map(m=>m.type),[stopCheck]);
+    assert.equal(JSON.stringify(f.ctx.lines.features),before);
+    f.ctx.setPlaying(true);f.ctx.setPlaying(false);
+    assert.deepEqual(f.packets.map(m=>m.type),[stopCheck,'START','PAUSE']);
+    f.ctx.receiveCareerStop({},result.payload);assert.equal(f.writes.length,0,'wrong worker cannot adopt');
+    f.drain();
+    assert.equal(f.ctx.mode,'delete');assert.equal(f.ctx.document.activeElement,f.canvas);
+    assert.equal(f.ctx.stations.features.length,7);assert.equal(f.ctx.simulationProgress.budget,0);
+    assert.equal(f.live.checkpoint().simTime,25488);assert.equal(f.live.checkpoint().budget,0);
+    assert.equal(f.writes.length,1);
+    assert.deepEqual([f.readSave().layout.stations.length,f.readSave().progress.budget],[7,0]);
+});
+
+test('authorized same-Worker Stop is coherent despite a competing save; an actually retired view cannot save its late result',async()=>{
+    for(const retired of [false,true]){
+        const f=await screen({network:nycCorridorLayout(),progress:{simTime:25488,budget:stationCost},writable:true});
+        stage(f);
+        const existing=f.readSave();
+        f.overwrite(retired?EMPTY:existing.layout,{...existing.progress,budget:retired?CASH:stationCost-123},existing.savedAt);
+        f.writes.length=0;
+        if(retired){f.ctx.ordinaryResetComplete=true;f.ctx.suppressSave=true;}
+        f.drain();
+        assert.equal(f.writes.length,0);
+        assert.equal(f.ctx.stations.features.length,retired?6:7);
+        assert.equal(f.ctx.simulationProgress.budget,retired?stationCost:0);
+        assert.equal(f.readSave().layout.stations.length,retired?0:6);
+        assert.equal(f.readSave().progress.budget,retired?CASH:stationCost-123);
+        if(!retired)assert.match(f.banners.at(-1),/another tab changed this save/);
+    }
+});
+
+test('NYC connected platform Stop receipt precedes all actual cached extension and inspector packets',async()=>{
+    const first=nycCorridorLayout(),extension=nycSixLayout(7,2);
+    const combined=normalizeLayout({stations:[...first.stations,...extension.stations],lines:[...first.lines,...extension.lines]});
+    const union=first.stations.find(s=>s.id===3).geometry.coordinates;
+    const before={...combined,stations:combined.stations.filter(s=>s.id!==3)};
+    const f=await screen({network:before,progress:{simTime:28840,budget:5e9},writable:true});
+    f.live.send('UPDATE_NETWORK',{...combined,revision:2,persist:false,additive:true});
+    for(let i=0;i<50&&!f.live.latest('NYC_DATA_STATE')?.extended;i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(f.live.latest('NYC_DATA_STATE')?.jobs,306779);
+    f.live.send('UPDATE_NETWORK',{...before,revision:3,persist:false,additive:false});
+    assert.equal(f.live.latest('NYC_DATA_STATE')?.jobs,124492);
+    f.live.send('WATCH_INSPECTOR',{lineId:1});
+    f.ctx.simulationRevision=3;
+    f.live.outbox.length=0;
+    f.enterStation();f.station({coords:union,defer:true});
+    assert.deepEqual(f.live.outbox.map(m=>m.type),[stopResult,'DEMAND_GRID_DATA','NYC_DATA_STATE','SERVICE_STATE','INSPECTOR_TELEMETRY']);
+    assert.equal(f.live.outbox[1].payload.features.length,215);
+    assert.equal(f.live.outbox[2].payload.jobs,306779);
+    assert.equal(f.live.outbox[3].revision,4);
+    assert.equal(f.live.outbox[4].payload.revision,4);
+    f.drain();
+    assert.deepEqual([f.ctx.simulationRevision,f.ctx.simulationProgress.simTime,f.ctx.simulationProgress.budget,f.ctx.stations.features.length],
+        [4,28840,4975000000,combined.stations.length]);
+    const cold=f.readSave();
+    assert.deepEqual([cold.progress.budget,cold.layout.stations.length],[4975000000,combined.stations.length]);
+    assert.equal(f.writes.length,1);
+});
+
+test('wrong base, malformed geometry, and same-revision unrelated fleet substitution cannot book a Career Stop',async()=>{
+    const game=await screen({network:nycCorridorLayout(),progress:{simTime:25488,budget:stationCost},packaged:false});
+    const f=game.ctx,lines=structuredClone(f.lines.features),stations=structuredClone(f.stations.features);
+    const station={type:'Feature',id:7,geometry:{type:'Point',coordinates:[-73.985,40.74]},properties:{id:7,name:'Station 7',cost:stationCost}};
+    const base={request:1,baseRevision:1,lines,stations,station};
+    const changed=structuredClone(lines);changed[0].properties.fleet=4;
+    for(const p of [{...base,baseRevision:0},{...base,request:2,lines:changed},{...base,request:3,station:{...station,geometry:{type:'Point',coordinates:[500,40]}}}]){
+        game.live.outbox.length=0;game.live.send(stopCheck,p);
+        assert.deepEqual(game.live.outbox.map(m=>m.type),[stopResult]);assert.equal(receipt(game).payload.result,'unavailable');
+        game.live.send('PAUSE');assert.equal(game.live.checkpoint().budget,stationCost);
+    }
+    game.live.outbox.length=0;game.live.send(stopCheck,{...base,request:4});
+    assert.equal(receipt(game).payload.result,'accepted');assert.equal(receipt(game).payload.progress.budget,0);
+});
+
+test('Bangkok Career real late-clock upkeep is authoritative without changing a bank or route in Sandbox',async()=>{
+    const network=blueCorridorLayout();
+    const f=await screen({city:'bangkok',network,progress:{simTime:25488,budget:stationCost},writable:true});
+    f.ctx.setPlaying(true);
+    assert.equal(f.live.run(1).budget,24999998.15);
+    stage(f);assert.equal(receipt(f).payload.result,'funds');
+    f.drain();
+    assert.match(f.ctx.mapHint.textContent,/\$1\.85 short/);
+    assert.equal(f.ctx.stations.features.length,network.stations.length);
+    assert.equal(f.writes.length,0);
+    assert.equal(f.ctx.isPlaying,true);
+    for(const city of ['bangkok','new-york']){
+        const ordinary=await runtime(`?city=${city}`,{progress:{simTime:25488,budget:stationCost},network});
+        ordinary.outbox.length=0;
+        ordinary.send(stopCheck,postedStop(f).payload);
+        assert.deepEqual(ordinary.outbox,[],'Career-only command cannot debit or update ordinary Sandbox');
+        ordinary.send('PAUSE');assert.equal(ordinary.checkpoint().budget,stationCost);
+    }
+});
+
+test('confirmed actual Reset retires a pending accepted Stop, but Cancel leaves the coherent receipt live',async()=>{
+    for(const erase of [false,true]){
+        const f=await screen({network:nycCorridorLayout(),progress:{simTime:25488,budget:stationCost},writable:true});
+        stage(f);
+        assert.equal(receipt(f).payload.result,'accepted');
+        const nodes=[],selectors=new Map(),reloads=[];
+        const el=tag=>({tag,children:[],open:false,dataset:{},disabled:false,append(...xs){this.children.push(...xs);},
+            after(n){nodes.push(n);},contains(n){return this.children.includes(n);},setAttribute(){},
+            querySelector(selector){if(!selectors.has(selector))selectors.set(selector,el('button'));return selectors.get(selector);},
+            showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},focus(){f.ctx.document.activeElement=this;}});
+        const location={href:'https://example.invalid/?rules=career',reload(){reloads.push('attempted');}};
+        Object.assign(f.ctx,f.saveSlot,{localStorage:f.store,location,URL,window:{location},history:{},pendingDemandTap:null});
+        f.ctx.document.createElement=el;f.ctx.document.body=el('body');f.ctx.draftStatus.after=n=>nodes.push(n);
+        f.ctx.addProgressReset();
+        const open=nodes[0].children[0],confirm=selectors.get('[data-reset-confirm]'),cancel=selectors.get('[data-reset-cancel]');
+        open.onclick();assert.equal(f.ctx.document.activeElement,cancel);
+        if(erase)confirm.onclick();else cancel.onclick();
+        const resetWrites=f.writes.length;
+        assert.equal(resetWrites,erase?6:0);
+        f.drain();
+        assert.deepEqual(reloads,erase?['attempted']:[]);
+        assert.equal(f.ctx.ordinaryResetComplete,erase);
+        assert.equal(f.writes.length,resetWrites+(erase?0:1));
+        assert.equal(f.readSave()?.layout.stations.length,erase?0:7);
+        assert.equal(f.readSave()?.progress.budget,erase?CASH:0);
+    }
+});
+
+test('a real earlier accepted reply cannot resolve a second owned Career Stop request on the same Worker',async()=>{
+    const f=await screen({network:nycCorridorLayout(),progress:{simTime:25488,budget:2*stationCost},writable:true});
+    stage(f);const first=receipt(f);f.drain();
+    f.station({coords:[-73.965,40.75],defer:true});
+    assert.equal(receipt(f).payload.request,first.payload.request+1);
+    f.receive(first);
+    assert.equal(f.ctx.pendingCareerStop.request,first.payload.request+1);
+    assert.equal(f.writes.length,1);
+    f.drain();assert.equal(f.writes.length,2);
+    assert.deepEqual([f.readSave().progress.budget,f.readSave().layout.stations.length],[0,8]);
 });

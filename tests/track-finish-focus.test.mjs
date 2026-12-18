@@ -16,7 +16,7 @@ function fixture(s={active:'quick'}){
  const nodes={quick:node('quick Finish'),panel:node('inspector Finish'),dockTrack:node('dock Track',s.dock!==false),
   buildTrack:node('inspector Track',s.panel!==false),canvas:node('map'),external:node('another control')};
  document.activeElement=nodes[s.active];
- const context={document,quickFinish:nodes.quick,finishLineBtn:nodes.panel,buildTrackBtn:nodes.buildTrack,
+ const context={CAREER_MODE:false,document,quickFinish:nodes.quick,finishLineBtn:nodes.panel,buildTrackBtn:nodes.buildTrack,
   drawingLinePoints:[[100.5,13.74],[100.51,13.75]],lines:{features:[]},stations:{features:[]},mapHint:null,modeHint:{textContent:''},
   seekAlignment:()=>({coordinates:[[100.5,13.74],[100.51,13.75]],curves:[]}),constructionSurvey:{set(){}},
   placedQuote:()=>({ready:s.ready!==false,quote:{total:4_058_680},curves:[]}),
