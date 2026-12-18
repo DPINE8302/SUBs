@@ -62,7 +62,7 @@ function fixture(city,points,{rush=false,arl=false}={}){
     state.lines.features=baseline.lines;
     const layers=new Map(),paints=new Map(),alignmentReview=new Node();
     const rails={setData(d){state.lines=d;change.push('lines');}};
-    const ctx={CAREER_MODE:false,...palette,prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,
+    const ctx={completeFirstManualTrack(){},CAREER_MODE:false,...palette,prepareTrackAlignment,reviewTrackBlueprint,createWaterSurvey,trackGuidance,surveyCaption,QUOTE_FORMATTER,SERVICE_SPEED,
        NYC_MODE:ny,RUSH_MODE:rush,ARL_MODE:arl,nycWater:ny?JSON.parse(readFileSync(file('assets/cities/NYC/water.json'))):null,bkkWater:ny?null:JSON.parse(readFileSync(file('assets/cities/BKK/water.json'))),
        constructionSurvey:{get:()=> 'unavailable',set:noop},drawingLinePoints:points,stations:{features:baseline.stations},lines:state.lines,simulationProgress:{budget:5e9},
        items,document:{activeElement:null,createElement:()=>new Node(),getElementById:k=>items.get(k),querySelector:k=>k==='[data-alignment-review]'?alignmentReview:items.get(k.slice(1))},rightPanel:new Node(),

@@ -53,7 +53,7 @@ function fixture(city){
     const canvas={get clientWidth(){return Math.round(frame().width);},get clientHeight(){return frame().height;},
         get width(){return Math.round(this.clientWidth*dpr);},get height(){return Math.round(this.clientHeight*dpr);},
         getBoundingClientRect:frame,addEventListener:(name,fn)=>events.set(name,fn),setPointerCapture:id=>captures.push(id)};
-    const ctx={CITY,HOME:CITY.center,canvas,camera,target,seed,stationLabelTarget,editTrackDraft,motion,uiContainer,
+    const ctx={RUSH_MODE:false,CITY,HOME:CITY.center,canvas,camera,target,seed,stationLabelTarget,editTrackDraft,motion,uiContainer,
         host:{ownerDocument:{getElementById:()=>uiContainer}},
         document,leftPanelContainer,constructionPanel:panel,mapActions:{querySelector:()=>options},
         stations:{features:layout.stations},modeHint:{},SNAP_THRESHOLD:15,clamp:(n,min,max)=>Math.max(min,Math.min(max,n)),

@@ -48,7 +48,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     if(finishSave==='conflict')saveDraft(storage,{lines:[],stations:[]},{simTime:0,budget:4e9},1);
     writes.length=0;
     const scene={getSource:id=>id==='drawing-line'?drawingSource:activeLinesSource};
-    ctx={connectedStopCount,NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
+    ctx={completeFirstManualTrack:noop,connectedStopCount,NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
         prepareTrackAlignment(...args){prepares++;return prepareTrackAlignment(...args);},
         reviewTrackBlueprint,trackGuidance,surveyCaption,QUOTE_FORMATTER,formatDraftSpeed,trackSpeedColor,
         JSON:{parse:JSON.parse,stringify(v){if(Array.isArray(v)&&v[0]===ctx.simulationRevision&&v[1]===ctx.drawingLinePoints)keys++;return JSON.stringify(v);}},

@@ -13,7 +13,7 @@ const idSelect=part(app,'function setSelectedLine(', 'let driveResult');
 const tabs=part(app,"    const serviceBtn=document.createElement('button');serviceBtn.id='service-dock';","    // HUD");
 const realDock=part(consoleSource,' const addTool=',' const inspect=parent.querySelector');
 const openBuild=app.match(/openBuild:\(\)=>setLeftPanelMode\('construction'\)/)?.[0];
-const openTrip=app.match(/openTrip:\(\)=>setLeftPanelMode\('journey-planner'\)/)?.[0];
+const openTrip=app.match(/openTrip:openJourneyFromDock/)?.[0];
 assert.ok(openBuild&&openTrip);
 const chooser=part(app,"        const picker = container.querySelector<HTMLSelectElement>('select[aria-label=\"Choose a line\"]');","        const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');");
 const options=app.match(/        const options = lines\.features\.map\([^\n]+/)[0];
@@ -28,7 +28,7 @@ const appProgram=compile([
   'const lines={features:layout.lines},stations={features:layout.stations},journeyResult=null,cohortOverlayActive=false;',
   part(app,'let selectedReadyQueue:','function renderLiveInspector('),
   part(app,'function showPanel(','function focusStationServiceReturn('),
-  part(app,'function setLeftPanelMode(','function setMode('),
+  part(app,'function openJourneyFromDock(','function setMode('),
   idSelect,read('layers-focus.ts').slice(read('layers-focus.ts').indexOf('function visibleLayerControl')),
   part(app,'function focusStationServiceReturn(', 'function dismissInspector('),
   part(app,'function serviceStopIndex(){','function publishServiceRidership('),

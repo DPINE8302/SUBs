@@ -49,7 +49,7 @@ function fixture(city,{startScale=58000,startPitch=41,offCenter=false}={}){
         return {clientWidth:w,clientHeight:h,style:{},events:new Map(),addEventListener(k,fn){this.events.set(k,fn);},
             getBoundingClientRect:()=>({left:13,top:21,width:w,height:h}),setPointerCapture(){},focus(){document.activeElement=this;}};
     }
-    const ctx={start,prev,startScale,startPitch,CityCamera,CITY:CITY_PROFILES[city],stations,stationLabelTarget,editTrackDraft,SNAP_THRESHOLD:15,empty,document,
+    const ctx={RUSH_MODE:false,start,prev,startScale,startPitch,CityCamera,CITY:CITY_PROFILES[city],stations,stationLabelTarget,editTrackDraft,SNAP_THRESHOLD:15,empty,document,
         refresh:()=>refreshes.push(1),motion:()=>motions.push(1),matchMedia:()=>({matches:false}),inspectMapHit:()=>null};
     vm.runInNewContext(code,ctx);
     const p=ctx.p;

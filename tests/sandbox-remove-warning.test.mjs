@@ -9,7 +9,7 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 const source=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const start=source.indexOf('function updateDrawingUIState('),end=source.indexOf('// --- UI EVENT HANDLERS ---',start);
 assert.ok(start>0&&end>start);
-assert.match(source,/<div class="map-hint" data-map-hint role="status"/);
+assert.match(source,/<div\b(?=[^>]*\bclass="map-hint")(?=[^>]*\bdata-map-hint\b)(?=[^>]*\brole="status")[^>]*>/);
 assert.match(source,/modeHint.setAttribute\('role','status'\)/);
 const first=source.indexOf('function renderFirstService('),next=source.indexOf('function paintStationQueueHalos(',first);
 assert.ok(first>0&&next>first);
@@ -31,7 +31,7 @@ function startMode(flags={}){
         blueCorridorCard:undefined,drawingLinePoints:[],draftRedo:[],blueprintMemory:{summary:null},
         lines:{features:[{id:1}]},stations:{features:[{id:1},{id:2}]},stationPlacementHint:()=> 'Tap a location on the map to place a station.',
         uiContainer:{dataset:{mapReady:'true'},querySelectorAll:()=>[]},mapActions:null,
-        missionMarkup:{},demoButton:undefined,expressDemoButton:undefined,isPlaying:false,completedSessionTrips:0,
+        missionMarkup:{},dispatchGuide:undefined,demoButton:undefined,expressDemoButton:undefined,isPlaying:false,completedSessionTrips:0,
         simulationRevision:1,catchmentDemand:{source:'ready'},nycDemandState:'ready',nycFirstServiceAccess:undefined,nycFirstServiceJobs:undefined,serviceObjective:()=>goal,firstDispatchStep:()=>({}),
         missionSignature:JSON.stringify([goal,false,'true',false]),...flags,
     };

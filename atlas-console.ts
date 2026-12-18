@@ -86,8 +86,8 @@ export function installAtlasConsole(c:Config){
  // No onboarding overlay in Career, historical replay or Rush Hour.
  if(!c.challenge){
   const place=ACTIVE_CITY==='new-york'
-   ?{code:'NYC',title:'Across the East River',prompt:'Build the L between Manhattan and Brooklyn. Six mapped stops, with simulated trains and passengers.',badge:'L',origin:'8 Av',destination:'Bedford Av'}
-   :{code:'BKK',title:'Across the Chao Phraya',prompt:'Build the Blue Line beneath the river. Six mapped stops, with simulated trains and passengers.',badge:'BL',origin:'Hua Lamphong',destination:'Tha Phra'};
+   ?{badge:'L',origin:'8 Av',destination:'Bedford Av'}
+   :{badge:'BL',origin:'Hua Lamphong',destination:'Tha Phra'};
   return installFirstDispatch({parent,place,cost:c.starterCost,primary:c.primary,preview:c.preview,buildStarter:c.buildStarter,loading:c.starterLoading,act:c.firstAction});
  }
 }

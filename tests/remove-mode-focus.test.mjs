@@ -38,11 +38,15 @@ const keyBegin=app.indexOf("    document.addEventListener('keydown', event => {"
 const keyEnd=app.indexOf('\n    });',keyBegin);
 assert.ok(keyBegin>0&&keyEnd>keyBegin);
 const keyHandler=app.slice(keyBegin,keyEnd+'\n    });'.length);
-const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+toolBindings+'\n'+add+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
+const dockItem=app.slice(app.indexOf('    const dockItem='),app.indexOf('    const useTool='));
+const serviceBind=app.slice(app.indexOf("    const serviceBtn=document.createElement('button');serviceBtn.id='service-dock';"),app.indexOf("    dockItem(layersTrigger,'Layers'"));
+assert.ok(dockItem.includes('button.innerHTML')&&serviceBind.includes("setLeftPanelMode('route-details')"));
+const serviceMount='function mountServiceForBuild(){'+dockItem+'\n'+serviceBind+'\nreturn serviceBtn;}';
+const code=ts.transpile(fns.join('\n')+'\n'+assignment+'\n'+toolBindings+'\n'+add+'\n'+serviceMount+'\nrenderMapActions();\n'+keyHandler,{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=false,missingDone=false,missingBuild=false,
     protectedArl=false,protectedRush=false,nyc=false,career=false,journey=false,escapeTarget=null,modal=false,alreadyHandled=false,
-    missingEndpoint=false,preFocusOutside=false,buildTool=null,parkedTool=false,toolTarget='available',wrongToolSource=false,panelAlreadyArmed=false}={}){
+    missingEndpoint=false,preFocusOutside=false,buildTool=null,parkedTool=false,toolTarget='available',wrongToolSource=false,panelAlreadyArmed=false,serviceHint=false,empty=false}={}){
     const work=[],focusCalls=[],worker=[],keyEvents=new Map(),noop=()=>{};
     const doc={activeElement:null,body:null};
     let ui,phase='begin';
@@ -115,12 +119,12 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     }
     const ctx={practiceMarkers:[],stationsToggle:{checked:true},STATION_BUILD_COST:25_000_000,document:doc,Element:Node,manualSaveKey,suppressSave:false,ordinaryResetComplete:false,requestAnimationFrame:noop,uiContainer:ui,dock,c:{openBuild:()=>ctx.setLeftPanelMode('construction')},icon:noop,visibleLayerControl,
         getComputedStyle:n=>({visibility:n.visible?'visible':'hidden'}),HTMLButtonElement:Node,
-        NYC_MODE:nyc,RUSH_MODE:protectedRush,rushStarted:false,CAREER_MODE:career,pendingCareerTrack:undefined,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
+        NYC_MODE:nyc,RUSH_MODE:protectedRush,rushResetErased:false,rushStarted:false,CAREER_MODE:career,pendingCareerTrack:undefined,ARL_MODE:protectedArl,leftPanelMode:'construction',panelOpen:false,mode:'none',
         leftPanelContainer:panel,constructionPanel:construction,journeyPlannerPanel:journeySheet,journeyResult:null,routeDetailsPanel:new Node('service'),
         demandDetailsPanel:new Node('demand'),stationDetailsPanel:new Node('station'),constructionBtn:new Node('inside Build'),
         plannerBtn:new Node('inside Journey'),analyticsBtn:new Node('inside Service'),buildTrackBtn:new Node('Track'),buildStationBtn:new Node('Stop'),deleteBtn:remove,
         map:{getSource:()=>true,getLayer:()=>true,getCanvas:()=>canvas},
-        simulationWorker:{postMessage:message=>worker.push(message)},inspectorWatch:'',inspectorTelemetry:null,selectedReadyQueue:undefined,renderSelectedReadyQueue:noop,
+        simulationWorker:{postMessage:message=>worker.push(message)},inspectorWatch:'',inspectorTelemetry:null,selectedLineId:null,selectedReadyQueue:undefined,renderSelectedReadyQueue:noop,
         updateRidershipVisibility:noop,closeMapLayers:noop,
         eraseCohortOverlay:noop,clearStationService:()=>false,selectStationForInspection:noop,setSelectedLine:noop,resumeTripView:noop,
         hideTripMap:noop,renderRouteDetailsPanel:noop,renderStationDetails:noop,updateDraftOptionsToggle:noop,draftOptionsOpen:()=>false,
@@ -137,6 +141,19 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     try{
         vm.runInNewContext(code,ctx);
         const build=ui.querySelector('#ac-build'),done=ui.querySelector('[data-map-cancel]');
+        if(serviceHint){
+            if(empty){ctx.lines.features=[];ctx.stations.features=[];}
+            construction.append(ctx.modeHint);
+            const service=ctx.mountServiceForBuild();
+            const saved=JSON.stringify([ctx.lines,ctx.stations,ctx.simulationProgress]);
+            build.onclick();ctx.updateDrawingUIState();
+            const hint=ctx.modeHint.visible&&ctx.modeHint.textContent;
+            const action=service.markup.match(/<span>([^<]+)<\/span>/)?.[1];
+            service.onclick({isTrusted:trusted,detail,currentTarget:service});
+            return {hint,action,inspector:ui.dataset.inspector,panel:ui.dataset.panel,
+                unchanged:JSON.stringify([ctx.lines,ctx.stations,ctx.simulationProgress])===saved,
+                wrote:worker.some(message=>message.type!=='WATCH_INSPECTOR')};
+        }
         if(buildTool){
             construction.append(ctx.buildTrackBtn);
             construction.append(ctx.buildStationBtn);
@@ -196,6 +213,17 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
         if(old===undefined)delete globalThis.HTMLButtonElement;else globalThis.HTMLButtonElement=old;
     }
 }
+
+test('connected Build guidance names its mounted Service control in both cities and screen sizes',()=>{
+    for(const width of [390,1440])for(const nyc of [false,true]){
+        const row=exercise({width,nyc,serviceHint:true,detail:width===390?1:0});
+        assert.equal(row.action,'Service');
+        assert.equal(row.hint,'Add another station to grow the network, or open '+row.action+' to inspect a route.');
+        assert.equal(row.inspector,'route-details');assert.equal(row.panel,'open');
+        assert.equal(row.unchanged,true);assert.equal(row.wrote,false);
+        assert.equal(exercise({width,nyc,serviceHint:true,empty:true}).hint,'Start with two stations, then draw a track to link them.');
+    }
+});
 
 test('compact Build→Remove→Done uses the current existing controls on the packaged Bangkok route',()=>{
     const f=exercise();

@@ -22,5 +22,7 @@ export function surveyClient(changed:()=>void) {
         },
         fail(){state='unavailable';pending=undefined;result='unavailable';changed();},
         get:()=>result,
+        // A separate purchase must not adopt the prior worker's last result during rebind.
+        getForNewCheckout:()=>state==='loading'?'pending' as const:result,
     };
 }

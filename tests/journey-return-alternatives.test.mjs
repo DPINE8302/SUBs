@@ -1214,10 +1214,10 @@ test('native keyboard Clear keeps focus on its visible replacement and never cha
 
 const armedPickLifecycle=ts.transpile([
     part('function practicePinsAreDecorative(', 'function togglePracticeSites('),
-    part('function setLeftPanelMode(', 'function handleFinishLineClick('),
+    part('function openJourneyFromDock(', 'function handleFinishLineClick('),
     part('function nearestBuildStation(', 'function removableMapHit('),
     part('function onMapClick(', 'async function handleSaveApiConfig('),
-    'globalThis.armedTest={setMode,setLeftPanelMode,onMapClick};',
+    'globalThis.armedTest={setMode,setLeftPanelMode,onMapClick,openJourneyFromDock};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
 function mountedPick(plan,network){
@@ -1225,7 +1225,7 @@ function mountedPick(plan,network){
     const node={classList:{toggle(){}},setAttribute(){},scrollTo(){}};
     const canvas={style:{cursor:''}},optionsControl={style:{}};
     const point=([lng,lat])=>({x:lng*100000,y:lat*100000});
-    const selected=[];
+    const selected=[],panelShows=[];
     Object.assign(f.ctx,{
         map:{getLayer:()=>true,getCanvas:()=>canvas,project:point,queryRenderedFeatures:()=>[]},
         stations:{features:network.stations},stationsToggle:{checked:true},SNAP_THRESHOLD:15,
@@ -1236,13 +1236,13 @@ function mountedPick(plan,network){
         buildTrackBtn:node,buildStationBtn:node,deleteBtn:node,constructionBtn:node,plannerBtn:node,analyticsBtn:node,
         constructionPanel:node,routeDetailsPanel:node,demandDetailsPanel:node,stationDetailsPanel:node,
         leftPanelContainer:{querySelector:()=>node},renderStationDetails:noop,
-        showPanel(open){f.ctx.panelOpen=open;},
+        showPanel(open,retain){f.ctx.panelOpen=open;panelShows.push([open,retain]);},
     });
     f.ctx.journeyPlannerPanel.classList=node.classList;
     f.document.getElementById=key=>key==='construction-options'?optionsControl:null;
     vm.runInContext(armedPickLifecycle,f.ctx);
     f.resumeTripView();
-    return {...f,...f.ctx.armedTest,canvas,selected,point};
+    return {...f,...f.ctx.armedTest,canvas,selected,point,panelShows};
 }
 
 test('explicit Clear disarms either active Journey map pick for pointer and keyboard; next station click inspects normally',{timeout:10000},async()=>{
@@ -1293,6 +1293,52 @@ test('explicit Clear disarms either active Journey map pick for pointer and keyb
         assert.equal(f.requests.length,0);
     }
 });
+test('Journey dock reopening a hidden pick cancels the invisible map tool without replanning or dropping its old trip',{timeout:15000},async()=>{
+    assert.match(app,/openTrip:openJourneyFromDock/);
+    for(const [city,layout,a,b] of [
+        ['bangkok',blueCorridorLayout(),3,4],['new-york',nycCorridorLayout(),0,5],
+    ]){
+        const plan=await options(city,layout.stations[a].geometry.coordinates,layout.stations[b].geometry.coordinates,layout);
+        assert.ok(plan.journey.route&&plan.drive?.coords.length>1);
+        for(const mode of ['set-origin','set-destination'])for(const active of ['dock','outside'])for(const wait of ['settled','needs refresh','pending']){
+            const f=mountedPick(plan,layout),ctx=f.ctx;
+            const original=[ctx.journeyOrigin,ctx.journeyDestination,ctx.journeyResult,ctx.driveResult,ctx.fullWalk];
+            const routes=()=>JSON.stringify(Object.fromEntries(Object.entries(f.layers).filter(([name])=>name.startsWith('journey-'))));
+            const rails=routes(),currentOrigin=f.controls.get('#set-origin-btn');
+            const revision=ctx.journeyRequest,graph=ctx.groundPair,dock={id:'ac-journey',isConnected:true};
+            const owner=active==='dock'?dock:{label:'external focus',isConnected:true};
+            f.document.activeElement=owner;
+            f.setMode(mode);assert.equal(ctx.panelOpen,false);assert.equal(f.canvas.style.cursor,'crosshair');
+            if(wait==='pending')ctx.tripChecking=true;
+            if(wait==='needs refresh')ctx.tripNeedsRefresh=true;
+            f.openJourneyFromDock();
+            assert.equal(ctx.mode,'none');assert.equal(ctx.panelOpen,true);assert.equal(f.canvas.style.cursor,'');
+            assert.deepEqual(f.panelShows.at(-1),[true,true]);
+            for(const [i,value] of [ctx.journeyOrigin,ctx.journeyDestination,ctx.journeyResult,ctx.driveResult,ctx.fullWalk].entries())
+                assert.equal(value,original[i]);
+            assert.equal(ctx.journeyRequest,revision);assert.equal(ctx.groundPair,graph);
+            assert.equal(routes(),rails);assert.equal(f.document.activeElement,owner);
+            assert.equal(f.controls.get('#set-origin-btn'),currentOrigin);assert.deepEqual(f.requests,[]);
+            if(wait==='settled'){
+                const next=layout.stations[(b+1)%layout.stations.length], [lng,lat]=next.geometry.coordinates;
+                f.onMapClick({point:f.point(next.geometry.coordinates),lngLat:{lng,lat}});
+                assert.equal(ctx.leftPanelMode,'station-details');
+                assert.ok(f.selected.includes(next.id));
+                assert.equal(ctx.journeyOrigin,original[0]);assert.equal(ctx.journeyDestination,original[1]);
+                assert.deepEqual(f.requests,[]);
+            }
+        }
+        for(const flag of ['ARL_MODE','RUSH_MODE']){
+            const f=mountedPick(plan,layout);
+            f.setMode('set-origin');f.ctx[flag]=true;f.openJourneyFromDock();
+            assert.equal(f.ctx.mode,'set-origin');assert.equal(f.ctx.panelOpen,true);
+            assert.deepEqual(f.panelShows.at(-1),[true,undefined]);
+        }
+        const regular=mountedPick(plan,layout);regular.ctx.panelOpen=false;regular.openJourneyFromDock();
+        assert.equal(regular.ctx.mode,'none');assert.deepEqual(regular.panelShows.at(-1),[true,undefined]);
+    }
+});
+
 test('opt-in roads can finish independently of rail for the current ordinary Journey pins', {timeout:15000}, async()=>{
     const compare='[data-compare-driving]',toggle='[data-toggle-driving]';
     for(const [city,layout,start,end,first] of [

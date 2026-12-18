@@ -24,7 +24,8 @@ const fn=n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n
 const program=list=>new vm.Script(ts.transpile(list.map(fn).join('\n'),{target:ts.ScriptTarget.ES2022}));
 const code=program(names);
 const startup=program(['main','loadScenario','updateSimulationNetwork','changeFleet','payForConstruction',
-    'replaceStationQueueObservation','paintStationQueueHalos']);
+    'replaceStationQueueObservation','paintStationQueueHalos','setPlaying','changeInterval',
+    'setMode','onMapClick','handleFinishLineClick','createExpress','removeExpress']);
 const tickStart=source.indexOf("} else if (type === 'TICK') {");
 const tickEnd=source.indexOf("} else if (type === 'INCIDENT_EVENT')",tickStart);
 assert.ok(tickStart>=0&&tickEnd>tickStart);
@@ -61,8 +62,8 @@ const {RUSH_DRAFT_KEY:DRAFT,RUSH_BASELINE_KEY:COMPARISON}=saves;
 const other='metro-atlas.new-york.career.v1',otherRaw='unrelated synthetic save';
 const noop=()=>{};
 
-function tab({fresh=false,deniedReload=false,withBaseline=true}={}){
-    const data=new Map([[other,otherRaw]]),writes=[],reloads=[],commands=[],outsideErrors=[];
+function tab({fresh=false,deniedReload=false,withBaseline=true,sharedData}={}){
+    const data=sharedData??new Map([[other,otherRaw]]),writes=[],reloads=[],commands=[],outsideErrors=[];
     let unreadable,blockedRemove,afterRemove,blockedWrites=fresh;
     const blocked=[],hooks=new Map(),worker=fresh?liveWorker():null;
     const storage={getItem:key=>{if(unreadable===key)throw Error('Synthetic storage failure');return data.get(key)??null;},
@@ -80,7 +81,10 @@ function tab({fresh=false,deniedReload=false,withBaseline=true}={}){
     class Element{
         constructor(tag){this.tag=tag;this.dataset={};this.attributes={};this.nodes=new Map();this.children=[];this.open=false;this.hidden=true;}
         setAttribute(k,v){this.attributes[k]=v;}
-        querySelector(k){if(!this.nodes.has(k))this.nodes.set(k,new Element(k));return this.nodes.get(k);}
+        querySelector(k){if(!this.nodes.has(k)){
+            const node=new Element(k);node.parent=this;this.nodes.set(k,node);
+        }return this.nodes.get(k);}
+        contains(node){for(let k=node;k;k=k.parent)if(k===this)return true;return false;}
         querySelectorAll(){return [];}
         append(...nodes){for(const node of nodes){this.children.push(node);node.parent=this;}}
         appendChild(node){this.append(node);}
@@ -90,16 +94,17 @@ function tab({fresh=false,deniedReload=false,withBaseline=true}={}){
         close(){if(!this.open)return;this.open=false;this.opener?.focus();this.onclose?.();}
         escape(){const e={defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};this.oncancel?.(e);if(!e.defaultPrevented)this.close();}
     }
-    const body=new Element('body');
+    const body=new Element('body'),mapSurface=new Element('map'),appSurface=new Element('App'),buildSurface=new Element('Build');
+    mapSurface.id='map';appSurface.append(buildSurface);body.append(mapSurface,appSurface);
     doc={body,createElement:tag=>new Element(tag),activeElement:body,querySelector:()=>null,
         getElementById:id=>body.children.find(node=>node.id===id)??null};
     const context={...rush,...saves,RUSH_MODE:true,ARL_MODE:false,CAREER_MODE:false,NYC_MODE:false,
-        INTERVAL_OPTIONS:[0,300],document:doc,constructionPanel:new Element('Build'),uiContainer:new Element('App'),
+        INTERVAL_OPTIONS:[0,300],document:doc,constructionPanel:buildSurface,uiContainer:appSurface,
         localStorage:storage,window:{addEventListener(name,fn){hooks.set(name,fn);},location:{reload(){
             reloads.push(true);if(deniedReload)throw new DOMException('synthetic denied reload','SecurityError');
         }}},draftWriteGuard:guard,DRAFT_KEY:DRAFT,RUSH_DRAFT_KEY:DRAFT,
         RUSH_BASELINE_KEY:COMPARISON,rushCapitalBudget:opening,rushState:measured.score,rushStarted:true,rushPlan:measured.saved.plan,rushOperations:measured.operations,
-        rushBaseline:null,rushResetErased:false,rushBaselineObserved:undefined,rushCompared:false,isPlaying:false,simulationProgress:{simTime:rush.RUSH_END,budget:measured.budget},
+        rushBaseline:null,rushResetErased:false,ordinaryResetComplete:false,rushBaselineObserved:undefined,rushCompared:false,isPlaying:false,simulationProgress:{simTime:rush.RUSH_END,budget:measured.budget},
         lines:{features:fresh?[]:layout.lines},stations:{features:fresh?[]:layout.stations},currentLayout:()=>layout,draftStatus:new Element('save status'),map:undefined,
         location:{search:'?challenge=rush&map=simple'},URLSearchParams,manualSaveMessage,
         renderUI:noop,renderFirstService:noop,initSimulationWorker:noop,startSchematic:noop,MAX_FLEET,fleetSize,connectedStopCount,
@@ -121,12 +126,15 @@ function tab({fresh=false,deniedReload=false,withBaseline=true}={}){
     writes.length=0;commands.length=0;
     const opener=context.rushCard.querySelector('[data-rush-reset]');
     const click=(node,isTrusted=true)=>{node.focus();node.onclick({isTrusted,currentTarget:node,detail:0});};
-    return {context,storage,data,writes,reloads,commands,outsideErrors,doc,opener,click,blocked,hooks,worker,
+    return {context,storage,data,writes,reloads,commands,outsideErrors,doc,opener,click,blocked,hooks,worker,mapSurface,
         recoverQuota:()=>{blockedWrites=false;},denyRemoval:key=>{blockedRemove=key;},onRemove:fn=>{afterRemove=fn;},
         open(){click(opener);return doc.getElementById('rush-reset-confirmation');},setUnreadable:key=>{unreadable=key;}};
 }
 const confirm=d=>d.querySelector('[data-reset-confirm]');
 const error=d=>d.querySelector('[data-reset-error]');
+function recoveryOf(game){const overlay=game.doc.getElementById('ordinary-reset-recovery');
+    return {overlay,reload:overlay?.children[0].children[2],note:overlay?.children[0].children[1]};
+}
 
 test('Rush Reset opens with Cancel focused; close, Escape or untrusted activation cannot erase an active setup',()=>{
     const game=tab();game.context.rushState=rush.emptyRush();game.context.isPlaying=true;
@@ -227,11 +235,41 @@ test('confirmed Rush erase survives returned or denied reloads, recovered quota,
             assert.equal(v.suppressSave,true);assert.equal(v.rushResetErased,true);
             assert.equal(confirm(dialog).disabled,true);
             assert.match(error(dialog).textContent,/comparison were erased.*Reload/);
-            const receipt=error(dialog).textContent;
-            game.click(confirm(dialog));game.click(cancel);
-            const reopened=game.open();
-            assert.equal(error(reopened).textContent,receipt);assert.equal(confirm(reopened).disabled,true);
-            assert.equal(game.reloads.length,1);assert.equal(game.writes.length,2);
+            assert.equal(v.ordinaryResetComplete,true);assert.equal(v.uiContainer.inert,true);assert.equal(game.mapSurface.inert,true);
+            const {overlay,reload,note}=recoveryOf(game);
+            assert.equal(overlay.hidden,true);
+            game.click(confirm(dialog));
+            if(deniedReload)game.click(cancel);
+            else dialog.escape();
+            assert.equal(game.doc.getElementById(dialog.id),null);
+            assert.equal(overlay.hidden,false);assert.equal(game.doc.activeElement,reload);
+            assert.equal(reload.textContent,'Reload Rush Hour');
+            assert.equal(game.open(),null,'the obsolete card cannot open another reset');
+            const oldActive=v.rushState;
+            const mark=game.commands.length;
+            const oldRun=v.rushCard.querySelector('[data-rush-run]'),oldCoach=v.rushCard.querySelector('[data-rush-try]');
+            game.click(oldRun);game.click(oldCoach);
+            game.click(v.rushCard.querySelector('[data-rush-add]'));
+            const interval=v.rushCard.querySelector('[data-rush-interval]');interval.value='0';interval.onchange({target:interval});
+            v.setPlaying(true);v.setMode('place-station');v.onMapClick({point:{x:0,y:0},lngLat:{lng:100.565,lat:13.752}});
+            v.handleFinishLineClick();v.createExpress(line);v.removeExpress(line);
+            assert.equal(v.rushState,oldActive);
+            assert.equal(v.simulationProgress.simTime,rush.RUSH_START);
+            assert.equal(v.lines.features[0],line);assert.equal(line.properties.fleet,2);
+            assert.deepEqual(game.commands.slice(mark),[],'retired controls never start or build another attempt');
+            game.click(reload,false);
+            assert.equal(game.reloads.length,1);
+            game.click(reload);
+            assert.equal(game.reloads.length,2,'retry asks only the browser to reload again');
+            if(deniedReload)assert.match(note.textContent,/Reload was blocked/);
+            assert.equal(game.writes.length,2);
+            const cold=tab({fresh:true,withBaseline:false,sharedData:game.data}),ready=cold.context;
+            cold.recoverQuota();await ready.main();
+            assert.equal(ready.rushBaseline,null);
+            assert.equal(ready.lines.features[0].properties.fleet,1);
+            assert.equal(ready.simulationProgress.budget,rush.RUSH_BUDGET);
+            assert.equal(ready.simulationProgress.simTime,rush.RUSH_START);
+            assert.equal(cold.worker.finish().rush.arrived,147);
         }
     }
 });
@@ -254,6 +292,8 @@ test('Rush partial removal leaves a changed or blocked comparison intact and nev
         assert.equal(game.data.get(COMPARISON),failure==='peer-comparison'?peer:original);
         assert.equal(game.data.get(other),otherRaw);
         assert.equal(game.context.suppressSave,false);assert.equal(game.context.rushResetErased,false);
+        assert.equal(game.context.ordinaryResetComplete,false);assert.ok(!game.context.uiContainer.inert);
+        assert.equal(recoveryOf(game).overlay,null);
         assert.deepEqual(game.reloads,[]);
         assert.match(error(dialog).textContent,/setup slot.*comparison.*(?:could not|changed)/i);
         assert.doesNotMatch(error(dialog).textContent,/were erased/);

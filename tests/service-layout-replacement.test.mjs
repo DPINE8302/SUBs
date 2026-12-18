@@ -53,7 +53,7 @@ const output=ts.transpile([state,
  focusSource.slice(focusSource.indexOf('function visibleLayerControl')),
  part('function formatCurrency(', 'function formatTime('),
  part('function takeExpressMarkerReset(', '// --- LOGIC ---'),
- part('function currentLayout()', 'function runManualSave()'),
+ part('function currentLayout()', 'function updateProgressDisplay('),
  part('function payForConstruction(', 'function removePracticeSites('),
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
  part('function selectStationForInspection(', 'function focusStationServiceReturn('),
@@ -76,7 +76,7 @@ const output=ts.transpile([state,
  `function observeService(data){const owner=simulationWorker,e={data},payload=data.payload;${serviceBranch}}`,
  `function finishHistorical(payload,owner=simulationWorker){if(payload.revision!==simulationRevision)return;${captureHistoricalEnd}\narlState=payload.arl;}`,
  'function replayFromCard(){leftPanelMode="construction";panelOpen=true;createArlPanel();return arlCard.querySelector("[data-arl-run]");}',
- 'globalThis.probe={observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,pairOpen(value){panelOpen=value;watchInspectorOnApp();},retireWatchWorker(){simulationWorker={postMessage(){}};},mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
+ 'globalThis.probe={manualSave:runManualSave,observeService,pairPacket,pairBegin(){isPlaying=true;},pairPause(){isPlaying=false;},pairRender:()=>servicePanelRender,pairScene(){const source={};map={getSource:id=>id==="lines"?source:null};},pairRewatch(){inspectorTelemetry=null;},handleImportScenario,bindRushSetupBuy,line(id){return lines.features.find(route=>route.id===id);},tryBuy(line){changeFleet(line,1);},watchInspectorOnApp,pairOpen(value){panelOpen=value;watchInspectorOnApp();},retireWatchWorker(){simulationWorker={postMessage(){}};},mapReplaced(replacement){map=replacement;restoreRendererContext();},selection:()=>selectedLineId,selectLineOnMap,addExpressFromService,tryExpressParent(id){addExpressFromService(lines.features.find(line=>line.id===id));},setProgress(progress){simulationProgress=progress;},observeService,observeStops(tick,inspector,revision){stationQueueObservation={revision,counts:tick.stationQueues};inspectorTelemetry=inspector;renderRouteDetailsPanel();},setPlaying,renderRush,adopt(l){lines={features:l.lines};stations={features:l.stations};renderRouteDetailsPanel();renderRush();},observeCrew(counts,revision){serviceScheduleFeedback.observe(revision,simulationRevision);serviceCounts=counts;confirmedServiceRevision=revision;renderRouteDetailsPanel();},render:renderRouteDetailsPanel,load:loadScenario,select(id){selectedLineId=id;renderRouteDetailsPanel();},drill(){const stop=stations.features[0];stationService=stationServiceContext(stop,selectedLineId);selectedStationId=stop.id;renderRouteDetailsPanel();}};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 const plus='button[data-fleet="1"]',interval='select[aria-label="Departure interval"]',chooser='select[aria-label="Choose a line"]';
 const coordA=[100.5018,13.7445],coordB=[100.5292,13.7324],coordC=[100.5445,13.7258];
@@ -86,7 +86,7 @@ function sample(fleet,depart,tag,ids=[1]){
   lines:ids.map(id=>({type:'Feature',id,geometry:{type:'LineString',coordinates:[coordA,coordB,coordC]},properties:{id,fleet,interval:depart,cost:0}}))
  });
 }
-function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false,renderer}={}){
+function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=()=>1,expressControls=false,renderer,beforeWrite}={}){
  const chooserInputs=[],reads=[];
  let modal=false;
  const document={activeElement:null,getElementById:()=>null,querySelector:()=>modal?{}:null,createElement(tag){
@@ -96,7 +96,7 @@ function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=
  class Button{}
  const writes=[],messages=[],errors=[],stopLabels=[],records=new Map(),noop=()=>{};
  let ridership;
- const storage={getItem:key=>records.get(key)??null,setItem(key,raw){writes.push([key,raw]);records.set(key,raw);}};
+ const storage={getItem:key=>records.get(key)??null,setItem(key,raw){beforeWrite?.(key,raw);writes.push([key,raw]);records.set(key,raw);}};
  const draftApi=rush?rushStorage:arl?arlStorage:{createDraftWriteGuard,loadDraft};
  if(initialLayout)records.set(arl?arlStorage.DRAFT_KEY:rushStorage.DRAFT_KEY,JSON.stringify({version:2,savedAt:1000,layout:initialLayout,progress:{simTime:25200,budget}}));
  const draftWriteGuard=draftApi.createDraftWriteGuard(storage);
@@ -130,13 +130,13 @@ function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=
   document,FileReader:class{readAsText(blob){reads.push(()=>this.onload({target:{result:blob.text}}));}},
   updateDataSource(id,data){if(id==="station-ridership-labels")ridership=data;},refreshTrackSpeeds:noop,refreshSix:noop,renderFirstService:noop,
   invalidateTrip:noop,setSelectedLine(id){if(expressControls)ctx.probe.selectLineOnMap(id);},updateRidershipVisibility:noop,renderFareComparison:noop,updateFundingDisplay:noop,updateProgressDisplay:noop,
-  attachLineWorkspaces(_p,stops){stopLabels.push(Array.from(stops,s=>s.label));},showErrorBanner:message=>errors.push(message),
+  attachLineWorkspaces(_p,stops){stopLabels.push(Array.from(stops,s=>s.label));},showErrorBanner:message=>errors.push(message),showBanner:noop,blueprintMemory:{},drawingLinePoints:[],
   createExpress(line){assert.equal(expressControls,true,'unexpected express edit');ctx.probe.addExpressFromService(line);},removeExpress(){throw Error('unexpected express removal');},
   requestAnimationFrame:noop,fitServiceOnMap:noop,RUSH_MODE:rush,ARL_MODE:arl,CAREER_MODE:false,NYC_MODE:false,
   ARL_START,ARL_DRAIN_END,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,arlCard:null,arlState:emptyArlScore(),arlHudPauseHandoff:false,endedArlTimetable:null,
   earlyArlRun:null,pendingArlOpeningCamera:null,constructionPanel:{prepend:noop},leftPanelContainer:{},ordinaryResetComplete:false,cashflowDisplay:null,
   HTMLButtonElement:Button,getComputedStyle:n=>({visibility:n.visibility??'visible'}),formatNumber:n=>n.toLocaleString('en-US'),
-  rushStarted:false,rushState:emptyRush(),mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
+  rushStarted:false,rushState:emptyRush(),rushResetErased:false,mapRidership:false,simulationRevision:1,isPlaying:false,fareReceipts:0,
   rushCard:rush?{dataset:{},querySelector:setupNode}:null,playBtn:{style:{}},pauseBtn:{style:{}},rushPlan:undefined,rushPreparedReplay:undefined,
   rushBaseline:null,rushFirstStudy:null,rushOperations:undefined,rushFinalWaiting:null,rushCompared:false,rushCapitalBudget:budget,
   TRAIN_PURCHASE,RUSH_COHORT,RUSH_RIDERS,RUSH_SHARE,rushReport,rushShareText,rushChallengeLine,rushNetworkKey,rushCapitalAfterBuild,
@@ -154,6 +154,7 @@ function fixture({rush=false,arl=false,budget=5e9,initialLayout,onPost,distance=
  return {...ctx.probe,routeDetailsPanel,document,writes,messages,errors,stopLabels,hydrated,setupNode,
   historicalCtl:{accept(score){ctx.arlState=score;},finish:ctx.finishHistorical,modal(state){modal=state;},rerenderForReplay(){return vm.runInNewContext('replayFromCard()',ctx);}},
   chooseFile(layout){const text=JSON.stringify(layout);ctx.probe.handleImportScenario();chooserInputs.at(-1).onchange({target:{files:[{text,size:Buffer.byteLength(text)}]}});reads.at(-1)();},
+  externalArlSave(layout){arlStorage.saveDraft({getItem:storage.getItem,setItem:(key,raw)=>records.set(key,raw)},layout,{simTime:ARL_START,budget:ARL_BASE_BUDGET},5000);},
   status:()=>ctx.draftStatus.textContent,lastRidership:()=>ridership,stored:()=>draftApi.loadDraft(storage),node:key=>routeDetailsPanel.querySelector(key)};
 }
 test('a same-ID/same-vertex-count import edits the replacement service even before the worker rerenders',()=>{
@@ -261,6 +262,93 @@ test('finished historical Service stages assigned trains for Replay without chan
  const first=w.tick(1);w.send('PAUSE');
  assert.equal(first.simTime,ARL_START+12);assert.equal(first.arl.done,false);
  assert.deepEqual(first.trains.features.map(train=>train.properties.id),[3,4,5]);
+});
+
+
+test('a completed historical plan warns in Service when only this tab can replay it',async t=>{
+ const board=arlCorridorLayout(2,600);
+ const click=control=>control.onclick({isTrusted:true,currentTarget:control,detail:0});
+ const hint=f=>f.node('[data-fleet-message]').textContent;
+ for(const reason of ['quota','foreign','retired','live']){
+  await t.test(reason,async()=>{
+   const worker=await historicalWorker(board);
+   worker.send('START');const final=worker.tick(reason==='live'?96:(ARL_DRAIN_END-ARL_START)/12);
+   if(reason==='live')worker.send('PAUSE');
+   worker.send('WATCH_INSPECTOR',{lineId:1});
+   const watch=worker.packets.get('INSPECTOR_TELEMETRY').payload;
+   const wRoute=final.services['1'];
+   let block=reason!=='foreign',attempts=0;
+   const f=fixture({arl:true,initialLayout:board,budget:ARL_BASE_BUDGET,
+    beforeWrite(){
+     attempts++;
+     if(block){
+      if(reason==='retired')f.retireWatchWorker();
+      throw new DOMException('Fixture storage limit','QuotaExceededError');
+     }
+    },onPost:({type,payload})=>worker.send(type,payload)});
+   f.adopt(structuredClone(board));f.historicalCtl.finish(final);f.setProgress({simTime:final.simTime,budget:final.budget});
+   f.observeCrew(final.services,1);f.observeStops(final,watch,1);
+   const summary=f.node('[data-slot-summary]').textContent,log=f.node('[data-departures]').innerHTML;
+   const plusButton=f.node(plus);
+   if(reason==='foreign')f.externalArlSave(arlCorridorLayout(4,480));
+   click(plusButton);
+
+   if(reason==='live'){
+    assert.equal(final.arl.done,false);
+    assert.equal(attempts,1);
+    assert.deepEqual(f.messages,[{type:'SET_FLEET',payload:{id:1,count:3}}]);
+    assert.equal(worker.packets.get('SERVICE_STATE').payload['1'].active,3);
+    assert.doesNotMatch(hint(f),/weren’t saved|Replay same morning/);
+    return;
+   }
+   if(reason==='retired'){
+    assert.equal(attempts,1);
+    assert.doesNotMatch(hint(f),/weren’t saved/);
+    assert.match(f.status(),/Save failed/);
+    assert.deepEqual(f.messages,[]);
+    return;
+   }
+
+   const picker=f.node(interval);picker.value='0';picker.onchange({isTrusted:true,currentTarget:picker,detail:0});
+   assert.deepEqual([f.line(1).properties.fleet,f.line(1).properties.interval],[3,0]);
+   assert.deepEqual(f.messages,[],'staging has no Worker command');
+   assert.equal(f.document.activeElement,null,'saving does not move focus onto the status');
+   assert.match(hint(f),/^Replay same morning uses these settings in this tab\./);
+   assert.match(hint(f),reason==='quota'?/weren’t saved\. Keep this tab open/:/Another tab updated the save/);
+   const before=f.stored(),savedPlan=before.layout.lines[0].properties;
+   assert.deepEqual([savedPlan.fleet,savedPlan.interval],reason==='quota'?[2,600]:[4,480]);
+   assert.equal(attempts,reason==='quota'?2:0);
+   f.select(null);f.select(1);
+   assert.match(hint(f),/weren’t saved/,'reopening the current plan keeps its warning');
+   worker.send('WATCH_INSPECTOR',{lineId:1});const late=worker.packets.get('INSPECTOR_TELEMETRY').payload;
+   f.observeCrew(final.services,1);f.observeStops(final,late,1);
+   assert.deepEqual(late,watch);
+   assert.equal(f.node('[data-slot-summary]').textContent,summary);
+   assert.equal(f.node('[data-departures]').innerHTML,log);
+   assert.equal(wRoute.active,2);assert.equal(final.budget,100001712.20678031);
+   assert.match(hint(f),/weren’t saved/,'unrelated historical receipts cannot acknowledge the save');
+   if(reason==='quota'){
+    block=false;const saveFocus=f.node(plus);saveFocus.focus();
+    f.manualSave();
+    assert.equal(attempts,3);
+    assert.equal(f.document.activeElement,saveFocus);
+    assert.doesNotMatch(hint(f),/weren’t saved/,'Save now actually wrote the same setup');
+    assert.match(hint(f),/apply when you choose Replay same morning/);
+    const after=f.stored().layout.lines[0].properties;
+    assert.deepEqual([after.fleet,after.interval],[3,0]);
+   }else{
+    f.manualSave();
+    assert.equal(attempts,0);assert.match(hint(f),/Another tab updated the save/);
+   }
+   click(f.historicalCtl.rerenderForReplay());
+   const replay=worker.tick(1);
+   assert.equal(replay.simTime,ARL_START+12);assert.equal(replay.arl.done,false);
+   assert.deepEqual(replay.trains.features.map(train=>train.properties.id),[3,4,5]);
+   assert.equal(replay.services['1'].dispatchReliability,undefined);
+   assert.deepEqual(f.messages.map(m=>m.type),['SET_ARL','RESTORE_PROGRESS','UPDATE_NETWORK','START']);
+   if(reason==='foreign')assert.deepEqual(f.stored(),before,'starting in this tab never overwrites the other save');
+  });
+ }
 });
 
 test('historical Fleet changes respect the actual final Worker step, not delivery order',async t=>{

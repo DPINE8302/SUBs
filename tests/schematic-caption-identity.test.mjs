@@ -54,7 +54,7 @@ function fixture(reverse=false,option={}){
     const city=CITY_PROFILES[cityId],cam=new CityCamera(),frame=rect(0,0,w,h),credit=rect(7,top,74.8,top+16.4);
     const controls=rect(w-51,top,w-7,top+188);
     const ui={dataset:{tool:'none',panel:'map',inspector:'construction'},querySelector:k=>k.includes('camera')?{getBoundingClientRect:()=>controls}:null};
-    const context={map:null,CITY:city,CAREER_MODE:false,ACTIVE_CITY:cityId,mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
+    const context={RUSH_MODE:false,map:null,CITY:city,CAREER_MODE:false,ACTIVE_CITY:cityId,mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
         planJourney(){calls.push('plan');},renderJourneyPlannerPanel:noop,showPanel:o=>{context.panelOpen=o;},
         setMode:m=>{context.mode=m;ui.dataset.tool=m;},
         stations:{features:layout.stations},lines:{features:layout.lines},selectedLineId:null,selectedStationId:null,pendingDemandTap:null,

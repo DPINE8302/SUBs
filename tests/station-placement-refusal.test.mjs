@@ -13,7 +13,7 @@ const names=['setMode','practicePinsAreDecorative','onMapClick','showPanel','upd
     'turfDistance','requestCareerStop','receiveCareerStop','clearResolvedStationBudgetHint','formatCurrency','formatLedger','refreshStopLayerHint','handleLayerToggle','updateProgressDisplay'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 assert.equal(fns.length,names.length);
-assert.match(app,/<div class="map-hint" data-map-hint role="status">/);
+assert.match(app,/<div\b(?=[^>]*\bclass="map-hint")(?=[^>]*\bdata-map-hint\b)(?=[^>]*\brole="status")[^>]*>/);
 const notice=ast.statements.find(statement=>statement.getText(ast).startsWith('const HIDDEN_STOP_LAYER_HINT='));
 assert.ok(notice);
 const stationCheckbox=app.match(/^    stationsToggle = createToggle\('Stations',.*$/m)?.[0];
@@ -37,7 +37,7 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
     const status=name=>{let text='';return {dataset:{},isConnected:true,get textContent(){return text;},
         set textContent(value){text=value;announced.push([name,value]);}};};
     const layout=network?structuredClone(network):{lines:[],stations:[]};
-    const ctx={ordinaryResetComplete:false,careerStopRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',updateProgressDisplay:noop,practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
+    const ctx={ordinaryResetComplete:false,careerStopRequest:0,pendingCareerStop:undefined,pendingCareerTrack:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',updateProgressDisplay:noop,practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,rushResetErased:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,querySelectorAll:()=>[],getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
         lines:{features:layout.lines},stations:{features:layout.stations},
         map:{getLayer:()=>true,getCanvas:()=>canvas,setLayoutProperty:(id,key,value)=>layers.set(id,{[key]:value})},leftPanelContainer,

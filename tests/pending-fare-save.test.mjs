@@ -34,6 +34,7 @@ function fixture({mode='sandbox',NYC_MODE=false,result='saved',engine}={}){
     const ctx={routeDetailsPanel:surface,drawingLinePoints:[],blueprintMemory:{summary:null},mode,isPlaying:false,
         progress,simulationRevision:7,simulationProgress:progress,draftStatus,NYC_MODE,
         RUSH_MODE:mode==='rush',ARL_MODE:mode==='arl',CAREER_MODE:mode==='career',
+        pendingCareerStop:undefined,pendingCareerTrack:undefined,
         fareCents,normalizeProgress,manualSaveMessage,simulationWorker:{postMessage(m){posts.push(JSON.parse(JSON.stringify(m)));engine?.send(m.type,m.payload);}},invalidateTrip(){},updateProgressDisplay(){},
         storeLayout(){
             if(result==='saved'){writes.push({...ctx.simulationProgress});draftStatus.textContent='Layout, balance, and clock saved on this device.';}

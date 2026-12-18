@@ -16,14 +16,14 @@ Target: independently reproduce benchmark behavior, not the original code, image
 | C5 | Existing active routes survive unrelated infrastructure edits | Verified locally | Add a station or independent track without replacing unaffected train IDs, service state, waiting/onboard riders, or quotes. Edits to serving geometry and destructive changes still reset runtime. |
 | P1 | No service earns zero rail trips | Verified locally | Disconnected-line and idle worker test: zero arrivals, fare or support. |
 | P2 | Board and alight at correct stations | Verified locally | Worker tests for direct/transfer and observed corridor, including correct reached-station totals. |
-| P3 | Express can beat an earlier local | Partial | Independent timed service evaluates forecast intermediate and terminal opportunities in the next 30 minutes; shared and automatic services retain frequency estimates. |
+| P3 | Express can beat an earlier local | Partial | [Two packaged two-city comparisons](EXPRESS-SERVICE-REVIEW.md) observed later Express trains arriving 48 s and 96 s earlier on independent tracks. Shared-track controls did not overtake. The same planner refreshed to the actual next eligible offers; no passing-loop merge or broad performance claim. |
 | P4 | Fares affect mode choice | Verified locally | Same modeled trip sample and actual worker arrivals at multiple fares. |
 | P5 | Transfer uses a geographically valid walking path | Partial | Mapped street access and the official 180 s L/6 Union Square interchange work; no measured indoor path or citywide interchange graph. |
 | P6 | Passenger counts conserved throughout journeys | Partial | Every ARL tick conserves all 5,647 trips through waiting, onboard, arrivals, and unserved; no edit/save lifecycle conservation across modes yet. |
-| P7 | Overcrowding produces real queues and delay | Partial | Train capacity and visible queues; explicit capacity-delay and wider congestion calibration still needed. |
+| P7 | Overcrowding produces real queues and delay | Partial | [Two actual full trains](PLAYER-FLOW-REVIEW.md) left sampled ready riders waiting another 120 s and 360 s beyond their first forecasts. Journey refresh showed subsequent boarding opportunities. No guaranteed wait bound or congestion calibration. |
 | T1 | Realistic acceleration and braking | Partial | Fixed-step train motion and modeled acceleration/dwell; accurate traction, braking, grade and rolling-stock profiles missing. |
 | T2 | No train collisions | Partial | Shared local/express services use terminal clearance and a same-direction following rule on their aligned path; no general junction safety guarantee. |
-| T3 | Shared services respect signal reservations | Partial | Actual worker proves shared-terminal release and same-direction following; full-route interlocking and crossing conflicts are missing. |
+| T3 | Shared services respect signal reservations | Partial | Shared-terminal release and same-direction following work on aligned paths. [Crossing and common-suffix controls](NETWORK-TOPOLOGY-REVIEW.md) show no reservation on separate paths, and more drawn tracks do not create additional usable lanes. |
 | T4 | Peak and off-peak schedules | Open | Modeled demand by time of day, not schedule changes by calendar bands. |
 | T5 | Yards fit and store trains | Open | No geography-aware yard capacity. |
 | T6 | Report blocked trains | Partial | Terminal and in-line delay counts visible for shared services; wider blocked junction detection is missing. |
@@ -36,7 +36,7 @@ Target: independently reproduce benchmark behavior, not the original code, image
 | E7 | Sensible starter can operate profitably | Verified locally | Shipped OSM demand fixture over several seeds, plus live-browser demo ledger; overdispatch loses money. This is operating net, not repayment of capital. |
 | D1 | Map stays responsive during routing | Partial | Worker architecture and measured station-directory response; no max-load concurrent-map benchmark. |
 | D2 | Large network performance passes | Partial | Adversarial routing microbench; no acceptance proof for 1,000 active trains/100k network edges or multiple desktop platforms. |
-| D3 | Save and load restore equivalent state | Partial | Layout, budget and clock restore; trains and passengers restart. |
+| D3 | Save and load restore equivalent state | Partial | [Four ordinary and two challenge/replay reopen samples](PLAYER-FLOW-REVIEW.md) confirm that ordinary layout, finance and clock restore but trains and riders restart. Rush and Historical Replay reopen with setup rather than resuming the old live roster. |
 | D4 | Speed changes preserve simulation results | Verified locally | Same physics ticks, rider and cash outcomes; Rush retains original rate. |
 | D5 | Autosave does not freeze interface | Open | Current storage is synchronous; no controlled latency benchmark or asynchronous snapshot. |
 | D6 | Long-run memory is bounded | Open | No multi-hour soak measuring retained memory and queue limits. |

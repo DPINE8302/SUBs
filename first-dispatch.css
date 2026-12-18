@@ -7,3 +7,168 @@
 .first-dispatch .ac-start-head button{font-size:23px;line-height:1}
 .first-step-action{min-height:36px;margin-top:7px}
 @media(max-width:700px){.first-dispatch [data-dispatch] h2{font-size:21px}.first-step-action{min-height:44px}}
+
+/* One map-side workspace, not a second tutorial overlay. The existing
+   map-actions are the workspace while a construction tool is armed. */
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]){
+  width:min(365px,calc(100% - 32px));
+  padding:4px 8px 8px;
+  border:1px solid var(--ap-rule);
+  border-inline-start:3px solid var(--atlas-ready);
+  border-radius:7px;
+  background:var(--ap-solid);
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) .ac-start-head{
+  min-block-size:44px;
+  gap:6px;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) [data-dismiss]{
+  flex:0 0 44px;
+  inline-size:44px;
+  block-size:44px;
+  min-block-size:44px;
+  border-radius:5px;
+}
+html.atlas-console #ui-container :is(.first-dispatch,.map-actions,#construction-panel) [data-workflow-stage]{
+  flex:1;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px;
+  min-inline-size:0;
+  margin:0;
+  padding:0;
+  list-style:none;
+  color:var(--ap-sub);
+  font:700 11px/1.25 var(--ap-font);
+}
+html.atlas-console #ui-container :is(.first-dispatch,.map-actions,#construction-panel) [data-workflow-stage] > [data-stage]{
+  padding:4px 7px;
+  border:1px solid transparent;
+  border-radius:4px;
+}
+html.atlas-console #ui-container :is(.first-dispatch,.map-actions,#construction-panel) [data-workflow-stage] > [aria-current="step"]{
+  border-color:var(--atlas-ready);
+  background:var(--ap-inset);
+  color:var(--ap-ink);
+}
+html.atlas-console #ui-container[data-tool="draw-track"] #map-inspector #construction-panel.active > [data-workflow-stage][data-workflow-context="build"]{
+  display:flex;
+}
+html.atlas-console #ui-container :is(.map-actions,#construction-panel) [data-workflow-stage]{
+  box-sizing:border-box;
+  inline-size:fit-content;
+  max-inline-size:100%;
+  flex:0 0 auto;
+  padding:3px 5px;
+  border:1px solid var(--ap-rule);
+  border-radius:5px;
+  background:var(--ap-solid);
+}
+html.atlas-console #ui-container .map-actions > [data-workflow-stage]{
+  pointer-events:none;
+}
+html.atlas-console #ui-container [data-workflow-stage] > [data-workflow-prompt]:not([hidden]){
+  min-inline-size:0;
+  padding:0 2px;
+  color:var(--ap-sub);
+  font:550 11px/1.3 var(--ap-font);
+  overflow-wrap:anywhere;
+}
+html.atlas-console #ui-container [data-workflow-stage][data-workflow-context="intro"] > [data-workflow-prompt]{
+  display:none;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) [data-briefing] .ac-itinerary-caption{
+  margin:3px 2px 0;
+  gap:4px;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+  text-align:end;
+  font:500 11px/1.3 var(--ap-font);
+  overflow-wrap:anywhere;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) :is([data-briefing],[data-dispatch]) > :is(h1,h2){
+  margin:0 2px 4px;
+  color:var(--ap-ink);
+  font:750 16px/1.2 var(--ap-font);
+  letter-spacing:normal;
+  overflow-wrap:anywhere;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) :is([data-briefing],[data-dispatch]) > p{
+  margin:0 2px 4px;
+  color:var(--ap-sub);
+  font:500 12px/1.3 var(--ap-font);
+  overflow-wrap:anywhere;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) :is([data-briefing],[data-dispatch]) > p:empty{
+  margin:0;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) progress{
+  height:3px;
+  margin:5px 2px 7px;
+  width:calc(100% - 4px);
+  accent-color:var(--atlas-ready);
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) .ac-start-actions{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:stretch;
+  gap:5px;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) .ac-start-actions button{
+  box-sizing:border-box;
+  flex:1 1 auto;
+  min-inline-size:44px;
+  min-block-size:44px;
+  padding:5px 8px;
+  border-color:var(--ap-rule);
+  background:var(--ap-raised);
+  color:var(--ap-ink);
+  font:700 12px/1.18 var(--ap-font);
+  white-space:normal;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) .ac-start-actions :is([data-manual],[data-next]):not(:disabled,[aria-disabled="true"]){
+  color:var(--atlas-ready-ink);
+  background:var(--atlas-ready);
+  border-color:var(--atlas-ready);
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) .ac-start-actions button:is(:disabled,[aria-disabled="true"]){
+  color:var(--ap-sub);
+  background:var(--ap-inset);
+  border-color:var(--ap-rule);
+  opacity:1;
+}
+html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]) button:focus-visible{
+  outline:2px solid var(--ap-focus)!important;
+  outline-offset:-3px;
+}
+@media(max-width:700px){
+  html.atlas-console #ui-container > .first-dispatch:has([data-workflow-stage]){
+    left:max(8px,env(safe-area-inset-left));
+    width:min(368px,calc(100% - max(8px,env(safe-area-inset-left)) - max(8px,env(safe-area-inset-right))));
+  }
+}
+
+/* The extra, explicit track-only row raises the passive instructions into
+   the short portrait camera band; wrap beside that 44px control lane. */
+@media(max-width:539px) and (min-height:501px) and (max-height:590px){
+  html.atlas-console #ui-container[data-tool="draw-track"][data-panel="map"]
+    > .map-actions:has(> [data-workflow-stage][data-workflow-context="map"]):has(> [data-track-tools] > [data-map-track-only]:not([hidden]))
+    > :is([data-map-hint],[data-workflow-stage]){
+    max-inline-size:calc(100% - max(48px,calc(env(safe-area-inset-right) + 43px)));
+  }
+}
+@media(max-width:369px) and (min-height:501px) and (max-height:590px){
+  /* The same snap instruction is already present in the full warning.
+     Keep both stations and all three phase labels visible at phone widths. */
+  html.atlas-console #ui-container[data-tool="draw-track"][data-panel="map"]
+    > .map-actions:has(> [data-track-tools] > [data-map-track-only]:not([hidden]))
+    > [data-workflow-stage][data-workflow-context="map"] > [data-workflow-prompt]{
+    display:none;
+  }
+  html.atlas-console #ui-container[data-tool="draw-track"][data-panel="map"]
+    > .map-actions:has(> [data-workflow-stage][data-workflow-context="map"]):has(> [data-track-tools] > [data-map-track-only]:not([hidden]))
+    > [data-map-hint]{
+    padding-block:3px;
+  }
+}

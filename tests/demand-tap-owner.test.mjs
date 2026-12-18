@@ -47,7 +47,7 @@ function fixture({nyc=false,open=false,workspace='construction',send=()=>{},samp
                 const feature=sample(tapped);if(feature)sampled.push(feature);return feature?[{geometry:{coordinates:feature}}]:[];
             }};
     }
-    const ctx={map:owner=surface(),mode:'none',panelOpen:open,leftPanelMode:workspace,pendingDemandTap:null,
+    const ctx={RUSH_MODE:false,map:owner=surface(),mode:'none',panelOpen:open,leftPanelMode:workspace,pendingDemandTap:null,
         bangkokDemandSequence:0,pendingBangkokDemand:null,ordinaryResetComplete:false,
         BMA_POPULATION_SOURCE,POPULATION_YEAR,HTMLButtonElement:class{},leftPanelContainer,
         getComputedStyle:node=>({visibility:node.visibility}),uiContainer:null,constructionBtn:null,

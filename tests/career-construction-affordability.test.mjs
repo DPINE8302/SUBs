@@ -16,6 +16,7 @@ import {prepareTrackAlignment,reviewTrackBlueprint} from '../track-blueprint.ts'
 import {createWaterSurvey} from '../water-survey.ts';
 import {QUOTE_FORMATTER} from '../construction-quote.ts';
 import {serviceObjective,firstDispatchStep} from '../first-service.ts';
+import {manualSaveMessage} from '../save-shortcut.ts';
 
 const wp=new URL('../simulation.worker.ts',import.meta.url),src=readFileSync(wp,'utf8'),imports=new Map();
 for(const {fileName} of ts.preProcessFile(src).importedFiles){
@@ -131,7 +132,7 @@ async function screen({progress,network=EMPTY,packaged=true,city='new-york',writ
     const button=()=>({style:{},attrs:{},classList:{toggle(){}},setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},focus(){nodes.push('unexpected focus');}});
     const options=button(),canvas=button(),modeHint={},mapHint={dataset:{}},lineSource={setData(){}};
     const ctx={
-        practiceMarkers:[],NYC_MODE:isNyc,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
+        completeFirstManualTrack:noop,practiceMarkers:[],NYC_MODE:isNyc,CAREER_MODE:true,RUSH_MODE:false,ARL_MODE:false,nycDemandState:packaged?'ready':'unavailable',
         normalizeProgress,normalizeLayout,nycCorridorLayout,NYC_CORRIDOR_COST,STATION_BUILD_COST:stationCost,
         fleetSize,MAX_FLEET,loadDraft:()=>null,localStorage:{getItem:()=>null},lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,
         lines:{features:copy(network.lines)},stations:{features:copy(network.stations)},simulationProgress:live.checkpoint(),
@@ -869,3 +870,75 @@ test('both cities warn only about an accepted, still-local Career Track and clea
         assert.equal(c.document.activeElement,selected);
     }
 });
+
+const careerManualSave=(()=>{
+    const method=ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='runManualSave');
+    const bind=app.split('\n').find(line=>line.includes("getElementById('save-now-btn').onclick=runManualSave"));
+    assert.ok(method&&bind);
+    return ts.transpile(method.getText()+'\n'+bind,{target:ts.ScriptTarget.ES2022});
+})();
+for(const [city,fixture] of Object.entries(trackCases))for(const kind of ['track','station']){
+    test(city+' Save now reports the confirmed snapshot while a Career '+kind+' receipt is held',async()=>{
+        const quote=kind==='track'?baseCareerQuote(city,fixture.coords):stationCost;
+        for(const variant of ['accepted','quota','peer','funds']){
+            const initial=variant==='funds'?usd(quote-fixture.netToBill-.01):4e8;
+            const f=await screen({city,writable:true,network:fixture.network(),progress:{simTime:OPENING,budget:initial}});
+            const c=f.ctx,saveButton={},notices=[];
+            const find=c.document.getElementById;
+            c.document.getElementById=id=>id==='save-now-btn'?saveButton:find(id);
+            Object.assign(c,{manualSaveMessage,showBanner:(message,id)=>notices.push({message,id})});
+            vm.runInContext(careerManualSave,c);
+            c.setPlaying(true);f.tick(74);c.setPlaying(false);f.drain();
+            f.addTrain();
+            const confirmed=c.simulationProgress.budget;
+            if(kind==='track')assert.equal(readyCareerTrack(f,city,fixture.coords),quote);
+            if(variant==='funds'){
+                c.setPlaying(true);
+                assert.equal(f.live.run(1).budget,quote-.01);
+                c.setPlaying(false);
+            }
+            if(kind==='track')c.handleFinishLineClick({currentTarget:c.quickFinish});else stage(f);
+            const result=f.live.outbox.findLast(p=>p.type===(kind==='track'?trackResult:stopResult));
+            assert.equal(result.payload.result,variant==='funds'?'funds':'accepted');
+            c.setMode('none','workspace');c.leftPanelMode='construction';c.showPanel(true);
+            const existing=f.readSave();
+            if(variant==='peer')f.overwrite(existing.layout,{...existing.progress,budget:confirmed+42},existing.savedAt);
+            if(variant==='quota')f.blockWrites();
+            const priorRaw=f.store.getItem(f.saveSlot.DRAFT_KEY),writes=f.writes.length,posted=f.packets.length;
+            const save=()=>{
+                c.document.activeElement=saveButton;
+                saveButton.onclick({currentTarget:saveButton,isTrusted:true,detail:0});
+                assert.equal(c.document.activeElement,saveButton);
+                assert.equal(notices.at(-1).id,'metro-manual-save');
+                assert.equal(notices.at(-1).message,c.draftStatus.textContent);
+                return c.draftStatus.textContent;
+            };
+            const shown=save();
+            assert.match(shown,new RegExp('submitted '+kind+' was still awaiting confirmation'));
+            assert.equal(shown.includes('Unfinished drawing'),kind==='track'&&(variant==='accepted'||variant==='funds'));
+            if(variant==='quota'||variant==='peer'){
+                assert.match(shown,variant==='quota'?/^Save failed/:/^Save stopped/);
+                assert.match(shown,/wasn’t in the local layout/);
+                assert.equal(f.store.getItem(f.saveSlot.DRAFT_KEY),priorRaw);
+                assert.equal(f.writes.length,writes);
+            }else{
+                assert.match(shown,/^Layout, balance, and clock saved/);
+                assert.match(shown,/wasn’t included in this save/);
+                assert.equal(f.writes.length,writes+1);
+            }
+            const saved=f.readSave();
+            assert.deepEqual([saved.layout.lines.length,saved.layout.stations.length,saved.progress.simTime,saved.progress.budget],
+                [1,6,26088,confirmed+Number(variant==='peer')*42]);
+            assert.equal(f.packets.length,posted);
+            const beforeReceiptWrites=f.writes.length;
+            f.allowWrites();f.drain();
+            assert.equal(f.writes.length,beforeReceiptWrites+Number(variant!=='funds'&&variant!=='peer'));
+            assert.equal(c.simulationRevision,variant==='funds'?1:2);
+            assert.deepEqual([c.lines.features.length,c.stations.features.length],variant==='funds'?[1,6]:kind==='track'?[2,6]:[1,7]);
+            assert.equal(c.simulationProgress.budget,variant==='funds'?quote-.01:usd(confirmed-quote));
+            assert.equal(f.packets.length,posted);
+            if(variant==='peer')assert.equal(f.store.getItem(f.saveSlot.DRAFT_KEY),priorRaw);
+            assert.doesNotMatch(save(),/was still awaiting confirmation/);
+        }
+    });
+}

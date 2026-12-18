@@ -125,7 +125,7 @@ function replay(action,career,width,height,keyboard,scenario={}){
         localStorage:store,suppressSave:false,lastProgressSave:0,lastSavedTimestamp:0,savedMinute:-1,
         practiceButton:element('practice'),constructionBtn:mk(),plannerBtn:mk(),analyticsBtn:mk(),buildTrackBtn:mk(),buildStationBtn:mk(),deleteBtn:mk(),
         constructionPanel:mk(),journeyPlannerPanel:mk(),routeDetailsPanel:mk(),demandDetailsPanel:mk(),stationDetailsPanel:mk(),leftPanelContainer,
-        blueCorridorError:mk(),mapHint:Object.assign(mk(),{dataset:{}}),modeHint:mk(),mode:scenario.armed?'draw-track':'none',ARL_MODE:!!scenario.arl,RUSH_MODE:!!scenario.rush,CAREER_MODE:career,NYC_MODE:!!scenario.nyc,
+        blueCorridorError:mk(),mapHint:Object.assign(mk(),{dataset:{}}),modeHint:mk(),mode:scenario.armed?'draw-track':'none',ARL_MODE:!!scenario.arl,RUSH_MODE:!!scenario.rush,rushResetErased:false,CAREER_MODE:career,NYC_MODE:!!scenario.nyc,
         updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationService:()=>false,clearStationHover(){
             if(scenario.retired)ctx.retire();
             if(scenario.canvasChanged)ownerRef.canvas=makeCanvas();

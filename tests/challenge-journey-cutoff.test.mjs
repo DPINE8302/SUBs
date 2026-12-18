@@ -67,7 +67,7 @@ async function playthrough(rush,{planBeforePausing=false}={}){
 }
 function readout(rush,{origin,destination}){
     const status={textContent:''};
-    const view={RUSH_MODE:rush,ARL_MODE:!rush,RUSH_END,ARL_DRAIN_END,leftPanelMode:'journey-planner',panelOpen:true,isPlaying:false,
+    const view={RUSH_MODE:rush,rushResetErased:false,ARL_MODE:!rush,RUSH_END,ARL_DRAIN_END,leftPanelMode:'journey-planner',panelOpen:true,isPlaying:false,
         journeyPlannerPanel:{querySelector:()=>status},journeyOrigin:{coordinates:origin},journeyDestination:{coordinates:destination},
         tripChecking:false,tripNeedsRefresh:false,tripAutoRetry:false,journeyResult:null,simulationRevision:1,
         arlState:{done:false},earlyArlRun:null,rushState:{done:false},playBtn:{style:{}},pauseBtn:{style:{}},normalizeProgress,
@@ -189,7 +189,7 @@ function cutoffGame(mode,opening=ARL_START){
     workerCode.runInNewContext({self,Math:math,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps.get(n)});
     const send=(type,payload)=>{sent.push(type);self.onmessage({data:{type,payload}});};
     const body={},ctx={
-        ARL_MODE:arl,RUSH_MODE:rush,pendingArlOpeningCamera:null,earlyArlRun:null,arlHudPauseHandoff:false,rushState:emptyRush(),arlState:emptyArlScore(),
+        ARL_MODE:arl,RUSH_MODE:rush,rushResetErased:false,pendingArlOpeningCamera:null,earlyArlRun:null,arlHudPauseHandoff:false,rushState:emptyRush(),arlState:emptyArlScore(),
         ARL_START,ARL_DRAIN_END,endedArlTimetable:null,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,RUSH_BUDGET,RUSH_END,rushClosingBudget:null,emptyRush,rushOpeningProgress,
         rushStarterLayout,rushResultArrived,rushObservedOperations,rushFinalPlatformWaiting,connectedTrackCount,fleetSize,departureInterval,
         rushStarted:true,rushCapitalBudget:RUSH_BUDGET,rushCard:null,arlCard:null,rushPlan:undefined,

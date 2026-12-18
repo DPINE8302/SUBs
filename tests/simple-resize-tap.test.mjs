@@ -34,7 +34,7 @@ function fixture(){
  const events=new Map(),log=[],animation=[],camera=new CityCamera();
  camera.update(origin,20000,CITY.longitudeScale,0,0,portrait.width,portrait.height);
  const viewCenter=camera.inverse({x:portrait.width/2,y:490});
- const ctx={CITY,camera,viewCenter,stationLabelTarget,animation,HOME:CITY.center,clamp:(x,a,b)=>Math.max(a,Math.min(x,b)),mode:'set-origin',journeyOrigin:null,
+ const ctx={RUSH_MODE:false,CITY,camera,viewCenter,stationLabelTarget,animation,HOME:CITY.center,clamp:(x,a,b)=>Math.max(a,Math.min(x,b)),mode:'set-origin',journeyOrigin:null,
  canvas:{clientWidth:portrait.width,clientHeight:portrait.height,width:portrait.width,height:portrait.height,getBoundingClientRect:()=>frame,addEventListener:(n,f)=>events.set(n,f),setPointerCapture:id=>log.push(['capture',id])},
  host:{ownerDocument:{getElementById(){return {dataset:{tool:ctx.mode}};},defaultView:{devicePixelRatio:1}}},
  setMode:m=>{ctx.mode=m;},planJourney:()=>log.push(['plan',ctx.journeyOrigin.coordinates.slice()]),

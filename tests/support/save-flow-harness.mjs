@@ -71,7 +71,7 @@ const vars={
         addEventListener(_type,fn){shortcuts.push(fn);},querySelector(){return body.children.find(el=>el.tag==='dialog'&&el.open);}},
     formatCurrency:v=>'$'+v,
     finishedRun,rushResetErased:false,rushBaseline:null,rushBaselineObserved:undefined,rushBaselineInThisTabOnly:false,rushPlan:undefined,rushOperations:undefined,rushCompared:false,
-    draftStatus,uiContainer,suppressSave:false,ordinaryResetComplete:false,pendingCareerTrack:undefined,pendingDemandTap:null,draftWriteGuard:undefined,pendingSandboxFare:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
+    draftStatus,uiContainer,suppressSave:false,ordinaryResetComplete:false,pendingCareerTrack:undefined,pendingCareerStop:undefined,pendingDemandTap:null,draftWriteGuard:undefined,pendingSandboxFare:undefined,simulationProgress:openingProgress,INITIAL_PROGRESS:saves.INITIAL_PROGRESS,lastSavedTimestamp:0,lastProgressSave:0,savedMinute:0,simulationRevision:0,isPlaying:false,rushCapitalBudget:0,
     map:spec.schematic?new SchematicMap():maps,instance:maps,SchematicMap,journeyPlannerPanel:planner,Element,
     manualSaveKey:()=>false,draftOptionsOpen:()=>false,onMapClick:()=>inputWrites.push('canvas'),
     setMode(next){vars.mode=next;inputWrites.push(next);},dismissInspector:()=>inputWrites.push('dismiss'),handleFinishLineClick:()=>inputWrites.push('finish'),

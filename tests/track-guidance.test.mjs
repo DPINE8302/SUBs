@@ -6,6 +6,7 @@ test('water, pending survey and budget cannot advertise an available Finish',()=
  for(const f of ['waterBlocked','surveyPending','overBudget'])assert.notEqual(trackGuidance({...good,[f]:true,ready:false}).reason,'ready');
  assert.match(trackGuidance({...good,waterBlocked:true,ready:false}).instructions,/Bored tunnel/);
  assert.match(trackGuidance({...good,overBudget:true,ready:false}).instructions,/balance/);
+ assert.match(trackGuidance({...good,surveyPending:true,ready:false}).instructions,/keep drawing or editing.*Finish needs a current quote/);
  assert.match(trackGuidance(good).instructions,/Finish to build/);
 });
 test('geometry feedback wins over incorrect numerical quote labels',()=>{

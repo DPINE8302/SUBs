@@ -57,7 +57,7 @@ function fixture(city,input,{w=390,h=740,pitch=33,bearing=-21,scale=26000}={}){
     camera.project=(...args)=>{projections++;return pr(...args);};
     const tracksToggle={checked:true},stationsToggle={checked:true},speedToggle={checked:false},depthToggle={checked:false},off={checked:false};
     let map;
-    const env={CITY,CityCamera,STATION_DOT_CORE_RADIUS:4.6,stationLabelTarget,DEG_M,corridorMetrics,corridorHitRadius,
+    const env={RUSH_MODE:false,CITY,CityCamera,STATION_DOT_CORE_RADIUS:4.6,stationLabelTarget,DEG_M,corridorMetrics,corridorHitRadius,
         speedParent,speedPath,trackPath,SERVICE_SPEED,trackSpeedColor,SNAP_THRESHOLD:15,matchMedia:()=>({matches:w<=700}),
         tracksToggle,stationsToggle,speedToggle,depthToggle,buildingsToggle:off,trainsToggle:off,demandToggle:off,
         routeDetailsPanel:null,cohortOverlayActive:false,renderTrackLegend:noop,updateRidershipVisibility:noop,lines,stations,

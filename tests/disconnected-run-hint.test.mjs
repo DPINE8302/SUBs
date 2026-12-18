@@ -20,7 +20,7 @@ function run({city='bangkok',disabled=false,hidden=false,visibility='visible',st
     const panels=[],worker=[],scrolls=[];
     const constructionPanel={scrollTop:scroll,scrollTo(x,y){assert.equal(x,0);this.scrollTop=y;scrolls.push(y);}};
     const modeHint={textContent:'Existing note'};
-    const context={RUSH_MODE:challenge==='rush',ARL_MODE:challenge==='arl',NYC_MODE:city==='new-york',CAREER_MODE:false,
+    const context={RUSH_MODE:challenge==='rush',rushResetErased:false,ARL_MODE:challenge==='arl',NYC_MODE:city==='new-york',CAREER_MODE:false,
         rushState:{done:false},arlState:{done:false},constructionPanel,
         lines:{features:network.lines},stations:{features:network.stations},connectedTrackCount,
         modeHint,demoButton:{hidden,disabled,textContent:city==='new-york'?nycStarter:defaultStarter},

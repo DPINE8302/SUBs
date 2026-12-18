@@ -237,9 +237,12 @@ const demoCoordinates=[[100.5018,13.7445],[100.5292,13.7324],[100.5445,13.7258]]
 let modeHint: HTMLParagraphElement;
 let finishLineBtn: HTMLButtonElement;
 type UnsavedCareerTracks={worker:Worker;writer:typeof draftWriteGuard;lines:Set<Feature<LineString>>};
+type ArlReplaySavePlan={worker:Worker;writer:typeof draftWriteGuard;revision:number;route:Feature<LineString>;fleet:number;interval:number};
+type ArlReplaySaveFailure=ArlReplaySavePlan&{outcome:'updated-elsewhere'|'unavailable'};
 let draftStatus: HTMLParagraphElement & {
     reflectTrackFinishSave?:(result:'saved'|'updated-elsewhere'|'too-large')=>void;
     unsavedCareerTracks?:UnsavedCareerTracks;
+    arlReplaySaveFailure?:ArlReplaySaveFailure;
 };
 let careerTrackModeNote:HTMLParagraphElement|undefined;
 let renderCityCareerTrackNote:((text:string)=>void)|undefined;
@@ -255,7 +258,9 @@ const uiContainer = document.getElementById('ui-container');
 let leftPanelContainer: HTMLDivElement;
 let stationDetailsPanel:HTMLDivElement;
 let mapActions:HTMLElement;
-let mapHint:HTMLElement & {keepTrackFinishSave?:()=>boolean};
+let mapHint:HTMLElement & {keepTrackFinishSave?:()=>boolean;firstTrackCheckout?:{
+    count:typeof guidedTrackStopCount;render:typeof renderTrackOnlyOffer;
+}};
 let mapPrice:HTMLElement;
 let quickFinish:HTMLButtonElement;
 let quickUndo:HTMLButtonElement;
@@ -493,6 +498,66 @@ function trackLayoutAtLimit(){
     return lines.features.length+stations.features.length>=1000;
 }
 const TRACK_LAYOUT_CAP_HINT='Layout limit reached. Remove a station or track before building.';
+function guidedTrackStopCount(coordinates:number[][]) {
+    if(CAREER_MODE||RUSH_MODE||ARL_MODE||mode!=='draw-track'||isPlaying||
+        (lines.features.length&&serviceObjective({stations:stations.features,lines:lines.features},0,false).stage==='service'))return null;
+    return connectedStopCount(stations.features,{geometry:{coordinates}});
+}
+type TrackOnlyOffer={
+    scene:typeof map;rails:unknown;stops:unknown;worker:Worker;generation:number;revision:number;
+    draft:typeof drawingLinePoints;alignment:TrackAlignment;survey:ReturnType<typeof constructionSurvey.get>;surveyOwner:typeof surveyWorker;
+    method:BuildMethod;height:number;tracks:TrackCount;count:number;total:number;
+};
+type TrackOnlyButton=HTMLButtonElement&{trackOnlyOffer?:TrackOnlyOffer};
+function currentTrackOnlyOffer(offer:TrackOnlyOffer){
+    return mode==='draw-track'&&leftPanelMode==='construction'&&!ordinaryResetComplete&&
+        uiContainer.dataset.mapReady==='true'&&offer.scene===map&&offer.generation===mapGeneration&&
+        map?.getSource('lines')===offer.rails&&map.getSource('stations')===offer.stops&&
+        simulationWorker===offer.worker&&simulationRevision===offer.revision&&drawingLinePoints===offer.draft&&
+        buildMethod===offer.method&&elevation===offer.height&&trackCount===offer.tracks&&
+        surveyWorker===offer.surveyOwner&&constructionSurvey.getForNewCheckout()===offer.survey;
+}
+function renderTrackOnlyOffer(alignment:TrackAlignment,count:number|null,total:number){
+    const notice=document.querySelector<HTMLElement>('#build-track-only-warning');
+    for(const button of document.querySelectorAll?.<TrackOnlyButton>('[data-map-track-only],[data-build-track-only]')??[]){
+        const scene=map,rails=scene?.getSource?.('lines'),stops=scene?.getSource?.('stations');
+        const survey=count===null?'pending':constructionSurvey.getForNewCheckout();
+        const visible=count!==null&&count<2&&survey!=='pending'&&!!simulationWorker&&typeof rails?.setData==='function'&&!!stops&&
+            leftPanelMode==='construction'&&uiContainer.dataset.mapReady==='true'&&!ordinaryResetComplete;
+        if(button.hidden===visible)button.hidden=!visible;
+        if(button.disabled===visible)button.disabled=!visible;
+        if(notice?.nextElementSibling===button){
+            const text=visible?(count===1?'1 connected stop.':'0 connected stops.')+' Builds rail only. No train service.':'';
+            if(notice.hidden===visible)notice.hidden=!visible;
+            if(notice.textContent!==text)notice.textContent=text;
+        }
+        if(!visible){button.trackOnlyOffer=undefined;continue;}
+        const old=button.trackOnlyOffer;
+        if(!old||old.count!==count||old.total!==total||old.alignment!==alignment||!currentTrackOnlyOffer(old)){
+            button.trackOnlyOffer={scene,rails,stops,worker:simulationWorker,generation:mapGeneration,
+                revision:simulationRevision,draft:drawingLinePoints,alignment,survey,surveyOwner:surveyWorker,
+                method:buildMethod,height:elevation,tracks:trackCount,count,total};
+        }
+        const label='Build track only · '+QUOTE_FORMATTER.format(total);
+        if(button.textContent!==label)button.textContent=label;
+    }
+}
+function bindTrackOnlyCheckout(button:TrackOnlyButton){
+    let pressed:TrackOnlyOffer|null|undefined;
+    button.onpointerdown=event=>{pressed=event.isTrusted?button.trackOnlyOffer??null:null;};
+    button.onpointercancel=()=>{pressed=null;};
+    button.onkeydown=event=>{
+        if(event.key!=='Enter'&&event.key!==' ')return;
+        if(event.repeat){event.preventDefault();return;}
+        pressed=event.isTrusted?button.trackOnlyOffer??null:null;
+    };
+    button.onclick=event=>{
+        const offer=button.trackOnlyOffer;
+        const fresh=pressed===offer||(pressed===undefined&&event.detail===0);
+        pressed=undefined;
+        if(offer&&fresh)handleFinishLineClick(event,offer);
+    };
+}
 function closedStationTrackHint(coordinates:number[][]){
     const first=coordinates[0],last=coordinates.at(-1);
     if(!first||!last||first[0]!==last[0]||first[1]!==last[1]||CAREER_MODE||RUSH_MODE||ARL_MODE||!map?.getSource('stations'))return '';
@@ -545,7 +610,12 @@ function updateCostDisplay() {
         ...(review.conflicts.length?[review.conflicts.length+' mapped building exposures. Fees are game estimates; foundation depth unknown.']:[])
     ].slice(0,7).join(' '):'';
     const layoutCapped=mode==='draw-track'&&trackLayoutAtLimit()&&!RUSH_MODE&&!ARL_MODE;
-    const blockedFinish=layoutCapped||guidance.reason!=='ready';
+    const guided=hasLine&&map?.getSource?.('stations')&&alignment.coordinates.length>=2&&!alignment.problems.length
+        ?mapHint?.firstTrackCheckout?.count(alignment.coordinates)??null:null;
+    const needsStops=guided!==null&&guided<2;
+    const priced=guidance.reason==='ready'&&!layoutCapped;
+    const blockedFinish=!priced||needsStops;
+    mapHint?.firstTrackCheckout?.render(alignment,priced&&needsStops?guided:null,q.total);
     if(finishLineBtn)finishLineBtn.disabled=blockedFinish;
     if(quickFinish)quickFinish.disabled=blockedFinish;
     if(mode==='draw-track'){
@@ -558,8 +628,13 @@ function updateCostDisplay() {
             instructions+=' 500-point limit. Undo to add more.';
         }
         if(layoutCapped)instructions=TRACK_LAYOUT_CAP_HINT+(instructions?' '+instructions.trimStart():'');
-        else if(guidance.reason==='ready'){
-            const stops=map?.getSource?.('stations')&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&moveDraftHandle<0&&drawingLinePoints.length<500
+        else if(priced&&needsStops){
+            const task=guided===0?'0 connected stops. Snap to two stations.':'1 connected stop. Snap to another station.';
+            instructions=(moveDraftHandle>=0?'Tap the new position for handle '+(moveDraftHandle+1)+'. ':'')+
+                task+' Build track only pays for rail but creates no train service.';
+        }else if(guidance.reason==='ready'){
+            if(guided!==null)instructions+=' '+guided+' connected stops.';
+            const stops=guided===null&&map?.getSource?.('stations')&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&moveDraftHandle<0&&drawingLinePoints.length<500
                 ?connectedStopCount(stations.features,{geometry:{coordinates:alignment.coordinates}}):null;
             instructions+=stops===0||stops===1
                 ?' This track connects '+(stops===0?'no stops':'one stop')+'. Trains need two stops on this track.'
@@ -598,8 +673,35 @@ function updateCareerTrackSwitchNote(){
     }
     renderCityCareerTrackNote?.(message);
 }
-function storeLayout():SaveOutcome {
+function captureArlReplaySavePlan(route:Feature<LineString>):ArlReplaySavePlan{
+    return {worker:simulationWorker,writer:draftWriteGuard,revision:simulationRevision,route,
+        fleet:fleetSize(route.properties.fleet),interval:departureInterval(route.properties.interval)};
+}
+
+function ownsArlReplaySavePlan(plan:ArlReplaySavePlan){
+    return ARL_MODE&&arlState.done&&!isPlaying&&!ordinaryResetComplete&&simulationProgress.simTime===ARL_DRAIN_END&&
+        plan.worker===simulationWorker&&plan.writer===draftWriteGuard&&plan.revision===simulationRevision&&
+        lines.features.length===1&&lines.features[0]===plan.route&&fleetSize(plan.route.properties.fleet)===plan.fleet&&
+        departureInterval(plan.route.properties.interval)===plan.interval;
+}
+
+function endedArlFleetMessage(line:Feature<LineString>,hasTimetable:boolean){
+    const failure=draftStatus?.arlReplaySaveFailure;
+    if(failure?.route===line&&ownsArlReplaySavePlan(failure)){
+        return 'Replay same morning uses these settings in this tab. '+(failure.outcome==='updated-elsewhere'
+            ?'Another tab updated the save, so these settings weren’t saved.'
+            :'These settings weren’t saved. Keep this tab open.');
+    }
+    return hasTimetable?'Assigned trains and departures apply when you choose Replay same morning.':
+        'Assigned trains apply when you choose Replay same morning.';
+}
+
+function storeLayout(nextArlPlan?:ArlReplaySavePlan):SaveOutcome {
     if (!draftStatus||suppressSave)return 'skipped';
+    const status=draftStatus,oldArlFailure=status.arlReplaySaveFailure;
+    const requested=nextArlPlan??oldArlFailure;
+    const arlPlan=requested&&ownsArlReplaySavePlan(requested)?requested:undefined;
+    let arlOutcome:'saved'|'updated-elsewhere'|'unavailable'|undefined;
     const unsavedCareerTracks=draftStatus.unsavedCareerTracks;
     // Retain the normal autosave throttle even when this tab cannot write.
     lastProgressSave=Date.now();
@@ -607,6 +709,7 @@ function storeLayout():SaveOutcome {
         const result=draftWriteGuard?.save(()=>({lines:lines.features,stations:stations.features}),
             RUSH_MODE?rushOpeningProgress(rushCapitalBudget):simulationProgress);
         if(result?.kind==='conflict'){
+            arlOutcome='updated-elsewhere';
             draftStatus.textContent=manualSaveMessage('updated-elsewhere',0);
             if(draftStatus.ownerDocument?.getElementById('metro-starter-save'))showStarterSaveReceipt('updated-elsewhere',false);
             try{draftStatus.reflectTrackFinishSave?.('updated-elsewhere');}catch{}
@@ -618,9 +721,11 @@ function storeLayout():SaveOutcome {
             return 'too-large';
         }
         if(result?.kind!=='saved'){
+            arlOutcome='unavailable';
             draftStatus.textContent=manualSaveMessage('unavailable',0);
             return 'unavailable';
         }
+        arlOutcome='saved';
         if(unsavedCareerTracks&&unsavedCareerTracks===draftStatus.unsavedCareerTracks)delete draftStatus.unsavedCareerTracks;
         lastSavedTimestamp=result.savedAt;
         savedMinute=Math.floor(simulationProgress.simTime/60);
@@ -644,9 +749,21 @@ function storeLayout():SaveOutcome {
         try{draftStatus.reflectTrackFinishSave?.('saved');}catch{}
         return 'saved';
     }catch{
+        arlOutcome??='unavailable';
         draftStatus.textContent=manualSaveMessage('unavailable',0);
         return 'unavailable';
     }finally{
+        // Later Save now can clear a warning only for the same successfully saved setup.
+        if(arlPlan&&arlOutcome&&(oldArlFailure||arlOutcome!=='saved')&&draftStatus===status&&
+            status.arlReplaySaveFailure===oldArlFailure&&ownsArlReplaySavePlan(arlPlan)){
+            if(arlOutcome==='saved')delete status.arlReplaySaveFailure;
+            else status.arlReplaySaveFailure={...arlPlan,outcome:arlOutcome};
+            if(!nextArlPlan&&panelOpen&&leftPanelMode==='route-details'&&selectedLineId===arlPlan.route.id){
+                const row=routeDetailsPanel?.querySelector<HTMLElement>('[data-fleet-message]');
+                const message=endedArlFleetMessage(arlPlan.route,!!currentEndedArlTimetable(arlPlan.route));
+                if(row&&row.textContent!==message)row.textContent=message;
+            }
+        }
         if(unsavedCareerTracks){try{updateCareerTrackSwitchNote();}catch{}}
     }
 }
@@ -718,6 +835,15 @@ function runManualSave(){
     const unfinished=drawingLinePoints.length>0||!!blueprintMemory.summary||
         (mode==='draw-track'&&(draftUndo.length>0||draftRedo.length>0));
     let message=manualSaveMessage(result,Number(unfinished),result==='saved'?draftStatus.textContent??undefined:undefined);
+    if(CAREER_MODE&&result!=='skipped'){
+        const pending=pendingCareerTrack??pendingCareerStop;
+        if(pending&&pending.owner===simulationWorker&&pending.baseRevision===simulationRevision){
+            const item='line' in pending?'track':'station';
+            message+=` The submitted ${item} was still awaiting confirmation`+(result==='saved'
+                ?' and wasn’t included in this save. Keep this tab open for the result.'
+                :' and wasn’t in the local layout.');
+        }
+    }
     if(result==='saved'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&pendingSandboxFare?.owner===simulationWorker&&
         pendingSandboxFare?.revision===simulationRevision){
         const chosen=pendingSandboxFare.choices.at(-1);
@@ -1265,7 +1391,7 @@ function startBlueCorridor():StarterResult {
     return {built:true};
 }
 
-function dispatchAction(action:DispatchAction){
+function dispatchAction(action:DispatchAction,exactLine?:Feature<LineString>){
     if(!map?.getSource('lines'))return;
     if(action==='run'||action==='pause'){setPlaying(action==='run');return;}
     if(action==='retry-bangkok-demand'){
@@ -1277,15 +1403,32 @@ function dispatchAction(action:DispatchAction){
         return;
     }
     if(action==='inspect'){
+        if(exactLine&&(!lines.features.includes(exactLine)||exactLine.id===undefined))return;
         setLeftPanelMode('route-details');
         const network={stations:stations.features,lines:[] as typeof lines.features};
-        const served=lines.features.find(line=>connectedTrackCount({...network,lines:[line]}));
+        const served=exactLine??lines.features.find(line=>connectedTrackCount({...network,lines:[line]}));
         if(served?.id!==undefined)setSelectedLine(Number(served.id));
         document.querySelector<HTMLElement>('#map-inspector .map-dismiss')?.focus({preventScroll:true});
         return;
     }
     if(leftPanelMode!=='construction'||!panelOpen)setLeftPanelMode('construction');
     setMode(action==='stop'?'place-station':'draw-track');
+}
+
+function completeFirstManualTrack(line:Feature<LineString>){
+    if(!dispatchGuide||CAREER_MODE||RUSH_MODE||ARL_MODE)return;
+    const worker=simulationWorker;
+    const read=()=>{
+        if(worker!==simulationWorker||ordinaryResetComplete||line.id===undefined||
+            line.properties.sharedWith!==undefined||!lines.features.includes(line))return null;
+        const stops=serviceStopPattern(line).stationsOnLine.length;
+        return stops>=2?{name:serviceName(line),stops,fleet:fleetSize(line.properties.fleet),
+            interval:departureInterval(line.properties.interval)}:null;
+    };
+    const mapReady=()=>!!map?.getSource('lines')&&!!map.getLayer('lines-main');
+    dispatchGuide.completeManualTrack({read,mapReady,inspect:()=>{
+        if(mapReady()&&read()&&uiContainer.dataset.mapReady==='true'&&mode==='none')dispatchAction('inspect',line);
+    }});
 }
 
 function ownsBangkokDemandPacket(request:unknown){
@@ -1329,11 +1472,14 @@ function renderFirstService(topologyChanged=false) {
         limited??nycLimited??(NYC_MODE&&nycDemandState==='unavailable'&&goal.stage==='service');
     const signature = JSON.stringify([goal,isPlaying,uiContainer.dataset.mapReady,passengerAccess]);
     const step=firstDispatchStep(goal,isPlaying,passengerAccess);
-    if (signature === missionSignature) return;
+    const connected=goal.stage!=='stations'&&goal.stage!=='track';
+    if (signature === missionSignature) {
+        if(topologyChanged)dispatchGuide?.update({step,progress:goal.percent,connected,stationCount:stations.features.length});
+        return;
+    }
     missionSignature = signature;
     missionMarkup.dataset.stage = goal.stage;
-    const connected=goal.stage!=='stations'&&goal.stage!=='track';
-    dispatchGuide?.update({step,progress:goal.percent,connected});
+    dispatchGuide?.update({step,progress:goal.percent,connected,stationCount:stations.features.length});
     const control=missionMarkup.querySelector<HTMLButtonElement>('[data-first-step]')!;
     control.textContent=step.button;
     control.disabled=uiContainer.dataset.mapReady!=='true';
@@ -1532,7 +1678,7 @@ function updateDrawingUIState(removeHintOnly=false) {
     if(!modeHint)return;
     const hints: Record<Mode, string> = {
         none: lines.features.length && stations.features.length >= 2
-            ? 'Add another station to grow the network, or tap Analyze to inspect a route.'
+            ? 'Add another station to grow the network, or open Service to inspect a route.'
             : 'Start with two stations, then draw a track to link them.',
         'draw-track': '',
         'place-station': stationPlacementHint(true,mode==='place-station'&&!RUSH_MODE&&!ARL_MODE&&stationsToggle?.checked===false),
@@ -1809,7 +1955,7 @@ function focusAfterRemoveControl(source:HTMLButtonElement,target:HTMLElement|nul
 }
 function renderMapActions(){
     mapActions=document.createElement('section');mapActions.className='map-actions';
-    mapActions.innerHTML=`<div class="map-hint" data-map-hint role="status"></div>
+    mapActions.innerHTML=`<div class="map-hint" id="map-track-status" data-map-hint role="status"></div>
       <div class="map-action-row" data-quick-tools>
         <a data-map-scenario href="?challenge=rush&map=simple">Rush Hour</a>
       </div>
@@ -1818,12 +1964,18 @@ function renderMapActions(){
         <span class="map-shortcuts"><kbd>Enter</kbd> Finish <kbd>Esc</kbd> Cancel</span>
         <button type="button" data-map-options aria-controls="construction-options" aria-expanded="false">Options</button>
         <button type="button" data-map-undo>Undo</button><button type="button" data-map-finish>Finish</button>
+        <button type="button" data-map-track-only aria-describedby="map-track-status" hidden disabled>Build track only</button>
       </div>
       <div class="map-action-row" data-exit-tools><button type="button" data-map-cancel>Done</button></div>`;
     mapHint=mapActions.querySelector('[data-map-hint]')!;
     mapPrice=mapActions.querySelector('[data-map-price]')!;
     quickFinish=mapActions.querySelector('[data-map-finish]')!;quickUndo=mapActions.querySelector('[data-map-undo]')!;
     quickFinish.onclick=handleFinishLineClick;quickUndo.onclick=handleUndoPointClick;
+    const trackOnly=mapActions.querySelector<TrackOnlyButton>('[data-map-track-only]');
+    if(trackOnly){
+        mapHint.firstTrackCheckout={count:guidedTrackStopCount,render:renderTrackOnlyOffer};
+        bindTrackOnlyCheckout(trackOnly);
+    }
     if(CAREER_MODE)bindCareerTrackFinishKeys(quickFinish);
     mapActions.querySelector<HTMLButtonElement>('[data-map-options]')!.onclick=()=>{
         showPanel(true);
@@ -1857,6 +2009,14 @@ function renderMapActions(){
         setMode(target);
     });
     uiContainer.appendChild(mapActions);
+}
+
+function openJourneyFromDock(){
+    // Returning to the drawer must not leave an invisible map pick armed.
+    if(map&&!ARL_MODE&&!RUSH_MODE&&!panelOpen&&leftPanelMode==='journey-planner'&&(mode==='set-origin'||mode==='set-destination')){
+        setMode('none');showPanel(true,true);return;
+    }
+    setLeftPanelMode('journey-planner');
 }
 
 function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
@@ -1904,6 +2064,7 @@ function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
 }
 
 function setMode(newMode: Mode,intent:'workspace'|'resume'|'paid-track'|'normal'='normal') {
+    if(RUSH_MODE&&rushResetErased)return;
     if (!map) return;
     if(ARL_MODE&&['place-station','draw-track','delete'].includes(newMode))return;
     if(newMode==='draw-track'&&intent!=='resume'&&blueprintMemory.summary){
@@ -2012,12 +2173,20 @@ function bindCareerTrackFinishKeys(button:HTMLButtonElement){
     button.onblur=()=>{careerFinishSpace.delete(button);};
 }
 
-function handleFinishLineClick(event?:MouseEvent) {
+function handleFinishLineClick(event?:MouseEvent,trackOnly?:TrackOnlyOffer) {
+    if(RUSH_MODE&&rushResetErased)return;
     if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(CAREER_MODE&&pendingCareerTrack)return;
     if (drawingLinePoints.length < 2) return;
     const source=event?.currentTarget;
-    if(source&&source!==quickFinish&&source!==finishLineBtn)return;
+    const trackOnlyButton=trackOnly?source as TrackOnlyButton:null;
+    const ownsTrackOnly=()=>!!trackOnly&&!!trackOnlyButton&&event?.isTrusted===true&&trackOnlyButton.isConnected&&
+        !trackOnlyButton.hidden&&!trackOnlyButton.disabled&&trackOnlyButton.trackOnlyOffer===trackOnly&&
+        document.querySelector(panelOpen?'[data-build-track-only]':'[data-map-track-only]')===trackOnlyButton&&
+        visibleLayerControl(trackOnlyButton)&&getComputedStyle(trackOnlyButton).visibility==='visible'&&
+        !document.querySelector('dialog[open],.modal-backdrop[style*="flex"],#network-layers.open:not([inert],[hidden])')&&
+        currentTrackOnlyOffer(trackOnly);
+    if(trackOnly?!ownsTrackOnly():source&&source!==quickFinish&&source!==finishLineBtn)return;
     if(trackLayoutAtLimit()){
         if(RUSH_MODE||ARL_MODE||mode!=='draw-track'){
             modeHint.textContent='Layout limit reached. Remove something before building.';
@@ -2047,7 +2216,13 @@ function handleFinishLineClick(event?:MouseEvent) {
     const cost=q.total;
     if (cost > simulationProgress.budget) { modeHint.textContent = 'This blueprint exceeds your budget. Shorten it or change the method.'; return; }
     if(!checkoutReady()){waitForMap();return;}
-    const focusedFinish=source===document.activeElement&&(source===quickFinish||source===finishLineBtn);
+    const called=mapHint?.firstTrackCheckout?.count(alignment.coordinates)??null;
+    if(trackOnly){
+        if(!ownsTrackOnly()||called===null||called>=2||called!==trackOnly.count||
+            trackOnly.alignment!==alignment||trackOnly.total!==cost){updateCostDisplay();return;}
+        trackOnlyButton!.trackOnlyOffer=undefined;
+    }else if(called!==null&&called<2){updateCostDisplay();return;}
+    const focusedFinish=source===document.activeElement&&(!!trackOnlyButton||source===quickFinish||source===finishLineBtn);
     const finishView=mapHint?.isConnected&&mode==='draw-track'&&leftPanelMode==='construction'&&!panelOpen&&
         !CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&mapActions?.contains(mapHint)&&uiContainer.dataset.mapReady==='true'&&
         matchMedia('(max-width:700px)').matches
@@ -2081,6 +2256,7 @@ function handleFinishLineClick(event?:MouseEvent) {
     
     const saved=updateSimulationNetwork(true,true);
     setMode('none');
+    completeFirstManualTrack(newLine);
     if(finishView?.linesSource&&(saved==='unavailable'||saved==='updated-elsewhere'||saved==='too-large')){
         const {hint,scene,linesSource,revision}=finishView;
         const owns=()=>scene===map&&map?.getSource('lines')===linesSource&&simulationRevision===revision+1&&
@@ -2273,6 +2449,7 @@ function addPlaybackControls(hud:HTMLElement){
 }
 
 function setPlaying(play: boolean,arlStart?:{event:MouseEvent|KeyboardEvent;control:HTMLButtonElement}) {
+    if(RUSH_MODE&&rushResetErased)return;
     if (play && ((RUSH_MODE&&rushState.done)||(ARL_MODE&&arlState.done))) return;
     if (play && !connectedTrackCount({lines:lines.features,stations:stations.features})) {
         setLeftPanelMode('construction');
@@ -2811,6 +2988,7 @@ function onMapMouseMove(e: any) {
 
 
 function onMapClick(e: any) {
+    if(RUSH_MODE&&rushResetErased)return;
     pendingDemandTap=null;
     if (!map?.getLayer('lines-main')) return;
     const clickedPoint = [e.lngLat.lng, e.lngLat.lat];
@@ -3493,6 +3671,7 @@ function escapeHtml(text: unknown): string {
 }
 
 function changeFleet(line:Feature<LineString>,delta:number,ownedReplaySetup=false){
+    if(RUSH_MODE&&rushResetErased)return;
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
     const current=fleetSize(line.properties.fleet),count=current+delta;
@@ -3503,7 +3682,7 @@ function changeFleet(line:Feature<LineString>,delta:number,ownedReplaySetup=fals
             lines.features.length!==1||lines.features[0]!==line||connectedStopCount(stations.features,line)<2)return;
         // Replay rebuilds from this saved setup; the completed worker stays an observation of the old run.
         line.properties.fleet=count;
-        storeLayout();renderRouteDetailsPanel();
+        storeLayout(captureArlReplaySavePlan(line));renderRouteDetailsPanel();
         return;
     }
     const sandbox=!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE;
@@ -3943,13 +4122,14 @@ function resetRushChallenge(report=showErrorBanner,complete=()=>{}){
 
     // A denied or delayed reload must not bring either erased record back from this tab.
     rushResetErased=true;
+    ordinaryResetComplete=true;
     suppressSave=true;
     complete();
     try{window.location.reload();}catch{/* Keep the erased receipt and outgoing writes suppressed. */}
 }
 
 function openRushReset(){
-    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||(suppressSave&&!rushResetErased)||document.getElementById('rush-reset-confirmation'))return;
+    if(!RUSH_MODE||DRAFT_KEY!==RUSH_DRAFT_KEY||suppressSave||document.getElementById('rush-reset-confirmation'))return;
     const openedGuard=draftWriteGuard,openedComparison=rushBaselineObserved;
     const dialog=document.createElement('dialog');
     dialog.id='rush-reset-confirmation';
@@ -3966,16 +4146,38 @@ function openRushReset(){
     const confirm=dialog.querySelector<HTMLButtonElement>('[data-reset-confirm]')!;
     const error=dialog.querySelector<HTMLElement>('[data-reset-error]')!;
     const report=(message:string)=>{error.textContent=message;error.hidden=false;};
+    let recovery:HTMLElement|undefined,reload:HTMLButtonElement|undefined,mapSurface:HTMLElement|null=null;
     const showErased=()=>{
         const owned=document.activeElement===confirm;
+        uiContainer.inert=true;
+        mapSurface=document.getElementById('map');
+        if(mapSurface)mapSurface.inert=true;
+        recovery=document.createElement('section');
+        recovery.id='ordinary-reset-recovery';recovery.hidden=true;
+        recovery.setAttribute('aria-labelledby','rush-reset-recovery-title');
+        const content=document.createElement('div'),title=document.createElement('h2'),instruction=document.createElement('p');
+        title.id='rush-reset-recovery-title';title.textContent='Rush Hour setup erased.';
+        instruction.setAttribute('role','status');instruction.textContent='Reload the page to start fresh.';
+        reload=document.createElement('button');reload.type='button';reload.textContent='Reload Rush Hour';
+        reload.onclick=event=>{
+            if(!event?.isTrusted||event.currentTarget!==reload||!rushResetErased)return;
+            try{window.location.reload();}catch{instruction.textContent='Reload was blocked. Reload this tab using your browser.';}
+        };
+        content.append(title,instruction,reload);recovery.append(content);document.body.append(recovery);
         confirm.disabled=true;
         cancel.textContent='Close';
         report('Rush Hour setup and first-run comparison were erased. Reload the page to start fresh.');
         if(owned)cancel.focus();
     };
-    if(rushResetErased)showErased();
     cancel.onclick=()=>dialog.close();
-    dialog.onclose=()=>dialog.remove();
+    dialog.onclose=()=>{
+        dialog.remove();
+        if(!recovery||!reload)return;
+        recovery.hidden=false;
+        const active=document.activeElement;
+        if(!active||active===document.body||dialog.contains(active)||uiContainer.contains(active)||mapSurface?.contains(active))
+            reload.focus({preventScroll:true});
+    };
     confirm.onclick=event=>{
         if(!dialog.open||suppressSave||!event.isTrusted||event.currentTarget!==confirm)return;
         if(openedGuard!==draftWriteGuard||openedComparison!==rushBaselineObserved){
@@ -4103,6 +4305,7 @@ function renderRushEntry(){
     };
     const rushRunButton=rushCard.querySelector<HTMLButtonElement>('[data-rush-run]')!;
     rushRunButton.onclick=event=>{
+        if(rushResetErased)return;
         if(rushState.done){prepareRush(true);rushCard?.querySelector<HTMLElement>('[data-rush-title]')?.focus();return;}
         const handoff=event?.isTrusted&&event.detail===0&&event.currentTarget===rushRunButton&&document.activeElement===rushRunButton&&
             panelOpen&&leftPanelMode==='construction'&&!isPlaying&&visibleLayerControl(rushRunButton)&&getComputedStyle(rushRunButton).visibility==='visible';
@@ -4113,7 +4316,7 @@ function renderRushEntry(){
             pauseBtn.focus({preventScroll:true});
     };
     rushCard.querySelector<HTMLButtonElement>('[data-rush-try]')!.onclick=()=>{
-        if(!rushState.done||rushClosingBudget===null)return;
+        if(rushResetErased||!rushState.done||rushClosingBudget===null)return;
         const coach=adviseRush(rushState,rushPlan,rushOperations);
         const line=rushChallengeLine(lines.features);
         if(coach.kind!=='fleet'&&coach.kind!=='economy')return;
@@ -4140,6 +4343,7 @@ function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
+    if(RUSH_MODE&&rushResetErased)return;
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!isPersistableExpressParentId(line.id))return;
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
@@ -4157,6 +4361,7 @@ function createExpress(line:Feature<LineString>){
     setSelectedLine(id);
 }
 function removeExpress(line:Feature<LineString>){
+    if(RUSH_MODE&&rushResetErased)return;
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(!line.properties.sharedWith)return;
     const owned=lines.features.includes(line);
@@ -4167,6 +4372,7 @@ function removeExpress(line:Feature<LineString>){
     setSelectedLine(line.properties.sharedWith);
 }
 function changeInterval(line:Feature<LineString>,value:number,ownedReplaySetup=false){
+    if(RUSH_MODE&&rushResetErased)return;
     if(CAREER_MODE&&(pendingCareerStop||pendingCareerTrack)){showErrorBanner(pendingCareerStop?CAREER_STOP_PENDING:CAREER_TRACK_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
@@ -4175,7 +4381,7 @@ function changeInterval(line:Feature<LineString>,value:number,ownedReplaySetup=f
         if(!ownedReplaySetup||ordinaryResetComplete||isPlaying||line.id!==selectedLineId||
             interval!==value||!changed||!currentEndedArlTimetable(line))return;
         line.properties.interval=interval;
-        storeLayout();renderRouteDetailsPanel();
+        storeLayout(captureArlReplaySavePlan(line));renderRouteDetailsPanel();
         return;
     }
     if(changed)estimateFare=emptyFareComparison();
@@ -4584,8 +4790,7 @@ function renderRouteDetailsPanel() {
     const rushRemovalNotice=RUSH_MODE&&activeLine&&!rushSetupLocked&&count>1
         ?`Removing a train doesn’t refund its purchase. Adding one again costs ${formatCurrency(TRAIN_PURCHASE)}.`:'';
     const endedReplay=ARL_MODE&&arlState.done,archived=endedReplay?currentEndedArlTimetable(line):null;
-    setText('[data-fleet-message]', endedReplay?(archived?'Assigned trains and departures apply when you choose Replay same morning.':
-        'Assigned trains apply when you choose Replay same morning.'):
+    setText('[data-fleet-message]', endedReplay?endedArlFleetMessage(line,!!archived):
         [rushSetupNotice,rushRemovalNotice,fleetNotice].filter(Boolean).join(' '));
     const interval=departureInterval(line.properties.interval);
     const servicePicker=container.querySelector<HTMLSelectElement>('select[aria-label="Departure interval"]')!;
@@ -5268,7 +5473,7 @@ function renderUI() {
     leftPanelContainer.appendChild(constructionPanel);
     
     constructionPanel.innerHTML = RUSH_MODE||ARL_MODE?'':`<h3>Construction</h3>`;
-    renderRushEntry();
+    if(RUSH_MODE||ARL_MODE||CAREER_MODE)renderRushEntry();
     if(!RUSH_MODE)constructionPanel.insertAdjacentHTML('beforeend','<div class="ledger-inline">Available budget <strong data-ledger-budget>'+formatBudget(simulationProgress.budget)+'</strong></div>');
     missionMarkup = document.createElement('div');
     missionMarkup.className = 'mission-card';
@@ -5276,6 +5481,7 @@ function renderUI() {
     practiceButton = missionMarkup.querySelector('.practice-button');
     practiceButton.addEventListener('click', togglePracticeSites);
     if(!RUSH_MODE&&!ARL_MODE)constructionPanel.appendChild(missionMarkup);
+    if(!RUSH_MODE&&!ARL_MODE&&!CAREER_MODE)renderRushEntry();
     const runDemoFromBuild=(event:MouseEvent,button:HTMLButtonElement,express=false)=>{
         const owns=!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='construction'&&
             matchMedia('(max-width:700px)').matches&&event?.isTrusted&&event.detail===0&&event.currentTarget===button&&
@@ -5324,6 +5530,7 @@ function renderUI() {
     if(!RUSH_MODE&&!ARL_MODE)renderCityLaunch();
     modeHint = document.createElement('p');
     modeHint.className = 'mode-hint';
+    modeHint.id='build-track-status';
     modeHint.setAttribute('role','status');
     if(RUSH_MODE||ARL_MODE)constructionPanel.appendChild(modeHint);
     const constructionTools = document.createElement('div');
@@ -5455,7 +5662,8 @@ function renderUI() {
     costDisplay = document.createElement('span');
     costContainer.classList.add('construction-quote');
     costContainer.appendChild(costDisplay);
-    costContainer.insertAdjacentHTML('beforeend','<small data-site-breakdown></small><small data-site-survey></small><small data-alignment-review></small>');
+    costContainer.insertAdjacentHTML('beforeend','<small data-site-breakdown></small><small data-site-survey></small><small data-alignment-review></small><small id="build-track-only-warning" hidden></small><button type="button" data-build-track-only aria-describedby="build-track-only-warning" hidden disabled>Build track only</button>');
+    bindTrackOnlyCheckout(costContainer.querySelector<TrackOnlyButton>('[data-build-track-only]')!);
     constructionOptions.appendChild(costContainer);
     
     constructionOptions.insertAdjacentHTML('beforeend', `
@@ -5787,7 +5995,7 @@ function renderUI() {
     createAboutPanel();
     updateApiBanner();
     renderMapActions();
-    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:()=>setLeftPanelMode('journey-planner'),hasUnfinishedTrack:cityHasUnfinishedTrack,
+    dispatchGuide=installAtlasConsole({parent:uiContainer,challenge:RUSH_MODE||ARL_MODE||CAREER_MODE,modeName:ARL_MODE?'Historical replay':RUSH_MODE?'Rush hour':CAREER_MODE?'Career':'Sandbox',openBuild:()=>setLeftPanelMode('construction'),openTrip:openJourneyFromDock,hasUnfinishedTrack:cityHasUnfinishedTrack,
         attachCareerTrackSaveNote:CAREER_MODE?render=>{renderCityCareerTrackNote=render;updateCareerTrackSwitchNote();return updateCareerTrackSwitchNote;}:undefined,buildStarter:()=>NYC_MODE?startNewYork():startBlueCorridor(),starterLoading:()=>nycDemandState==='unavailable'?'Commute data unavailable. You can still build your own network.':'Loading New York commute data…',firstAction:dispatchAction,starterCost:formatCurrency(NYC_MODE?NYC_CORRIDOR_COST:BLUE_CORRIDOR_COST),preview:setStarterPreview,primary:NYC_MODE?demoButton:blueCorridorButton});
     setLeftPanelMode('construction');
     showPanel(RUSH_MODE);

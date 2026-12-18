@@ -73,7 +73,15 @@ async function run(mode){
         get isConnected(){return !this.parent||this.parent.nodes.get(this.name)===this&&this.parent.isConnected;}
         set textContent(value){this.text=value;this.textWrites=(this.textWrites??0)+1;}
         get textContent(){return this.text;}
+        getAttribute(key){return this.attrs[key]??null;}
         setAttribute(key,val){this.attrs[key]=val;}
+        before(node){
+            const p=this.parent;if(!p||node===this)return;
+            node.remove();node.parent=p;
+            const ordered=new Map();
+            for(const [k,child] of p.nodes){if(child===this)ordered.set(node.name,node);ordered.set(k,child);}
+            p.nodes=ordered;
+        }
         removeAttribute(k){delete this.attrs[k];}
         focus(){active=this;focusCalls.push(this.name);}
         contains(node){return this===node||[...this.nodes.values()].some(n=>n.contains(node));}
@@ -86,9 +94,13 @@ async function run(mode){
         get visible(){return !this.hidden&&!this.inert&&(!this.parent||this.parent.visible);}
         set innerHTML(markup){
             if(!markup.includes('data-briefing'))return;
+            const workflow=this.child('[data-workflow-stage]');
+            workflow.dataset.workflowContext='intro';
+            for(const k of ['stations','track','line'])workflow.child('[data-stage="'+k+'"]');
+            workflow.child('[data-workflow-prompt]');
             const briefing=this.child('[data-briefing]'),display=this.child('[data-dispatch]');
             for(const k of ['[data-commission]','[data-manual]','#first-briefing-status'])briefing.child(k);
-            for(const k of ['[data-dispatch-title]','[data-dispatch-detail]','progress','[data-next]','[data-inspect]'])display.child(k);
+            for(const k of ['[data-dispatch-title]','[data-dispatch-save]','[data-dispatch-detail]','[data-dispatch-line]','progress','[data-next]','[data-inspect]'])display.child(k);
             this.child('[data-dismiss]');
         }
     }
