@@ -279,7 +279,7 @@ async function run(mode){
         if(demo!=='healthy'){
             if(demo==='manual-draft'){
                 ctx.blueprintMemory.summary={points:2};
-                ctx.pendingSandboxFare={revision:after.revision,choices:[60]};
+                ctx.pendingSandboxFare={owner:ctx.simulationWorker,revision:after.revision,choices:[60]};
             }
             if(!['transient','focused','manual-later-peer'].includes(demo))ctx.runManualSave();
             assert.equal(manualNotice(),null);

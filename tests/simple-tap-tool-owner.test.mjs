@@ -87,6 +87,8 @@ function fixture(city='bangkok',{width=1120,height=680,pointerType='mouse',showS
     return {p,key,cameraKey,pointer,ctx,start,canvas,stations,packets,writes,plans,resize,flush,frames,window,frame,paintArcs};
 }
 const expectedCharge={type:'BUILD_INFRASTRUCTURE',payload:{cost:25e6}};
+// The existing paid Station action also tags the exact newly allocated ID for the same UPDATE.
+const expectedPaidStationUpdate=[[true,true,undefined,false,false,undefined,20]];
 function unchanged(f){
     assert.equal(f.stations.features.length,6);assert.equal(f.p.budget(),5e9);
     assert.deepEqual(f.packets,[]);assert.deepEqual(f.writes,[]);
@@ -94,7 +96,7 @@ function unchanged(f){
 function oneStation(f){
     assert.equal(f.stations.features.length,7);assert.equal(f.p.budget(),4_975_000_000);
     assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),f.start);
-    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
 }
 
 for(const city of ['bangkok','new-york'])test(`${city}: a held Inspect press cannot place a $25M stop after the actual S shortcut`,()=>{
@@ -223,7 +225,7 @@ for(const [city,width,pointerType] of [['bangkok',390,'touch'],['new-york',1120,
             f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
             assert.equal(f.stations.features.length,7);assert.equal(f.p.budget(),4_975_000_000);
             assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),after);
-            assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+            assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
         });
     }
 }
@@ -244,7 +246,7 @@ test('no effective keyboard movement keeps the original press valid, including r
         f.pointer('pointerup',x,y);
         assert.ok(metroDistance(f,f.stations.features.at(-1).geometry.coordinates,p)<.001);
         assert.equal(f.stations.features.length,7);
-        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
     }
 });
 
@@ -301,7 +303,7 @@ for(const [city,width,height,pointerType,name] of [
         f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
         assert.equal(f.stations.features.length,7);
         assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),future);
-        assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
     }
 });
 
@@ -314,7 +316,7 @@ test('returning to the displayed pose before paint and a DPR-only paint keep a g
     const x=237,y=327,expected=tapPosition(f,x,y);assert.equal(f.frames.length,1);
     f.pointer('pointerdown',x,y);f.pointer('pointerup',x,y);
     assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),expected);
-    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
 });
 
 test('an unpainted keyboard movement does not stop ordinary drag or pinch capture',()=>{
@@ -382,7 +384,7 @@ for(const [city,width,height,name] of physicalCities)for(const gesture of ['pan'
             tap(old);
             assert.equal(f.stations.features.length,7);
             assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),ground);
-            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
         }
     });
 }
@@ -413,7 +415,7 @@ for(const [city,width,height] of physicalCities)test(city+' retains fresh taps a
         e('pointerdown',next,4);e('pointerup',next,4);
         assert.equal(f.stations.features.length,7,gesture);
         assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),expected);
-        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
     }
 });
 
@@ -433,7 +435,7 @@ for(const [city,width,height] of physicalCities)test(city+' a real one-pixel net
     f.flush();const correct=tapPosition(f,tap.x,tap.y);
     e('pointerdown',tap,4);e('pointerup',tap,4);
     assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),correct);
-    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+    assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
 });
 
 
@@ -473,7 +475,7 @@ for(const [city,width,pointerType,name] of [
             tap(map.project(stop.geometry.coordinates));unchanged(f);
             tap(old);assert.equal(f.stations.features.length,7);
             assert.deepEqual(copy(f.stations.features.at(-1).geometry.coordinates),copy(expected));
-            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+            assert.equal(f.p.budget(),4_975_000_000);assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
         }
     });
 }
@@ -488,7 +490,7 @@ test('a no-op north reset or clamped visible zoom does not disarm an ordinary pe
         f.pointer('pointerdown',x,y);cameraButton(f,label);f.pointer('pointerup',x,y);
         assert.equal(f.stations.features.length,7);
         assert.ok(metroDistance(f,f.stations.features.at(-1).geometry.coordinates,expected)<.0001);
-        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,[[true,true]]);
+        assert.deepEqual(f.packets,[expectedCharge]);assert.deepEqual(f.writes,expectedPaidStationUpdate);
     }
 });
 

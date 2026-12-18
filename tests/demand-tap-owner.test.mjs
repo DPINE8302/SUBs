@@ -9,18 +9,31 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 import {CityCamera} from '../city-camera.ts';
 import {editTrackDraft} from '../track-blueprint.ts';
+import {BMA_POPULATION_SOURCE,POPULATION_YEAR} from '../bangkok-population.ts';
+import {visibleLayerControl} from '../layers-focus.ts';
 
 const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
 const app=read('index.tsx'),ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const body=name=>{const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(fn,name);return fn.getText();};
-const controller=ts.transpile(['nearestBuildStation','inspectMapHit','onMapClick','requestCohort'].map(body).join('\n'),{target:ts.ScriptTarget.ES2022});
+const workerReply=app.indexOf("} else if (type === 'DEMAND_DETAILS_RESULT') {");
+const replyStart=app.indexOf('{',workerReply)+1,replyEnd=app.indexOf('\n        }',replyStart);
+assert.ok(workerReply>=0&&replyEnd>replyStart);
+const controller=ts.transpile([
+    ...['nearestBuildStation','inspectMapHit','onMapClick','requestCohort','renderDemandDetailsPanel','receiveBangkokDemandDetails',
+        'escapeHtml','formatNumber','showPanel'].map(body),visibleLayerControl.toString(),
+    'function receiveMapDemand(payload,owner=simulationWorker){'+app.slice(replyStart,replyEnd)+'}',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
 const phra=[100.50369,13.747482],rak=[100.52898,13.723084],brooklyn=[-73.9303436,40.7171351];
+const demandPacket=(coords,request,sampleCoords)=>({type:'GET_DEMAND_DETAILS',payload:{coords,request,...(sampleCoords?{sampleCoords}:{})}});
 
 function fixture({nyc=false,open=false,workspace='construction',send=()=>{},sample,compact=false}={}){
     const CITY=CITY_PROFILES[nyc?'new-york':'bangkok'],network=nyc?nycCorridorLayout():blueCorridorLayout(),camera=new CityCamera();
     camera.update(CITY.center,CITY.scale,CITY.longitudeScale,0,0,390,740);
     const query=[],frames=[],history=[],packets=[],sampled=[];
-    const source={data:[]},demandDetailsPanel={innerHTML:'unchanged'};
+    const source={data:[]},leftPanelContainer={hidden:!open,inert:!open,querySelector:()=>null};
+    const demandDetailsPanel={innerHTML:'unchanged',isConnected:true,visibility:'visible',
+        getClientRects(){return leftPanelContainer.hidden||this.hidden?[]:[{width:390,height:320}];},
+        closest(){return leftPanelContainer.inert||this.inert?leftPanelContainer:null;}};
     let tapped,owner;
     const overlay={dialog:false,layers:false,layersInert:false};
     function surface(){
@@ -35,6 +48,10 @@ function fixture({nyc=false,open=false,workspace='construction',send=()=>{},samp
             }};
     }
     const ctx={map:owner=surface(),mode:'none',panelOpen:open,leftPanelMode:workspace,pendingDemandTap:null,
+        bangkokDemandSequence:0,pendingBangkokDemand:null,ordinaryResetComplete:false,
+        BMA_POPULATION_SOURCE,POPULATION_YEAR,HTMLButtonElement:class{},leftPanelContainer,
+        getComputedStyle:node=>({visibility:node.visibility}),uiContainer:null,constructionBtn:null,
+        eraseCohortOverlay(){},updateDraftOptionsToggle(){},watchInspector(){},updateRidershipVisibility(){},closeMapLayers(){},
         selectedDemandPointCoords:open?[-74,40.7]:null,selectedStationId:null,selectedLineId:null,
         NYC_MODE:nyc,cohortOverlayActive:nyc&&open,cohortRequest:20,cohortRequestRevision:undefined,simulationRevision:1,demandDetailsPanel,
         tracksToggle:{checked:false},stationsToggle:{checked:false},demandToggle:{checked:true},
@@ -46,8 +63,8 @@ function fixture({nyc=false,open=false,workspace='construction',send=()=>{},samp
             return null;
         }},
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,refreshDraftEditor(){history.push('draft-edited');},
-        setLeftPanelMode(next){history.push(next);ctx.leftPanelMode=next;ctx.panelOpen=true;},
-        showPanel(value){ctx.panelOpen=value;},requestAnimationFrame:fn=>frames.push(fn),
+        setLeftPanelMode(next){history.push(next);ctx.leftPanelMode=next;ctx.showPanel(true);},
+        requestAnimationFrame:fn=>frames.push(fn),
         simulationWorker:{postMessage(msg){const record=JSON.parse(JSON.stringify(msg));packets.push(record);send(record);}}};
     vm.runInNewContext(controller,ctx);
     function tap(coords){tapped=coords;const point=camera.project(coords);ctx.onMapClick({point,lngLat:{lng:coords[0],lat:coords[1]}});}
@@ -83,7 +100,7 @@ test('a deferred Bangkok Demand tap cannot reclaim a changed map, source, worksp
 test('only the latest tap owns the deferred opening; even a newer unhandled tap invalidates a pending one',()=>{
     const two=fixture();two.tap(phra);two.tap(rak);
     assert.equal(two.frames.length,2);two.flush();
-    assert.deepEqual(two.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:rak}}]);
+    assert.deepEqual(two.packets,[demandPacket(rak,1)]);
     assert.deepEqual(two.history,['demand-details']);
     const transient=fixture();transient.tap(phra);
     const getLayer=transient.owner.getLayer;
@@ -133,12 +150,12 @@ test('stable Bangkok tap and active NYC cohort keep using the exact local mapped
     assert.equal(bkk.data.footprints.length,6177);
     const first=fixture({send:bkk.send,sample:p=>bkk.grid.find(f=>f.geometry.coordinates[0]===p[0]&&f.geometry.coordinates[1]===p[1])?.geometry.coordinates});
     first.tap(phra);const oldPoint=first.ctx.selectedDemandPointCoords;assert.equal(oldPoint,null);first.flush();
-    assert.deepEqual(first.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:phra,sampleCoords:phra}}]);
+    assert.deepEqual(first.packets,[demandPacket(phra,1,phra)]);
     const detail=bkk.packets.get('DEMAND_DETAILS_RESULT');
     assert.equal(detail.district.name,'Phra Nakhon');assert.equal(detail.hourlyDistribution.reduce((a,b)=>a+b,0),131);
     assert.deepEqual(Array.from(first.ctx.selectedDemandPointCoords),phra);
     first.tap(phra);first.tap(rak);first.flush();
-    assert.deepEqual(first.packets.at(-1),{type:'GET_DEMAND_DETAILS',payload:{coords:rak,sampleCoords:rak}});
+    assert.deepEqual(first.packets.at(-1),demandPacket(rak,2,rak));
     assert.equal(first.packets.length,2);assert.equal(bkk.packets.get('DEMAND_DETAILS_RESULT').district.name,'Bang Rak');
     const nyc=await packagedWorker('new-york',nycCorridorLayout());assert.equal(nyc.data.jobs,124492);assert.equal(nyc.grid.length,151);
     const existing=fixture({nyc:true,open:true,workspace:'demand-details',send:nyc.send,
@@ -162,12 +179,12 @@ test('a plotted Bangkok bubble uses its exact sample instead of an earlier neigh
     assert.ok(ownPoint&&otherPoint&&city.grid.indexOf(otherPoint)<city.grid.indexOf(ownPoint));
     const first=fixture({send:city.send,sample:()=>ownPoint.geometry.coordinates});
     first.tap(sample);first.flush();
-    assert.deepEqual(first.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:sample,sampleCoords:sample}}]);
+    assert.deepEqual(first.packets,[demandPacket(sample,1,sample)]);
     const picked=JSON.parse(JSON.stringify(city.packets.get('DEMAND_DETAILS_RESULT')));
     const raw=fixture({send:city.send});
     raw.tap(sample);raw.flush();
     const fallback=JSON.parse(JSON.stringify(city.packets.get('DEMAND_DETAILS_RESULT')));
-    assert.deepEqual(raw.packets,[{type:'GET_DEMAND_DETAILS',payload:{coords:sample}}]);
+    assert.deepEqual(raw.packets,[demandPacket(sample,1)]);
     assert.deepEqual(fallback.hourlyDistribution,[2,2,5,15,21,12,10,14,23,17,8,2]);
     assert.deepEqual({...picked,hourlyDistribution:undefined},{...fallback,hourlyDistribution:undefined});
     assert.equal(picked.district.name,'Bangkok Noi');
@@ -177,7 +194,9 @@ test('a plotted Bangkok bubble uses its exact sample instead of an earlier neigh
     // Do not round a non-matching sample onto a different feature or extend the old radius.
     const get=payload=>{city.send({type:'GET_DEMAND_DETAILS',payload});return city.packets.get('DEMAND_DETAILS_RESULT');};
     const plain=data=>JSON.parse(JSON.stringify(data));
-    assert.deepEqual(plain(get({coords:sample,sampleCoords:[sample[0]+1e-8,sample[1]]})),fallback);
+    const {request,revision,...legacyFallback}=fallback;
+    assert.deepEqual({request,revision},{request:1,revision:1});
+    assert.deepEqual(plain(get({coords:sample,sampleCoords:[sample[0]+1e-8,sample[1]]})),legacyFallback);
     assert.deepEqual(plain(get({coords:sample,sampleCoords:[101,14]})).hourlyDistribution,Array(12).fill(0));
     assert.deepEqual(plain(get({coords:phra,sampleCoords:sample})).hourlyDistribution,picked.hourlyDistribution);
     const quiet=await packagedWorker('bangkok',blueCorridorLayout());
@@ -216,4 +235,69 @@ test('a current dialog or active compact Layers prevents a deferred Demand tap f
             assert.equal(nyc?result.cohort.home.id:result.district.name,nyc?'36047044902':'Phra Nakhon');
         }
     }
+});
+
+test('a genuine older Bangkok Worker reply cannot change the latest Demand card, including the pre-RAF window and ABA',async()=>{
+    const worker=await packagedWorker('bangkok',blueCorridorLayout());
+    const inbox=[];
+    const f=fixture({compact:true,send:packet=>{
+        worker.send(packet);inbox.push(structuredClone(worker.packets.get('DEMAND_DETAILS_RESULT')));
+    },sample:p=>worker.grid.find(e=>e.geometry.coordinates.every((v,i)=>v===p[i]))?.geometry.coordinates});
+    const reply=i=>f.ctx.receiveMapDemand(inbox[i]);
+    const card=f.ctx.demandDetailsPanel;
+    f.tap(phra);f.flush();
+    assert.equal(inbox[0].district.name,'Phra Nakhon');assert.equal(inbox[0].request,1);assert.equal(inbox[0].revision,1);
+    f.tap(rak);
+    reply(0);assert.equal(card.innerHTML,'unchanged','new physical selection wins even before its deferred request');
+    f.flush();
+    assert.deepEqual(Array.from(f.ctx.selectedDemandPointCoords),rak);
+    assert.equal(inbox[1].district.name,'Bang Rak');assert.equal(inbox[1].request,2);
+    reply(0);assert.equal(card.innerHTML,'unchanged');
+    f.tap(phra);f.flush();
+    assert.deepEqual(Array.from(f.ctx.selectedDemandPointCoords),phra);
+    reply(0);reply(1);assert.equal(card.innerHTML,'unchanged','exact coordinate ABA is not ownership');
+    reply(2);
+    assert.match(card.innerHTML,/<h3>Phra Nakhon<\/h3>/);
+    assert.match(card.innerHTML,/Khlong Ong Ang Walking Street/);
+    assert.match(card.innerHTML,/131/);
+    f.tap(rak);f.flush();const before=card.innerHTML;reply(2);assert.equal(card.innerHTML,before);
+    reply(3);
+    assert.match(card.innerHTML,/<h3>Bang Rak<\/h3>/);
+    assert.match(card.innerHTML,/Naradhiwas Rajanagarindra Road/);
+    assert.match(card.innerHTML,/520/);
+    assert.deepEqual(f.packets,[demandPacket(phra,1,phra),demandPacket(rak,2,rak),demandPacket(phra,3,phra),demandPacket(rak,4,rak)]);
+});
+
+test('only the visible same-revision Bangkok Demand surface, source and Worker can receive its already requested result',async()=>{
+    const worker=await packagedWorker('bangkok',blueCorridorLayout());
+    const interrupts={
+        renderer:f=>{f.ctx.map=f.surface();},
+        source:f=>{f.owner.source={data:[]};},
+        topology:f=>{f.ctx.simulationRevision++;},
+        reset:f=>{f.ctx.ordinaryResetComplete=true;},
+        closeAndReopen:f=>{f.ctx.showPanel(false);f.ctx.showPanel(true);},
+        departed:f=>{f.ctx.leftPanelMode='route-details';},
+        mount:f=>{f.ctx.demandDetailsPanel={...f.ctx.demandDetailsPanel};},
+        detached:f=>{f.ctx.demandDetailsPanel.isConnected=false;},
+        hidden:f=>{f.ctx.demandDetailsPanel.visibility='hidden';},
+        inert:f=>{f.ctx.demandDetailsPanel.inert=true;},
+        layerOff:f=>{f.ctx.demandToggle.checked=false;},
+        target:f=>{f.ctx.selectedDemandPointCoords=rak;},
+        worker:f=>{f.ctx.simulationWorker={postMessage(){}};},
+    };
+    for(const [kind,interrupt] of Object.entries(interrupts)){
+        const f=fixture({send:worker.send});f.tap(phra);f.flush();
+        const panel=f.ctx.demandDetailsPanel,owner=f.ctx.simulationWorker,reply=worker.packets.get('DEMAND_DETAILS_RESULT');
+        interrupt(f);f.ctx.receiveMapDemand(reply,owner);
+        assert.equal(panel.innerHTML,'unchanged',kind);
+        assert.equal(f.packets.length,1,kind);
+    }
+    const f=fixture({send:worker.send});f.tap(phra);f.flush();
+    const reply=worker.packets.get('DEMAND_DETAILS_RESULT'),panel=f.ctx.demandDetailsPanel;
+    f.ctx.receiveMapDemand({...reply,request:reply.request+1});f.ctx.receiveMapDemand(reply,{});
+    assert.equal(panel.innerHTML,'unchanged');
+    f.ctx.receiveMapDemand({...reply,revision:0});assert.equal(panel.innerHTML,'unchanged');
+    assert.equal(f.ctx.pendingBangkokDemand.request,reply.request);
+    f.ctx.receiveMapDemand(reply);
+    assert.match(panel.innerHTML,/<h3>Phra Nakhon<\/h3>/);
 });

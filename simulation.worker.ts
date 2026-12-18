@@ -483,10 +483,12 @@ self.onmessage = (e) => {
                 const previousImportEnvelopes=payload.fileLayoutReplacement===true&&!nycEnabled&&!careerClock&&!rushEnabled&&!arlEnabled&&
                     payload.persist===true&&payload.additive===false&&Number.isSafeInteger(payload.revision)&&payload.revision===revision+1
                     ?dailyLineEnvelopes():undefined;
+                const unusedAddition=observeUnusedStopAddition(payload);
                 removalStamp=null;fareComparison=emptyFareComparison();revision=payload.revision;
-                updateNetwork(payload.lines,payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled,previousImportEnvelopes);
+                updateNetwork(payload.lines,payload.stations,payload.additive===true&&!rushEnabled&&!arlEnabled,
+                    previousImportEnvelopes,unusedAddition?.samples);
                 if(Number.isSafeInteger(revision)&&revision>previousRevision)
-                    removalStamp=captureRemovalStamp(payload.lines,payload.stations,revision);
+                    removalStamp=unusedAddition?.stamp??captureRemovalStamp(payload.lines,payload.stations,revision);
             }
             if(payload.persist!==false)sendCheckpoint('build');
             break;
@@ -625,7 +627,7 @@ self.onmessage = (e) => {
             queryNycCohort(payload??{});
             break;
         case 'GET_DEMAND_DETAILS':
-            handleGetDemandDetails(payload.coords,payload.sampleCoords);
+            handleGetDemandDetails(payload.coords,payload.sampleCoords,!nycEnabled&&Number.isSafeInteger(payload.request)?payload.request:undefined);
             break;
     }
 };
@@ -706,6 +708,28 @@ function preserveAfterUnusedStationRemoval(payload:any):boolean{
     plannerEpoch++; // Existing forecasts are still valid; in-flight replies belong to the prior revision.
     removalStamp=next;
     return true;
+}
+
+type RetainedStationSamples={stationId:number;comparison:ReturnType<typeof emptyFareComparison>;
+    catchmentDemand?:ReturnType<typeof catchmentSnapshot>;addition?:true};
+
+function observeUnusedStopAddition(payload:any):{stamp:RemovalStamp;samples:RetainedStationSamples}|undefined{
+    const id=payload.addedStation,old=removalStamp;
+    if((!fareComparison.samples&&!catchmentAttempts)||!ordinarySandbox()||!old||old.revision!==revision||!canonicalId(id)||id===0||simStations[id]||
+        !Number.isSafeInteger(payload.revision)||payload.revision!==revision+1||payload.removedStation!==undefined||
+        payload.persist!==true||payload.additive!==true||payload.fileLayoutReplacement===true||
+        !Array.isArray(payload.lines)||payload.lines.length!==old.lines.length||
+        !Array.isArray(payload.stations)||payload.stations.length!==old.stations.length+1)return;
+    const station=payload.stations.at(-1),coords=station?.geometry?.coordinates;
+    if(station?.id!==id||station.properties?.name!==`Station ${id}`||station.properties.cost!==STATION_BUILD_COST||
+        !canonicalPoint(coords)||Object.values(simStations).some(before=>turfDistance(before.coords,coords)<4)||
+        Object.values(NYC_PLATFORM).some(point=>samePlatformPoint(point,coords))||
+        Object.values(simLines).some(line=>line.coords.some(([x,y])=>x===coords[0]&&y===coords[1])))return;
+    const stamp=captureRemovalStamp(payload.lines,payload.stations,payload.revision);
+    if(!stamp||!old.lines.every((line,i)=>line===stamp.lines[i])||
+        !old.stations.every((entry,i)=>entry.json===stamp.stations[i].json))return;
+    return {stamp,samples:{stationId:id,comparison:fareComparison,addition:true,
+        ...(nycEnabled?{}:{catchmentDemand:catchmentSnapshot()})}};
 }
 
 type ImportRailEnvelope={west:number;east:number;south:number;north:number};
@@ -810,7 +834,7 @@ function buildCareerStop(command:CareerStopCommand|undefined){
 }
 
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false,
-    previousImportEnvelopes?:Map<string,ImportRailEnvelope>) {
+    previousImportEnvelopes?:Map<string,ImportRailEnvelope>,unusedAddition?:RetainedStationSamples) {
     clearJourneyCache();
     nycAccessCache.clear();
     // Do not compute with old served anchors if the active pack switches during rebuild.
@@ -881,6 +905,16 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     localCatchments=rushEnabled?[]:buildStationCatchments(served.map(s=>({id:s.id,coords:s.coords as CatchmentStop['coords']})));
     catchmentAttempts=0;catchmentRail=0;
     refreshBuildingAccess();
+    // Even an exact raw addition must keep the compiled rail and yield an unserved stop.
+    const previousCatchment=unusedAddition?.catchmentDemand;
+    const currentCatchment=previousCatchment?catchmentSnapshot():undefined;
+    const additionSamples=keep&&unusedAddition&&simStations[unusedAddition.stationId]?.lines.size===0&&
+        (!previousCatchment||previousCatchment.stops===currentCatchment?.stops&&previousCatchment.source===currentCatchment.source)
+        ?unusedAddition:undefined;
+    if(additionSamples){
+        fareComparison=additionSamples.comparison;
+        if(previousCatchment){catchmentAttempts=previousCatchment.attempts;catchmentRail=previousCatchment.rail;}
+    }
     if(previousImportEnvelopes){
         // A reused ID on a demonstrably different railway must not inherit its daily legs.
         for(const [id,before] of previousImportEnvelopes){
@@ -889,7 +923,7 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
         }
         const importedLineRidership=Object.fromEntries(Object.keys(simLines).map(id=>[id,dailyLineRidership[id]??0]));
         publishServiceState(undefined,undefined,undefined,importedLineRidership);
-    }else publishServiceState();
+    }else publishServiceState(undefined,undefined,additionSamples);
 }
 
 function trainPlacement(line:SimLine,index:number,fresh:boolean,timed:boolean,staged:boolean){
@@ -961,7 +995,7 @@ function serviceSnapshot() {
 }
 function publishServiceState(scheduleAck?:{id:number|string;request:number;interval:number},
     fleetAck?:{id:number|string;request:number;count:number},
-    retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>;catchmentDemand?:ReturnType<typeof catchmentSnapshot>},
+    retainedFareComparison?:RetainedStationSamples,
     importedLineRidership?:Record<string,number>) {
     publishNetworkObservation({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
         ...(retainedFareComparison?{retainedFareComparison}:{}),...(importedLineRidership?{importedLineRidership}:{})});
@@ -1849,7 +1883,7 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
     });
 }
 
-function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
+function handleGetDemandDetails(coords: number[],sampleCoords?:number[],request?:number) {
     const stationIds = Object.keys(simStations);
     const nearbyStations = stationIds
         .map(id => ({ station: simStations[id], distance: turfDistance(coords, simStations[id].coords) }))
@@ -1877,7 +1911,8 @@ function handleGetDemandDetails(coords: number[],sampleCoords?:number[]) {
         Math.round(weight * (50 / 24) * (HOURLY_MULTIPLIERS[2 * i] + HOURLY_MULTIPLIERS[2 * i + 1]))
     );
 
-    self.postMessage({ type: 'DEMAND_DETAILS_RESULT', payload: { nearbyStations, hourlyDistribution, district:districtAt(coords), nearestRoad } });
+    self.postMessage({type:'DEMAND_DETAILS_RESULT',payload:{nearbyStations,hourlyDistribution,district:districtAt(coords),nearestRoad,
+        ...(request===undefined?{}:{request,revision})}});
 }
 
 

@@ -34,7 +34,7 @@ const observe=`self.audit=()=>({revision,clock:simTime,budget,plannerEpoch,stamp
 const engine=new vm.Script(ts.transpile(raw.replace(probe,observe+'\n'+probe).replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}));
 const names=['takeExpressMarkerReset','clearTrainsFromCurrentServiceSnapshot','onMapClick','removableMapHit','updateSimulationNetwork','payForConstruction','storeLayout','turfDistance',
-    'changeFleet','changeInterval','applyCatchmentObservation','syncBangkokDemandSource'];
+    'changeFleet','changeInterval','applyCatchmentObservation','syncBangkokDemandSource','renderSandboxFareSaveFailure'];
 const src=readFileSync(new URL('index.tsx',root),'utf8');
 const app=ts.createSourceFile('index.tsx',src,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX);
 const branch=(start,end)=>{
@@ -55,7 +55,7 @@ const controller=new vm.Script(ts.transpile([
     'function observeFareTick(payload){if(payload.revision!==simulationRevision)return;'+catchmentTick+fareTick+'}'
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 const ORPHAN=[100.5323,13.7643],noop=()=>{},flush=()=>new Promise(resolve=>setImmediate(resolve));
-function game({shared=false,stub=false,protectedMode}={}){
+function game({shared=false,stub=false,protectedMode,failPlaces=false}={}){
     const layout=blueCorridorLayout();
     if(shared){
         layout.lines[0].properties.interval=120;
@@ -79,6 +79,7 @@ function game({shared=false,stub=false,protectedMode}={}){
             assert.equal(file.protocol,'file:');
             const name=file.pathname.split('/').at(-1);fetches.push(name);
             return new Promise(resolve=>pending.set(name,()=>{
+                if(failPlaces&&name==='bangkok-real-places.json.gz'){resolve({ok:false});return;}
                 if(!assets.has(name))assets.set(name,gunzipSync(readFileSync(file)));
                 const b=assets.get(name);resolve({ok:true,arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)});
             }));
@@ -98,7 +99,7 @@ function game({shared=false,stub=false,protectedMode}={}){
         nycDemandState:'ready',estimateFare:emptyFareComparison(),pendingRetainedFare:undefined,
         serviceScheduleFeedback:createServiceScheduleFeedback(),trainsCountDisplay:{},serviceCounts:{},fleetChangeMessage:'',
         fareFleetRequest:0,rushState:{done:false},connectedStopCount,MAX_FLEET,departureInterval,fleetSize,
-        formatNumber:n=>n.toLocaleString('en-US'),formatLedger:n=>'$'+n.toFixed(2),
+        formatNumber:n=>n.toLocaleString('en-US'),formatLedger:n=>'$'+n.toFixed(2),formatCurrency:n=>'$'+n,
         updateProgressDisplay:noop,updateDrawingUIState:noop,updateDataSource:noop,replaceStationQueueObservation:noop,invalidateTrip:noop,
         refreshTrackSpeeds:noop,refreshSix:noop,watchInspector:noop,renderFirstService:noop,renderRush:noop};
     controller.runInNewContext(view);
@@ -274,4 +275,90 @@ test('a real mapped pack arriving after the removal prevents an older loading ob
     g.view.observeService(receipt);
     assert.equal(g.readout.textContent,ready);assert.equal(g.view.catchmentDemand.source,'ready');
     assert.equal(g.running(),false);
+});
+
+test('a real paid but unserved Stop retains current Bangkok fare and mapped samples with a genuine live hold',async()=>{
+    const g=game({shared:true}),quiet=game({shared:true});await g.load();await quiet.load();
+    g.start();quiet.start();const original=g.tick(120);assert.deepEqual(original,quiet.tick(120));
+    g.pause();quiet.pause();
+    g.view.leftPanelMode='route-details';g.view.observeFareTick(original);g.view.renderRouteDetailsPanel();
+    const note=g.readout.textContent,before=g.audit(),cost=25e6,p=g.packets.length;
+    const origin=near(g),destination=g.view.stations.features[5].geometry.coordinates;
+    g.send('PLAN_JOURNEY',{origin,destination,request:21,dispatchRevision:7});
+    const id=g.place(origin),receipt=g.packet('SERVICE_STATE'),after=g.audit();
+    assert.deepEqual(g.commands.map(({type})=>type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+    assert.deepEqual(g.commands[0].payload,{cost});
+    assert.equal(g.commands[1].payload.addedStation,id);
+    assert.deepEqual(g.packets.slice(p).map(f=>f.type),['SERVICE_STATE','CHECKPOINT']);
+    assert.equal(after.budget,before.budget-cost);assert.equal(after.clock,before.clock);assert.equal(g.running(),false);
+    assert.equal(before.riders.length,649);assert.deepEqual(after.riders,before.riders);assert.deepEqual(after.trains,before.trains);
+    assert.equal(after.services[3].signalHeld,1);assert.deepEqual(after.queues[id],[]);
+    assert.deepEqual(g.writes,[DRAFT_KEY]);assert.equal(g.records.get('other-draft'),'keep');
+    assert.deepEqual(receipt.retainedFareComparison,{stationId:id,addition:true,comparison:original.fareComparison,catchmentDemand:original.catchmentDemand});
+    assert.notEqual(g.readout.textContent,note);
+    g.view.observeService({...receipt,retainedFareComparison:{...receipt.retainedFareComparison,addition:undefined}});
+    assert.notEqual(g.readout.textContent,note,'a removal receipt does not own a paid placement');
+    g.view.observeService(receipt,{});assert.notEqual(g.readout.textContent,note,'retired Worker');
+    g.view.observeService(receipt);assert.equal(g.readout.textContent,note);
+    await flush();
+    assert.deepEqual(g.packet('JOURNEY_PLAN_RESULT').payload,{request:21,dispatchRevision:7,stale:true,reason:'The network changed. Plan this trip again.'});
+    g.send('PLAN_JOURNEY',{origin,destination,request:22,dispatchRevision:8});
+    quiet.send('PLAN_JOURNEY',{origin,destination,request:22,dispatchRevision:8});
+    await flush();
+    assert.ok(g.packet('JOURNEY_PLAN_RESULT').payload.route.legs.length);
+    assert.deepEqual(g.packet('JOURNEY_PLAN_RESULT').payload,quiet.packet('JOURNEY_PLAN_RESULT').payload);
+    g.send('GET_DEMAND_DETAILS',{coords:origin});
+    assert.ok(g.packet('DEMAND_DETAILS_RESULT').payload.nearbyStations.some(s=>s.id===id&&s.distance===0));
+    g.start();quiet.start();
+    for(let i=1;i<=60;i++){
+        const current=g.tick(),control=quiet.tick();
+        assert.deepEqual(compared(current,id),compared(control,id));
+        assert.ok(Math.abs(current.budget-control.budget+cost+i*50*12/3600)<.001);
+    }
+    assert.deepEqual(g.fetches,quiet.fetches);
+});
+
+test('paid Stop estimate retention fails closed on authored anchors, stale topology, and unavailable demand',async()=>{
+    for(const variant of ['compiled vertex','true prior cadence','raw shape','unmarked','unavailable demand']){
+        const g=game({shared:true,failPlaces:variant==='unavailable demand'});await g.load();
+        g.start();const prior=g.tick(120);g.pause();
+        const existing=g.view.stations.features.map(s=>s.geometry.coordinates);
+        const track=g.view.lines.features[0].geometry.coordinates;
+        const vertex=track.find((p,i)=>i>=Math.floor(track.length/3)&&existing.every(q=>Math.hypot(q[0]-p[0],q[1]-p[1])>=.00012));
+        assert.ok(vertex);
+        if(variant==='true prior cadence')g.send('SET_INTERVAL',{id:1,interval:180,revision:g.audit().revision,request:1});
+        if(variant==='raw shape'||variant==='unmarked'){
+            const post=g.view.simulationWorker.postMessage;
+            g.view.simulationWorker.postMessage=message=>{
+                if(message.type==='UPDATE_NETWORK'){
+                    if(variant==='raw shape')message.payload.lines[0].properties.color='#123456';
+                    else delete message.payload.addedStation;
+                }
+                post(message);
+            };
+        }
+        const before=g.audit();g.place(variant==='compiled vertex'?vertex:ORPHAN);
+        assert.equal(g.audit().budget,before.budget-25e6,variant);
+        assert.ok(!Object.hasOwn(g.packet('SERVICE_STATE'),'retainedFareComparison'),variant);
+        if(variant==='compiled vertex'){
+            assert.equal(before.riders.length,649);
+            assert.equal(g.audit().riders.length,0);assert.notEqual(g.audit().trains[0][0],before.trains[0][0]);
+        }
+        if(variant==='unavailable demand'){
+            assert.deepEqual(prior.catchmentDemand,{stops:6,attempts:0,rail:0,source:'unavailable'});
+            assert.equal(prior.fareComparison.samples,0);
+        }
+    }
+});
+
+test('ordinary cap, nearby duplicate and insufficient funds do not send a paid-add retention hint or charge',async()=>{
+    for(const variant of ['cap','duplicate','funds']){
+        const g=game();await g.load();
+        if(variant==='cap')g.view.stations.features=Array(1000-g.view.lines.features.length).fill(g.view.stations.features[0]);
+        if(variant==='funds')g.view.simulationProgress.budget=25e6-1;
+        const before=g.audit();g.place(variant==='duplicate'?g.view.stations.features[0].geometry.coordinates:ORPHAN);
+        assert.deepEqual(g.commands,[],variant);
+        assert.deepEqual(g.writes,[],variant);
+        assert.deepEqual(g.audit(),before,variant);
+    }
 });

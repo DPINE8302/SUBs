@@ -44,7 +44,7 @@ const fareTick=branch('            // Earlier same-revision ticks can still be q
     "            const transferText=");
 const controller=new vm.Script(ts.transpile([
     ...names.map(n=>app.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(app)),
-    'function observeService(data){const owner=simulationWorker,e={data},{payload}=data;'+service+'}',
+    'function observeService(data,owner=simulationWorker){const e={data},{payload}=data;'+service+'}',
     'function observeFareTick(payload){if(payload.revision!==simulationRevision)return;'+fareTick+'}'
 ].join('\n'),{target:ts.ScriptTarget.ES2022}));
 const ORPHAN=[-73.92,40.77],ALSO=[-73.89,40.78],noop=()=>{},flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -80,7 +80,7 @@ function game({shared=false}={}){
         draftWriteGuard:guard,draftStatus:{},lastSavedTimestamp:1000,lastProgressSave:0,savedMinute:420,suppressSave:false,
         simulationProgress:{...bank},simulationWorker:{postMessage(m){commands.push(structuredClone(m));send(m.type,m.payload);}},
         takeExpressMarkerReset:()=>false,selectedLineId:null,stationService:null,emptyFareComparison,normalizeProgress,FARE_PLANS,
-        nycDemandState:'ready',estimateFare:emptyFareComparison(),pendingRetainedFare:undefined,
+        nycDemandState:'ready',estimateFare:emptyFareComparison(),pendingRetainedFare:undefined,ordinaryResetComplete:false,
         serviceScheduleFeedback:createServiceScheduleFeedback(),trainsCountDisplay:{},serviceCounts:{},fleetChangeMessage:'',
         fareFleetRequest:0,rushState:{done:false},connectedStopCount,MAX_FLEET,departureInterval,fleetSize,
         formatNumber:n=>n.toLocaleString('en-US'),formatLedger:n=>'$'+n.toFixed(2),
@@ -250,4 +250,28 @@ test('later real fleet, timetable or topology edits cannot rehydrate a compariso
         g.start();g.view.observeFareTick(g.tick());
         assert.match(read().caption,edit==='topology'?/^20 modeled trip attempts/:/^53 modeled trip attempts/,edit);
     }
+});
+
+test('a genuine paid unserved NYC Stop keeps earned comparison samples without adding mapped catchment or requests',async()=>{
+    const g=game({shared:true}),quiet=game({shared:true});await g.load();await quiet.load();
+    g.start();quiet.start();const beforeTick=g.tick(50);assert.deepEqual(beforeTick,quiet.tick(50));
+    g.pause();quiet.pause();g.view.observeFareTick(beforeTick);const before=g.audit(),read=fareTable(g.view),shown=read();
+    const [x,y]=g.view.stations.features[2].geometry.coordinates,near=[x+.000048,y+.000036];
+    const id=g.place(near),receipt=g.packet('SERVICE_STATE');
+    assert.deepEqual(g.commands.map(p=>p.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+    assert.deepEqual(g.commands[0].payload,{cost:25e6});
+    assert.equal(g.commands[1].payload.addedStation,id);
+    assert.equal(g.audit().budget,before.budget-25e6);assert.equal(g.audit().clock,before.clock);
+    assert.deepEqual(g.audit().trains,before.trains);assert.deepEqual(g.audit().riders,before.riders);
+    assert.deepEqual(receipt.retainedFareComparison,{stationId:id,comparison:beforeTick.fareComparison,addition:true});
+    assert.match(read().caption,/^Run trains to compare/);
+    g.view.observeService(receipt,{});assert.match(read().caption,/^Run trains to compare/);
+    g.view.observeService(receipt);assert.deepEqual(read(),shown);
+    g.start();quiet.start();
+    for(let i=1;i<=35;i++){
+        const actual=g.tick(),withoutNewStation=quiet.tick();
+        assert.deepEqual(compared(actual,id),compared(withoutNewStation,id));
+        assert.ok(Math.abs(actual.budget-withoutNewStation.budget+25e6+i*50*12/3600)<.001);
+    }
+    assert.deepEqual(g.fetches,quiet.fetches);
 });

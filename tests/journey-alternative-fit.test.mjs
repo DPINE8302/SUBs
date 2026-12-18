@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {CityCamera,fitGroundPoints,clearGroundRect} from '../city-camera.ts';
 import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {blueCorridorLayout} from '../blue-corridor.ts';
 import {CITY_PROFILES} from '../city-profile.ts';
 const file=name=>new URL('../'+name,import.meta.url);
 const workerUrl=file('simulation.worker.ts'),raw=readFileSync(workerUrl,'utf8'),deps={};
@@ -188,5 +189,137 @@ test('actual L Journey short landscape fits only with a measurable dock wholly b
         assert.ok(area);
         assert.ok(vertices.every(v=>{const p=map.project(v);return p.x>=area.left&&p.x<=area.right&&p.y>=area.top&&p.y<=area.bottom;}));
         if(height===375)assert.ok(Math.abs(map.scale-5274.206161499023)<.001,'normal-height landscape fit matches the original camera scale');
+    }
+});
+
+
+const journeyLayerStart=app.lastIndexOf('    map.addLayer({',app.indexOf("        id: 'journey-route',"));
+const journeyPaintCode=ts.transpile([
+    app.slice(journeyLayerStart,app.indexOf('\n}\n\nfunction readMapSetting',journeyLayerStart)),
+    'function journeyInk(layers,ctx,night){',
+    slice(mapCode,'        const line=(coords:',"        if(!this.atlas&&ACTIVE_CITY==='bangkok')"),
+    slice(mapCode,'        const hasGroundStroke=', '        let paintedExpress='),
+    'for(const l of layers){if(l.layout?.visibility==="none")continue;for(const f of this.features(l)){',
+    "const prop=f.properties??{},color=prop.color??'#60b7ec';if(false){}",
+    slice(mapCode,"                    else if(l.id==='journey-route'){","                    else if(l.id==='drawing-layer-main')"),
+    '}}}',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
+function journeyInk(scene,night,{omit,hide,cohort=false,pointOnly=false}={}){
+    const layers=[],strokes=[];
+    const ctx={
+        beginPath(){this.current=[];},moveTo(x,y){this.current.push({x,y});},lineTo(x,y){this.current.push({x,y});},
+        setLineDash(dash){this.dash=[...dash];},
+        stroke(){strokes.push({color:this.strokeStyle,width:this.lineWidth,dash:this.dash,path:this.current});},
+    };
+    const env={map:{addLayer(layer){if(layer.id===omit)return;
+        layers.push(layer.id===hide?{...layer,layout:{...layer.layout,visibility:'none'}}:layer);}}};
+    vm.runInNewContext(journeyPaintCode,env);
+    const layerId=id=>layers.find(l=>l.id===id);
+    const features=l=>{
+        if(l.type!=='line')return [];
+        const data=scene.getSource(l.source)?.data.features??[];
+        if(l.id==='journey-road'&&cohort)return data.map(f=>({...f,properties:{...f.properties,cohort:true}}));
+        if(l.id==='journey-full-walk'&&pointOnly)return data.map(f=>({...f,
+            geometry:{type:'LineString',coordinates:[f.geometry.coordinates[0],f.geometry.coordinates[0]]}}));
+        return data;
+    };
+    env.journeyInk.call({getLayer:layerId,features,project:p=>scene.project(p)},layers,ctx,night);
+    return strokes;
+}
+const rgbLuma=hex=>[1,3,5].reduce((sum,i,c)=>{
+    const x=parseInt(hex.slice(i,i+2),16)/255;
+    return sum+[.2126,.7152,.0722][c]*(x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
+},0);
+const contrast=(a,b)=>(Math.max(rgbLuma(a),rgbLuma(b))+.05)/(Math.min(rgbLuma(a),rgbLuma(b))+.05);
+function pointSegment(p,a,b){
+    const dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1)));
+    return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy);
+}
+function measureGroundOverlap(road,walk,soloRoad,soloWalk,rect){
+    // Measure road-dash interiors only, not rounded caps or an inferred native raster.
+    const distance=p=>Math.min(...walk.path.slice(1).map((b,i)=>pointSegment(p,walk.path[i],b)));
+    const area=p=>p.x>rect.left&&p.x<rect.right&&p.y>rect.top&&p.y<rect.bottom;
+    const step=.35,period=road.dash.reduce((a,b)=>a+b,0);
+    let seen=0,shared=0,bothEdges=0,oldBothEdges=0,separate=0;
+    for(let i=1;i<road.path.length;i++){
+        const b=road.path[i],a=road.path[i-1],dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
+        if(!len)continue;
+        const n=Math.ceil(len/step),part=len/n,ox=-dy/len,oy=dx/len;
+        for(let j=0;j<n;j++){
+            if((seen+(j+.5)*part)%period>=road.dash[0])continue;
+            const p={x:a.x+(j+.5)*dx/n,y:a.y+(j+.5)*dy/n};if(!area(p))continue;
+            const nearest=distance(p);
+            if(nearest>=walk.width+7){separate+=part;continue;}
+            if(nearest>.5)continue;
+            shared+=part;
+            const clear=(l,r)=>{
+                const edge=l.width/2-.4;
+                return [edge,-edge].every(x=>distance({x:p.x+x*ox,y:p.y+x*oy})>r.width/2+.15);
+            };
+            if(clear(road,walk))bothEdges+=part;
+            if(clear(soloRoad,soloWalk))oldBothEdges+=part;
+        }
+        seen+=len;
+    }
+    return {shared,bothEdges,oldBothEdges,separate};
+}
+
+for(const [city,layout,destinationIndex,expected] of [
+    ['bangkok',blueCorridorLayout(),1,[65,56]],
+    ['new-york',nycCorridorLayout(),5,[295,297]],
+])test(city+' actual packed car/walk comparison keeps both traces on shared streets without touching solo ink',async()=>{
+    const origin=layout.stations[0].geometry.coordinates,destination=layout.stations[destinationIndex].geometry.coordinates;
+    const send=engine(city,layout),params={request:19,dispatchRevision:0,origin,destination};
+    const rail=await send('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',params);
+    const road=(await send('PLAN_DRIVE','DRIVE_PLAN_RESULT',params)).road;
+    const walk=(await send('PLAN_FULL_WALK','FULL_WALK_RESULT',params)).walk;
+    assert.equal(rail.route.legs.length,1);assert.equal(road.state,'routed');assert.equal(walk.state,'routed');
+    assert.deepEqual([road.coords.length,walk.coords.length],expected);
+    const state={journeyResult:rail,driveResult:road,fullWalk:walk,driveVisible:true,fullWalkVisible:true,
+        lines:{features:layout.lines},journeyOrigin:{type:'Point',coordinates:origin},journeyDestination:{type:'Point',coordinates:destination}};
+    for(const width of [390,768,1100]){
+        const f=fixture(city,width,state),scene=f.p.map;f.p.refresh();f.p.renderActions();f.fitNodes.at(-1).onclick();
+        const clear=cameraWindow({rect:f.rect,obstacles:f.obstacles},width<701?104:52);
+        const checkFit=[...road.coords,...walk.coords];
+        assert.ok(checkFit.every(v=>{const p=scene.project(v);return p.x>=clear.left&&p.x<=clear.right&&p.y>=clear.top&&p.y<=clear.bottom;}));
+        for(const pan of [false,true]){
+            if(pan){
+                scene.setSceneView({pitch:43,bearing:-26});
+                assert.ok(scene.focusJourney());
+                const [lng,lat]=scene.center;
+                scene.setSceneView({center:[lng+.00012,lat-.00006]});
+            }
+            const before=JSON.stringify([scene.center,scene.scale,scene.pitch,scene.bearing,...paths.map(id=>scene.getSource(id).data)]);
+            for(const night of [false,true]){
+                const strokes=journeyInk(scene,night);
+                const altRoad=journeyInk(scene,night,{hide:'journey-full-walk'});
+                const altWalk=journeyInk(scene,night,{hide:'journey-road'});
+                assert.deepEqual(altRoad,journeyInk(scene,night,{omit:'journey-full-walk'}));
+                assert.deepEqual(altWalk,journeyInk(scene,night,{omit:'journey-road'}));
+                assert.deepEqual(strokes.slice(0,2),altRoad.slice(0,2),'existing rail stroke is byte-for-byte');
+                assert.deepEqual(strokes.slice(6),altRoad.slice(4),'existing walked station access/egress strokes are byte-for-byte');
+                const widths=list=>list.map(x=>x.width);
+                assert.deepEqual(widths(altRoad.slice(2,4)),[6,4]);
+                assert.deepEqual(widths(altWalk.slice(2,4)),[7,4]);
+                assert.deepEqual(widths(strokes.slice(2,6)),[10.6,8.6,5,3]);
+                for(let i=2;i<4;i++){
+                    assert.deepEqual(strokes[i].path,altRoad[i].path);
+                    assert.deepEqual(strokes[i+2].path,altWalk[i].path);
+                    assert.deepEqual(strokes[i].dash,altRoad[i].dash);
+                    assert.deepEqual(strokes[i+2].dash,altWalk[i].dash);
+                    assert.equal(strokes[i].color,altRoad[i].color);assert.equal(strokes[i+2].color,altWalk[i].color);
+                }
+                assert.ok(contrast(strokes[3].color,strokes[4].color)>4.6&&
+                    contrast(strokes[5].color,strokes[4].color)>4.6,'outer road and inner walk both contrast against their separator');
+                const measured=measureGroundOverlap(strokes[3],strokes[4],altRoad[3],altWalk[2],shortBox(0,0,width,clear.bottom+18));
+                assert.ok(measured.shared>8&&measured.separate>38,JSON.stringify({city,width,pan,measured}));
+                assert.ok(measured.bothEdges/measured.shared>.78&&measured.oldBothEdges===0,JSON.stringify({city,width,pan,measured}));
+                const cohortPaint=journeyInk(scene,night,{cohort:true});
+                assert.deepEqual(widths(cohortPaint.slice(2,6)),[6,3,7,4],'Census road is not a Journey comparison band');
+                const flat=journeyInk(scene,night,{pointOnly:true});
+                assert.deepEqual(widths(flat.slice(2,6)),[6,4,7,4],'coincident own endpoints do not enable comparison ink');
+            }
+            assert.equal(JSON.stringify([scene.center,scene.scale,scene.pitch,scene.bearing,...paths.map(id=>scene.getSource(id).data)]),before);
+        }
     }
 });

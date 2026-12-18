@@ -54,7 +54,8 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
           assert.ok(selector==='dialog[open],.modal-backdrop[style*="flex"]'||selector==='#network-layers.open:not([inert],[hidden])');
           return null;
       }},
-      matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,
+      matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,pendingBangkokDemand:null,bangkokDemandSequence:0,
+      simulationRevision:1,demandDetailsPanel:{},
       featureStates,states,inspectorWatch:'',inspectorTelemetry:null,renderLiveInspector:()=>{},
       tracksToggle:{checked:tracks},stationsToggle:{checked:stationsOn},demandToggle:{checked:demand},
       setLeftPanelMode:m=>{effects.push(['panel',m]);if(telemetry){ctx.leftPanelMode=m;ctx.panelOpen=true;ctx.p.watchInspector();}},setSelectedLine:id=>effects.push(['route',id]),

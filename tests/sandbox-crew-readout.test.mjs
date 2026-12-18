@@ -133,7 +133,7 @@ function renderCosts(board,tick,id,{
         transfersDelivered:tick.transfersDelivered,serviceCounts:services,lineRidership:tick.dailyLineRidership,
         sandboxModes:{rail:0,car:0,walk:0},catchmentDemand:{},nycConnectedChoices:nyc,isPlaying,transitSections:[],mapRidership:false,mapQueueSignature:'',
         fleetChangeMessage:'Withdrawing at terminal.',serviceScheduleFeedback:{saveFailure:()=>undefined,...feedback},inspectorTelemetry:null,
-        updateDataSource(){},renderServiceQueues(){},renderLiveInspector(){},renderFareComparison(){},updateFundingDisplay(){},attachLineWorkspaces(){},
+        updateDataSource(){},renderServiceQueues(){},renderLiveInspector(){},renderFareComparison(){},renderSandboxFareSaveFailure(){},updateFundingDisplay(){},attachLineWorkspaces(){},
         mappedRouteBadge:()=>null,CAREER_RULES,departureInterval,estimatedHeadway,fleetSize,INTERVAL_OPTIONS,MAX_FLEET,TRAIN_CREW_PER_HOUR,
         departureTiming,terminalSummary,emptyLineAccount,SANDBOX_SERVICE_PAYMENT,sandboxCrewReadout,FARE_PLANS:[],
     };
