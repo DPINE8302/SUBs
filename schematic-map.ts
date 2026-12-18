@@ -863,6 +863,15 @@ export class SchematicMap {
             ctx.beginPath();ctx.roundRect(b[0],b[1],halfWidth*2,halfHeight*2,3.5);ctx.fillStyle=background;ctx.fill();ctx.fillStyle=ink;
             ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,x,y+.3);ctx.restore();
         };
+        const hasGroundStroke=(id:string)=>{
+            const layer=this.getLayer(id);
+            return !!layer&&layer.layout?.visibility!=='none'&&this.features(layer).some(f=>{
+                if(f.geometry.type!=='LineString'||f.properties?.cohort)return false;
+                const path=f.geometry.coordinates;
+                return path.length>1&&path.some(p=>p[0]!==path[0][0]||p[1]!==path[0][1]);
+            });
+        };
+        const groundComparison=hasGroundStroke('journey-full-walk')&&hasGroundStroke('journey-road');
         let paintedExpress=false,normalRailFeatures:readonly Feature[]|undefined;
         for(const l of this.layers){
             if(l.layout?.visibility==='none')continue;
@@ -954,10 +963,15 @@ export class SchematicMap {
                     }
                     else if(l.id==='nyc-interchange')line(f.geometry.coordinates,night?'#f5e4aa':'#594a37',3,[3,3]);
                     else if(l.id==='journey-route'){line(f.geometry.coordinates,'#fffcf2',9);line(f.geometry.coordinates,color,6);}
-                    else if(l.id==='journey-full-walk'){line(f.geometry.coordinates,night?'#182620':'#fff7e4',7);line(f.geometry.coordinates,night?'#b3e3a8':'#3f744a',4,[3,4]);}
+                    else if(l.id==='journey-full-walk'){
+                        // A narrow cased walk keeps both sides of the underlying car trace visible on shared paths.
+                        line(f.geometry.coordinates,night?'#182620':'#fff7e4',groundComparison?5:7);
+                        line(f.geometry.coordinates,night?'#b3e3a8':'#3f744a',groundComparison?3:4,[3,4]);
+                    }
                     else if(l.id==='journey-road'){
-                        line(f.geometry.coordinates,night?'#33292b':'#fff3ed',6);
-                        line(f.geometry.coordinates,prop.cohort?(night?'#e96655':'#b94036'):(night?'#edb677':'#935522'),prop.cohort?3:4,prop.cohort?[]:[7,5]);
+                        const wide=groundComparison&&!prop.cohort;
+                        line(f.geometry.coordinates,night?'#33292b':'#fff3ed',wide?10.6:6);
+                        line(f.geometry.coordinates,prop.cohort?(night?'#e96655':'#b94036'):(night?'#edb677':'#935522'),prop.cohort?3:wide?8.6:4,prop.cohort?[]:[7,5]);
                     }
                     else if(l.id==='journey-walk'){line(f.geometry.coordinates,'#fffcf2',6);line(f.geometry.coordinates,'#213543',3,[4,4]);}
                     else if(l.id==='drawing-layer-main'){if(prop.editOnly!==true)line(f.geometry.coordinates,night?'#70e7c9':'#00766b',4);}

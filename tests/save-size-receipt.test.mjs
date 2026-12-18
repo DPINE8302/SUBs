@@ -47,7 +47,7 @@ function surface(slot,mode='ordinary'){
         suppressSave:false,lastProgressSave:0,lastSavedTimestamp:stamp,savedMinute:420,simulationProgress:progress,
         RUSH_MODE:mode==='rush',ARL_MODE:mode==='arl',CAREER_MODE:false,rushCapitalBudget:5e9,
         rushOpeningProgress:()=>progress,mode:'none',drawingLinePoints:[],draftUndo:[],draftRedo:[],
-        blueprintMemory:{summary:null},pendingSandboxFare:undefined,simulationRevision:2,
+        blueprintMemory:{summary:null},pendingSandboxFare:undefined,simulationWorker:{},simulationRevision:2,
         lines:{features:pending.lines},stations:{features:pending.stations},
         showBanner(message,id){notices.push({message,id});}};
     source.runInNewContext(ctx);

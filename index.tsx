@@ -160,6 +160,9 @@ let selectedLineId: number | string | null = null;
 let mapRidership=false;
 let selectedDemandPointCoords: number[] | null = null;
 let pendingDemandTap:object|null=null;
+type BangkokDemandOwner={request:number;revision:number;worker:Worker;scene:typeof map;source:unknown;
+    panel:HTMLDivElement;point:number[]};
+let bangkokDemandSequence=0,pendingBangkokDemand:BangkokDemandOwner|null=null;
 
 
 // Journey Planner State
@@ -206,7 +209,7 @@ let estimateFare=emptyFareComparison();
 let fareFleetRequest=0;
 type FareResetReceipt={revision:number;id:number|string;request:number}&({kind:'fleet';count:number}|{kind:'interval';interval:number});
 let pendingFareReset:FareResetReceipt|undefined;
-type RetainedStationObservation={revision:number;stationId:number};
+type RetainedStationObservation={revision:number;stationId:number;addition?:true};
 let pendingRetainedFare:RetainedStationObservation|undefined;
 let pendingRetainedCatchment:RetainedStationObservation|undefined;
 let mappedBuildings:unknown;
@@ -615,13 +618,34 @@ function showStarterSaveReceipt(outcome:SaveOutcome,mount=true,owner?:'bangkok-d
     }
 }
 
-let pendingSandboxFare:{revision:number;choices:FareCents[]}|undefined;
+let pendingSandboxFare:{owner:Worker;revision:number;choices:FareCents[]}|undefined;
+let sandboxFareSaveFailure:{owner:Worker;revision:number;cents:FareCents;message:string}|undefined;
+function renderSandboxFareSaveFailure(container=routeDetailsPanel){
+    if(CAREER_MODE||RUSH_MODE||ARL_MODE)return;
+    const note=container?.querySelector<HTMLElement>('#sandbox-fare-save');
+    if(!note)return;
+    const failure=sandboxFareSaveFailure;
+    const text=failure?.owner===simulationWorker&&failure?.revision===simulationRevision&&
+        failure.cents===fareCents(simulationProgress.fareCents)?failure.message:'';
+    const hidden=!text;
+    if(note.hidden!==hidden)note.hidden=hidden;
+    if(note.textContent!==text)note.textContent=text;
+}
+function rememberSandboxFareSave(cents:FareCents,outcome:SaveOutcome){
+    const prefix=formatLedger(cents/100)+' fare applied here, but ';
+    const message=outcome==='updated-elsewhere'?prefix+'another tab updated the save, so this attempt was blocked.':
+        outcome==='too-large'?prefix+'the layout was too large to save.':
+        outcome==='unavailable'?prefix+'this save failed. Keep this tab open.':'';
+    sandboxFareSaveFailure=message?{owner:simulationWorker,revision:simulationRevision,cents,message}:undefined;
+    renderSandboxFareSaveFailure();
+}
 function runManualSave(){
     const result=storeLayout();
     const unfinished=drawingLinePoints.length>0||!!blueprintMemory.summary||
         (mode==='draw-track'&&(draftUndo.length>0||draftRedo.length>0));
     let message=manualSaveMessage(result,Number(unfinished),result==='saved'?draftStatus.textContent??undefined:undefined);
-    if(result==='saved'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&pendingSandboxFare?.revision===simulationRevision){
+    if(result==='saved'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&pendingSandboxFare?.owner===simulationWorker&&
+        pendingSandboxFare?.revision===simulationRevision){
         const chosen=pendingSandboxFare.choices.at(-1);
         if(chosen!==undefined){
             const savedFare=fareCents(simulationProgress.fareCents);
@@ -1279,7 +1303,8 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false, origin?:'express-edit'):SaveOutcome {
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false,
+    origin?:'express-edit', addedStation?:number):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
@@ -1297,7 +1322,8 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         pendingImportedLineRidership=simulationRevision;
         lineRidership=null;
     }
-    pendingRetainedFare=removedStation===undefined?undefined:{revision:simulationRevision,stationId:removedStation};
+    pendingRetainedFare=removedStation!==undefined?{revision:simulationRevision,stationId:removedStation}:
+        addedStation!==undefined?{revision:simulationRevision,stationId:addedStation,addition:true}:undefined;
     // A later fleet/timetable edit can reset fare samples without changing station access.
     pendingRetainedCatchment=!NYC_MODE?pendingRetainedFare:undefined;
     const joinedSave=careerStopAccepted?storeLayout():undefined;
@@ -1311,10 +1337,11 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
                 revision: simulationRevision,
                 persist, additive,
                 ...(removedStation===undefined?{}:{removedStation}),
+                ...(addedStation===undefined?{}:{addedStation}),
                 ...(observeImportedLines?{fileLayoutReplacement:true}:{}),
             }
         });
-        if(origin==='express-edit'&&!CAREER_MODE&&!ARL_MODE&&!RUSH_MODE&&!additive&&!fileImport&&removedStation===undefined)
+        if(origin==='express-edit'&&!CAREER_MODE&&!ARL_MODE&&!RUSH_MODE&&!additive&&!fileImport&&removedStation===undefined&&addedStation===undefined)
             pendingExpressMarkerReset={worker:simulationWorker,revision:simulationRevision};
     }
     invalidateTrip();
@@ -1504,7 +1531,10 @@ function updateDraftOptionsToggle(){
 
 function showPanel(open:boolean,retainedJourney=false){
     const reveal=open&&!panelOpen;panelOpen=open;
-    if(!open&&leftPanelMode==='demand-details')eraseCohortOverlay();
+    if(!open&&leftPanelMode==='demand-details'){
+        if(!NYC_MODE)pendingBangkokDemand=null;
+        eraseCohortOverlay();
+    }
     if(reveal&&leftPanelContainer)leftPanelContainer.querySelector<HTMLElement>('.panel-content.active')?.scrollTo(0,0);
     if(leftPanelContainer){leftPanelContainer.hidden=!open;leftPanelContainer.inert=!open;}
     updateDraftOptionsToggle();
@@ -1733,7 +1763,10 @@ function setLeftPanelMode(newMode: LeftPanelMode, fromStation=false) {
     }
     if(newMode!=='station-details'&&!fromStation)selectStationForInspection(null);
     const changedWorkspace=leftPanelMode!==newMode;
-    if(leftPanelMode==='demand-details'&&newMode!=='demand-details')eraseCohortOverlay();
+    if(leftPanelMode==='demand-details'&&newMode!=='demand-details'){
+        if(!NYC_MODE)pendingBangkokDemand=null;
+        eraseCohortOverlay();
+    }
     if(leftPanelMode==='journey-planner'&&newMode!=='journey-planner'){tripRefreshFocus=null;hideTripMap();}
     leftPanelMode = newMode;
     
@@ -2672,6 +2705,8 @@ function onMapClick(e: any) {
             const tap={owner:map,source:map.getSource('demand-grid'),workspace:leftPanelMode,open:panelOpen,
                 station:selectedStationId,line:selectedLineId};
             pendingDemandTap=tap;
+            // A genuine new Demand tap supersedes the open card before its own deferred request.
+            if(!NYC_MODE)pendingBangkokDemand=null;
             // Let the tap's synthesized click finish, but don't let an old
             // tap open Demand over a newer tap, tool or workspace.
             requestAnimationFrame(()=>{
@@ -2687,7 +2722,12 @@ function onMapClick(e: any) {
                 if(NYC_MODE){
                     demandDetailsPanel.innerHTML='<h3>Travel demand</h3><p class="mode-hint" role="status">Finding the nearest Census home area…</p>';
                     requestCohort(sampleCoords??clickedPoint);
-                }else simulationWorker.postMessage({type:'GET_DEMAND_DETAILS',payload:{coords:clickedPoint,sampleCoords}});
+                }else{
+                    const request=++bangkokDemandSequence;
+                    pendingBangkokDemand={request,revision:simulationRevision,worker:simulationWorker,scene:tap.owner,
+                        source:tap.source,panel:demandDetailsPanel,point:clickedPoint};
+                    simulationWorker.postMessage({type:'GET_DEMAND_DETAILS',payload:{coords:clickedPoint,sampleCoords,request}});
+                }
 
             });
             return;
@@ -2755,7 +2795,7 @@ function onMapClick(e: any) {
         stations.features.push(newStation);
         updateDataSource('stations', stations);
         nextStationId++;
-        updateSimulationNetwork(true,true);
+        updateSimulationNetwork(true,true,undefined,false,false,undefined,!RUSH_MODE&&!ARL_MODE?newStation.properties.id:undefined);
         updateDrawingUIState();
     } else if (mode === 'delete') {
         if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
@@ -3861,9 +3901,10 @@ function renderRouteDetailsPanel() {
             <p class="mode-hint">Network total includes <strong data-station-overhead>$0.00</strong> in shared station costs. Construction is separate.</p>
             ${RUSH_MODE||ARL_MODE||CAREER_MODE?'':`<div class="ledger-inline city-funding-card"><span>City construction funding</span><strong data-city-funding></strong><small>Earn new construction money by getting riders to their stops.</small></div>`}
             ${CAREER_MODE?`<details class="fare-comparison" data-career-info><summary>Career · How your cash moves</summary><p>$3 flat ticket. One completed journey credits $1,095, even with transfers. No service subsidy or capital grants.</p><p>Train operations: $125 per train-hour × 365, billed every 15 game minutes. Track upkeep: $1 per metre of rail alignment per day. Station: $1,200 per station/day. Upkeep posts every 5 game minutes. Building is paid once. These local cost rates are game calibration.</p><a href="https://www.subwaybuilder.com/docs/api-reference/constants" target="_blank" rel="noopener noreferrer">Reference finance rules</a></details>`:RUSH_MODE||ARL_MODE?'':`<div class="fare-policy-card">
-              <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy>
+              <label class="fleet-picker">Passenger fare <select aria-label="Passenger fare" data-fare-policy aria-describedby="sandbox-fare-save">
                 ${FARE_PLANS.map(({cents,name})=>`<option value="${cents}"${cents===fareCents(simulationProgress.fareCents)?' selected':''}>${name} · ${formatLedger(cents/100)}</option>`).join('')}
               </select></label>
+              <p id="sandbox-fare-save" class="mode-hint" role="status" hidden></p>
               <p class="mode-hint">One fare per completed journey, including transfers. New prices apply to new riders.</p>
               <details class="fare-comparison"><summary>Compare fare plans</summary>
                 <table aria-label="Estimated comparison of fare plans"><thead><tr><th>Fare</th><th>Choose rail</th><th>${NYC_MODE?'Est. gross / 100 attempts':'Gross / 100 trips'}</th></tr></thead>
@@ -3967,8 +4008,11 @@ function renderRouteDetailsPanel() {
         if(farePicker)farePicker.onchange=()=>{
             const cents=fareCents(Number(farePicker.value));
             if(!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE){
-                if(pendingSandboxFare?.revision!==simulationRevision)pendingSandboxFare={revision:simulationRevision,choices:[]};
+                if(pendingSandboxFare?.owner!==simulationWorker||pendingSandboxFare?.revision!==simulationRevision)
+                    pendingSandboxFare={owner:simulationWorker,revision:simulationRevision,choices:[]};
                 pendingSandboxFare.choices.push(cents);
+                sandboxFareSaveFailure=undefined;
+                renderSandboxFareSaveFailure(container);
             }
             simulationWorker.postMessage({type:'SET_FARE',payload:{cents}});
             invalidateTrip();
@@ -4018,6 +4062,7 @@ function renderRouteDetailsPanel() {
     }
     if(!RUSH_MODE&&!ARL_MODE){
         renderFareComparison(container);
+        if(!CAREER_MODE)renderSandboxFareSaveFailure(container);
         const catchment=catchmentDemand;
         const note=catchment.attempts?
             `${formatNumber(catchment.rail)} of ${formatNumber(catchment.attempts)} trips near ${catchment.stops} served stops chose rail.`:
@@ -4373,6 +4418,19 @@ function showCohort(data:CohortInspector|null){
         demandDetailsPanel.querySelector<HTMLButtonElement>('[data-cohort-mode='+defaultMode+']')?.click();
     }
 }
+function receiveBangkokDemandDetails(worker:Worker,payload:any){
+    const current=pendingBangkokDemand;
+    if(NYC_MODE||!current||current.request!==payload?.request||current.revision!==payload.revision||
+        current.worker!==worker||worker!==simulationWorker)return;
+    pendingBangkokDemand=null;
+    if(ordinaryResetComplete||current.revision!==simulationRevision||
+        current.scene!==map||!current.source||map.getSource('demand-grid')!==current.source||
+        current.point!==selectedDemandPointCoords||mode!=='none'||!demandToggle.checked||
+        !panelOpen||leftPanelMode!=='demand-details'||current.panel!==demandDetailsPanel||
+        !visibleLayerControl(current.panel)||getComputedStyle(current.panel).visibility!=='visible')return;
+    renderDemandDetailsPanel(payload);
+}
+
 function renderDemandDetailsPanel(details: any) {
     const container = demandDetailsPanel;
     const { nearbyStations, hourlyDistribution } = details;
@@ -6064,15 +6122,23 @@ function initSimulationWorker() {
             if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
                 updateJourneyAge();
             simulationProgress = normalizeProgress(payload.progress);
-            if(payload.reason==='fare'&&pendingSandboxFare?.revision===simulationRevision&&
-                pendingSandboxFare.choices[0]===fareCents(simulationProgress.fareCents)){
-                // Each ordinary Sandbox selection yields one FIFO fare checkpoint.
+            let latestFare:FareCents|undefined;
+            const expected=payload.reason==='fare'&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE?pendingSandboxFare?.choices[0]:undefined;
+            if(expected!==undefined&&pendingSandboxFare?.owner===owner&&
+                owner===simulationWorker&&pendingSandboxFare.revision===simulationRevision&&
+                payload.progress?.fareCents===expected){
+                // The worker sends one FIFO checkpoint per accepted selection. Only the latest
+                // owned choice may report the result of its existing follow-up save.
                 pendingSandboxFare.choices.shift();
-                if(!pendingSandboxFare.choices.length)pendingSandboxFare=undefined;
+                if(!pendingSandboxFare.choices.length){
+                    pendingSandboxFare=undefined;
+                    latestFare=expected;
+                }
             }
             updateProgressDisplay();
             if (payload.reason === 'pause' || payload.reason === 'build' || payload.reason === 'fare') {
-                storeLayout();
+                const outcome=storeLayout();
+                if(latestFare!==undefined)rememberSandboxFareSave(latestFare,outcome);
             }
         } else if(type==='INSPECTOR_TELEMETRY'){
             if(payload.revision!==simulationRevision)return;
@@ -6108,16 +6174,17 @@ function initSimulationWorker() {
             const reformed=!e.data.scheduleAck&&!e.data.fleetAck&&takeExpressMarkerReset(owner,e.data.revision,'service',payload);
             clearTrainsFromCurrentServiceSnapshot(payload,reformed);
             const edit=pendingFareReset;
-            // Only a worker-confirmed, still-owned unused-stop removal can retain these estimates.
+            // Only a worker-confirmed, still-owned unused-stop edit can retain these estimates.
             const observation=e.data.retainedFareComparison;
-            const retained=observation?.catchmentDemand&&(owner!==simulationWorker||ordinaryResetComplete)?undefined:observation;
+            const retained=(observation?.catchmentDemand||observation?.addition)&&(owner!==simulationWorker||ordinaryResetComplete)?undefined:observation;
             if(retained&&!edit&&pendingRetainedFare?.revision===e.data.revision&&
-                pendingRetainedFare.stationId===retained.stationId){
+                pendingRetainedFare.stationId===retained.stationId&&pendingRetainedFare.addition===retained.addition){
                 estimateFare=retained.comparison;
                 pendingRetainedFare=undefined;
             }
             if(retained?.catchmentDemand&&!NYC_MODE&&!CAREER_MODE&&!RUSH_MODE&&!ARL_MODE&&
                 pendingRetainedCatchment?.revision===e.data.revision&&pendingRetainedCatchment.stationId===retained.stationId&&
+                pendingRetainedCatchment.addition===retained.addition&&
                 catchmentDemand.source===retained.catchmentDemand.source){
                 pendingRetainedCatchment=undefined;
                 applyCatchmentObservation(retained.catchmentDemand,e.data.revision);
@@ -6305,7 +6372,7 @@ function initSimulationWorker() {
         } else if(type==='NYC_COHORT_RESULT'){
             receiveNycCohort(payload);
         } else if (type === 'DEMAND_DETAILS_RESULT') {
-            renderDemandDetailsPanel(payload);
+            receiveBangkokDemandDetails(owner,payload);
         }
     };
 }
