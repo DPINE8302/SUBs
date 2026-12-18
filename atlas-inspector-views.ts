@@ -112,7 +112,7 @@ type CohortCounts={denominator:number;counts:Record<CohortMode,number>;percentag
 export type CohortInspector={home:CohortTract;works:readonly CohortTract[];work:CohortTract|null;jobs:number;
     year:number;reverse:boolean;origin:number[];destination:number[];modeled:CohortCounts|null;sampled:CohortCounts|null;
     walkMeters?:number;driveMeters?:number;driveSeconds?:number;railSeconds?:number;railLegs?:number;plannedAt?:number;};
-type CohortActions={select:(workId:string,reverse:boolean)=>void;overlay:(mode:CohortMode)=>void;plan:(origin:number[],destination:number[])=>void};
+type CohortActions={select:(workId:string,reverse:boolean)=>void;overlay:(mode:CohortMode)=>void;plan:(origin:number[],destination:number[],event:MouseEvent)=>void};
 export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,action:CohortActions){
     if(!d){el.innerHTML='<h3>Travel demand</h3><p class="mode-hint">Select a New York Census demand point on the map.</p>';return;}
     const row=(label:string,v:string)=>`<div class="ai-stat"><span>${label}</span><strong>${v}</strong></div>`;
@@ -155,5 +155,5 @@ export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,acti
         el.querySelectorAll('[data-cohort-mode]').forEach(x=>x.setAttribute('aria-pressed',String(x===btn)));
         action.overlay(btn.dataset.cohortMode as CohortMode);
     });
-    el.querySelector<HTMLButtonElement>('[data-cohort-journey]')!.onclick=()=>action.plan(d.origin,d.destination);
+    el.querySelector<HTMLButtonElement>('[data-cohort-journey]')!.onclick=event=>action.plan(d.origin,d.destination,event);
 }

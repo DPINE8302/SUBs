@@ -54,7 +54,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
     const document={body,get activeElement(){return active;}};active=body;
     let heading,rows,services,plan,observed,count,caption,html='';
     const containsOld=el=>!!rows&&[heading,plan,observed,count,caption,...rows,...services].includes(el);
-    const panel={scrollTop:120,querySelector(q){return {'[data-station-heading]':heading,'.sf-plan':plan,'[data-observed-station]':observed,
+    const panel={scrollTop:120,contains:containsOld,querySelector(q){return {'[data-station-heading]':heading,'.sf-plan':plan,'[data-observed-station]':observed,
         '[data-station-queue]':count,'[data-station-queue-label]':caption}[q]??null;},
         querySelectorAll(q){return q==='[data-nearby-station]'?rows:q==='[data-station-service]'?services:[];},
         get innerHTML(){return html;},
@@ -85,7 +85,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
         NYC_MODE:ny,ARL_MODE:false,RUSH_MODE:false,stations,lines,NYC_PLATFORM,samePlatformPoint,NYC_Q_HEADER,nycInterchanges,nycInterchangeServedIds,indexTrackStops,servedStops,stationQueueHeadline,stationLive,
         walkTrackChainage:(coords,anchors,measure)=>walkTrackChainage(coords,anchors,(a,b)=>{distances++;return measure(a,b);}),
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
-        map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
+        map:{getLayer:id=>id==='lines-main'?{}:null,getSource:id=>id==='stations'||id==='lines'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
         showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){},
         stationServiceContext,stationService:null,uiContainer:{dataset:{}},

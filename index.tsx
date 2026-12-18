@@ -1587,15 +1587,31 @@ function renderStationDetails(){
             journeyOrigin={type:'Point',coordinates:[...station.geometry.coordinates]};
             setLeftPanelMode('journey-planner');renderJourneyPlannerPanel();finder.open('destination');
         };
-        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach(button=>button.onclick=()=>{
-            if(selectedStationId!==station.id||!stations.features.includes(station))return;
+        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach(button=>button.onclick=event=>{
+            if(!panelOpen||leftPanelMode!=='station-details'||!button.isConnected||!stationDetailsPanel.contains(button)||
+                selectedStationId!==station.id||!stations.features.includes(station))return;
             const serviceId=Number(button.dataset.stationService);
-            if(!lines.features.some(line=>line.id===serviceId))return;
-            stationService=stationServiceContext(station,serviceId);
-            if(!stationService)return;
+            const line=lines.features.find(line=>line.id===serviceId);
+            if(!line)return;
+            const loading=!!map&&(!map.getLayer('lines-main')||!map.getSource('lines'));
+            if(loading&&(!event?.isTrusted||event.currentTarget!==button||
+                !visibleLayerControl(button)||getComputedStyle(button).visibility!=='visible'||
+                document.querySelector('dialog[open],.modal-backdrop[style*="flex"]')||
+                !serviceStopPattern(line).stationsOnLine.includes(station)))return;
+            const context=stationServiceContext(station,serviceId);
+            if(!context)return;
+            stationService=context;
             uiContainer.dataset.stationDrilldown='true';
             setLeftPanelMode('route-details',true);
-            setSelectedLine(serviceId,true);
+            // Like the mounted route chooser, this current control may update the model
+            // while a replacement style has no rail source. Its ready owner paints later.
+            if(loading){
+                if(!panelOpen||(leftPanelMode as LeftPanelMode)!=='route-details'||stationService!==context||
+                    selectedStationId!==station.id||!lines.features.includes(line))return;
+                setSelectedLine(serviceId,true,'chooser');
+                const active=document.activeElement;
+                if(active!==button&&active!==document.body&&active!==null)return;
+            }else setSelectedLine(serviceId,true);
             focusStationServiceReturn();
         });
     }
@@ -4203,11 +4219,23 @@ function showCohort(data:CohortInspector|null){
     renderCohortInspector(demandDetailsPanel,data,{
         select:(work,reverse)=>{if(data)requestCohort(data.home.coords,data.home.id,work,reverse);},
         overlay:mode=>{if(data)drawCohortOverlay(data,mode);},
-        plan:(from,to)=>{
+        plan:(from,to,event)=>{
+            const source=demandDetailsPanel.querySelector<HTMLButtonElement>('[data-cohort-journey]');
+            const owned=NYC_MODE&&!RUSH_MODE&&!ARL_MODE&&panelOpen&&leftPanelMode==='demand-details'&&
+                source&&event?.isTrusted&&event.detail===0&&event.currentTarget===source&&document.activeElement===source&&
+                visibleLayerControl(source)&&getComputedStyle(source).visibility==='visible';
             clearJourney();
             journeyOrigin={type:'Point',coordinates:[...from]};
             journeyDestination={type:'Point',coordinates:[...to]};
+            const pair=owned?groundComparisonPair():undefined,request=journeyRequest;
             setLeftPanelMode('journey-planner');planJourney();renderJourneyPlannerPanel();
+            if(!owned||!pair||!panelOpen||leftPanelMode!=='journey-planner'||journeyRequest!==request+1||
+                !tripChecking||groundComparisonPair()!==pair||visibleLayerControl(source)||
+                document.querySelector('dialog[open],.modal-backdrop[style*="flex"]'))return;
+            const active=document.activeElement;
+            if(active&&active!==source&&active!==document.body)return;
+            const target=journeyPlannerPanel.querySelector<HTMLButtonElement>('#set-origin-btn');
+            if(target&&visibleLayerControl(target)&&getComputedStyle(target).visibility==='visible')target.focus({preventScroll:true});
         }
     });
     if(data&&data.home.id!==data.work?.id){
@@ -4354,8 +4382,8 @@ function renderJourneyPlannerPanel() {
     const example=demoCoordinates.every(c=>stations.features.some(s=>s.geometry.coordinates.every((n,i)=>n===c[i])));
     container.innerHTML=`
         <h3>Journey Planner</h3>
-        <div class="journey-leg"><span class="leg-icon origin"></span><button id="set-origin-btn">${escapeHtml(originText)}</button><button type="button" class="sf-pick" data-pick-station="origin" aria-label="Search origin stations">Find</button></div>
-        <div class="journey-leg"><span class="leg-icon dest"></span><button id="set-dest-btn">${escapeHtml(destText)}</button><button type="button" class="sf-pick" data-pick-station="destination" aria-label="Search destination stations">Find</button></div>
+        <div class="journey-leg"><span class="leg-icon origin"></span><button id="set-origin-btn" aria-label="${journeyOrigin?'Origin: ':''}${escapeHtml(originText)}">${escapeHtml(originText)}</button><button type="button" class="sf-pick" data-pick-station="origin" aria-label="Search origin stations">Find</button></div>
+        <div class="journey-leg"><span class="leg-icon dest"></span><button id="set-dest-btn" aria-label="${journeyDestination?'Destination: ':''}${escapeHtml(destText)}">${escapeHtml(destText)}</button><button type="button" class="sf-pick" data-pick-station="destination" aria-label="Search destination stations">Find</button></div>
         <div class="journey-actions">${example?'<button id="example-trip-btn" class="primary">Try demo trip</button>':''}<button id="clear-journey-btn">Clear</button></div>
         <div id="journey-results-container">${resultHtml}</div>`;
     container.querySelectorAll<HTMLButtonElement>('[data-pick-station]').forEach(b=>b.onclick=()=>finder.open(b.dataset.pickStation as 'origin'|'destination'));

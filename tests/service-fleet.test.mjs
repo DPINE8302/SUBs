@@ -967,6 +967,49 @@ test('inspector reports a shared terminal hold without a fabricated numeric depa
 
 });
 
+
+for(const [city,base] of [['bangkok',blueCorridorLayout()],['new-york',nycCorridorLayout()]])test(city+' real held Express does not consume the next terminal estimate for a different train',()=>{
+    const w=harness();
+    w.send('SET_CITY',{city});w.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+    const main={...base.lines[0],properties:{...base.lines[0].properties,fleet:4,interval:120}};
+    const express={...main,id:2,properties:{...main.properties,id:2,sharedWith:1,cost:0,color:'#C44E25'}};
+    const layout=normalizeLayout({lines:[main,express],stations:base.stations});
+    w.send('UPDATE_NETWORK',{...layout,revision:2,persist:false});
+    const ends=[layout.stations[0].id,layout.stations.at(-1).id];
+    const inspect=id=>{w.send('WATCH_INSPECTOR',{stationId:id,lineId:2});return w.last('INSPECTOR_TELEMETRY');};
+    const held=frame=>Array.from(frame.station.heldDepartures??[],x=>x.trainId);
+    const firstEstimate=(frame,toward)=>frame.station.upcoming.find(r=>r.lineId===2&&r.toward===toward);
+    w.send('START');for(let i=0;i<10;i++)w.tick();
+    const open=w.last('TICK');
+    assert.equal(open.simTime,25320);assert.equal(open.services[2].dispatchReliability.pending,2);
+    const estimates=ends.map((id,i)=>{
+        const frame=inspect(id),up=firstEstimate(frame,ends[1-i]);
+        assert.equal(held(frame).length,2);
+        assert.ok(up&&up.estimated&&!held(frame).includes(up.trainId));
+        assert.ok(frame.station.upcoming.every(row=>!held(frame).includes(row.trainId)));
+        assert.equal(up.at,25440,'only the next slot is estimated for the other train');
+        assert.equal(frame.station.upcoming.find(row=>row.lineId===1&&row.toward===ends[1-i]).at,25440);
+        return up;
+    });
+    for(let i=0;i<3;i++)w.tick();
+    assert.equal(w.last('TICK').simTime,25356);
+    for(const [i,id] of ends.entries()){
+        const frame=inspect(id);
+        assert.deepEqual(held(frame),[]);
+        assert.deepEqual({...firstEstimate(frame,ends[1-i])},{...estimates[i]},'no estimate jump on release');
+        const when=w.last('TICK').services[2].recent.find(row=>row.stationId===id);
+        assert.deepEqual([when.scheduledAt,when.at,when.scheduleDelaySeconds],[25320,25356,36]);
+    }
+    for(let i=0;i<13;i++)w.tick();
+    assert.equal(w.last('TICK').simTime,25512);
+    for(const [i,id] of ends.entries()){
+        const frame=inspect(id);
+        const departure=frame.station.recent.find(row=>row.kind==='departure'&&row.trainId===estimates[i].trainId);
+        assert.equal(departure?.at,25476,'physical shared signals still release late');
+        assert.equal(w.last('TICK').services[2].recent.find(row=>row.stationId===id&&row.at===departure.at)?.scheduledAt,25440);
+    }
+});
+
 const plannerPair=()=>{
  const coords=[[100.50,13.74],[100.532,13.74],[100.564,13.74]];
  const stations=coords.map((coordinates,i)=>({type:'Feature',id:i+1,geometry:{type:'Point',coordinates},

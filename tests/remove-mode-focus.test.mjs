@@ -86,7 +86,7 @@ function exercise({width=320,detail=0,trusted=true,outside=false,outsideExit=fal
     ui.append(dock);ui.append(panel);ui.append(external);ui.append(canvas);
     panel.append(construction,'.panel-content.active');construction.append(remove);construction.append(options);panel.append(journeySheet);
     for(const [id,name] of [['set-origin-btn','Pick Origin'],['set-dest-btn','Pick Destination']]){
-        assert.ok(app.includes('<button id="'+id+'">'),'use the app’s actual Journey button ID');
+        assert.match(app,new RegExp('<button id="'+id+'"(?:\\s|>)'),'use the app’s actual Journey button ID');
         journeySheet.append(new Node(name),'#'+id);
     }
     panel.hidden=true;panel.inert=true;

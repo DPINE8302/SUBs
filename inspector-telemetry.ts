@@ -64,9 +64,11 @@ export function estimateDepartures(now:number,station:InspectId,trains:readonly 
     const align=(at:number)=>now+p.tick*Math.max(1,Math.ceil((at-now)/p.tick));
     const nextSlot=(line:LineState,end:number,earliest:number,last:number)=>
         Math.max((line.service.slot[end]??-1)+1,last+1,Math.floor((align(earliest)-p.tick)/line.interval)+1);
+    // Held nominees already have a current reservation (or an Auto hold).
+    // Omit their unknown release from both the downstream and terminal estimates.
     const stages=new Map<string,{train:Vehicle;line:LineState;end:number;ready:number}[]>(),fromStaging=new Map<number,number>();
     for(const train of trains){
-        if(train.state!=='dwelling'||train.retiring||train.retired)continue;
+        if(train.state!=='dwelling'||train.retiring||train.retired||hideEta?.has(train.id))continue;
         const line=getLine(train.lineId);
         if(!line||line.interval<=0||line.stationDistances.length<2)continue;
         const end=train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;
@@ -83,7 +85,7 @@ export function estimateDepartures(now:number,station:InspectId,trains:readonly 
     }
     const rows:{row:DepartureEstimate;line:LineState;end:number;earliest:number}[]=[];
     for(const t of trains){
-        if(t.retiring||t.retired)continue;
+        if(t.retiring||t.retired||hideEta?.has(t.id))continue;
         const line=getLine(t.lineId);if(!line)continue;
         const stops=line.stationDistances,last=stops.length-1,idx=stops.findIndex(s=>s.id===station);
         if(last<1||idx<0)continue;
@@ -117,5 +119,5 @@ export function estimateDepartures(now:number,station:InspectId,trains:readonly 
         const due=nextSlot(line,end,earliest,slots.get(key)??-1);
         slots.set(key,due);row.at=now+Math.max(1,Math.ceil((due*line.interval-now)/p.tick))*p.tick;
     }
-    return rows.map(r=>r.row).filter(r=>!hideEta?.has(r.trainId)).sort((a,b)=>a.at-b.at||a.trainId-b.trainId).slice(0,20);
+    return rows.map(r=>r.row).sort((a,b)=>a.at-b.at||a.trainId-b.trainId).slice(0,20);
 }
