@@ -22,7 +22,7 @@ import { normalizeFunding, fundArrival } from './city-funding';
 import {STATION_BUILD_COST,STATION_BUILD_COST_CENTS,type CareerStopReceipt} from './career-stop-command';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_COHORT,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
-import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
+import { RUNNING_BUFFER_M,runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
 import { SharedTerminalDispatcher,CONSIST_METERS } from './terminal-signals';
 import { servedStops } from './shared-service';
 import { findFastestJourney, findClockJourney, findAccessibleJourney, MAX_ACCESS_METERS, WALK_SPEED_MPS, MAX_TRANSFERS, type TransfersFrom, type AccessStop, type ServiceLine, type Itinerary } from './transit-routing';
@@ -1190,13 +1190,44 @@ function recordDeparture(train:Train,line:SimLine,terminal:0|1,slot:number|null)
         direction:train.direction,boarded:train.visitBoarded??0,...(slot===null?{}:{scheduledAt:simTime-delay,scheduleDelaySeconds:delay})}];
 }
 
+type AutoTerminalYard={
+    ends:[number,number];clearance:number;occupied:[boolean,boolean];next:[Train?,Train?];
+};
+function independentAutoYards(lines:readonly SimLine[]){
+    const yards=new Map<SimLine,AutoTerminalYard>();
+    if(careerClock||rushEnabled||arlEnabled)return yards;
+    const sharedParents=new Set(lines.map(line=>line.sharedWith));
+    for(const line of lines){
+        if(line.interval!==0||line.sharedWith!==undefined||sharedParents.has(line.id)||line.stationDistances.length<2)continue;
+        const first=line.stationDistances[0].distance,last=line.stationDistances.at(-1)!.distance;
+        if(!Number.isFinite(last-first)||last<=first)continue;
+        yards.set(line,{ends:[first,last],clearance:Math.min(CONSIST_METERS+RUNNING_BUFFER_M,last-first),
+            occupied:[false,false],next:[]});
+    }
+    return yards;
+}
 function updateTrains() {
-    const mainline:RunningTrain[]=[];
-    for(const line of Object.values(simLines))line.runningLimited=0;
+    const mainline:RunningTrain[]=[],lines=Object.values(simLines),autoYards=independentAutoYards(lines);
+    for(const line of lines)line.runningLimited=0;
     for(const t of trains){
-        if(t.retired||!terminalDispatcher.protected(t.lineId))continue;
-        const l=simLines[t.lineId];
-        if(!l||(t.state==='dwelling'&&terminalIndex(t,l)!==-1))continue;
+        if(t.retired)continue;
+        const l=simLines[t.lineId],yard=autoYards.get(l);
+        if(!l||(!yard&&!terminalDispatcher.protected(t.lineId)))continue;
+        const terminal=t.state==='dwelling'?terminalIndex(t,l):-1;
+        if(terminal!==-1){
+            // Terminal dwell is staging, not in-line occupancy. Release at
+            // most one staged independent Auto train per outbound direction.
+            if(yard&&t.dwellTimeRemaining<=TICK_SECONDS&&(!t.retiring||t.passengers.length)){
+                const next=yard.next[terminal];
+                if(!next||t.dwellTimeRemaining<next.dwellTimeRemaining||
+                    t.dwellTimeRemaining===next.dwellTimeRemaining&&t.id<next.id)yard.next[terminal]=t;
+            }
+            continue;
+        }
+        if(yard){
+            const side=t.direction===1?0:1,progress=(t.distanceAlongLine-yard.ends[side])*t.direction;
+            if(progress>=-yard.clearance&&progress<yard.clearance)yard.occupied[side]=true;
+        }
         mainline.push({id:t.id,track:l.sharedWith??l.id,direction:t.direction,distance:t.distanceAlongLine});
     }
     const authority=runningAuthorities(mainline,CONSIST_METERS);
@@ -1205,6 +1236,7 @@ function updateTrains() {
     trains.forEach(t => {
         const line = simLines[t.lineId];
         if (!line || line.stationDistances.length < 2) return;
+        const yard=autoYards.get(line);
         
         // Handle dwell time
         if (t.state === 'dwelling') {
@@ -1225,8 +1257,9 @@ function updateTrains() {
                         if(slot===null||line.service.slot[terminal]===slot)return;
                         completedSlot=slot;line.service.slot[terminal]=slot;
                         boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
-                    }else if(t.terminalBoardingDeferred){
-                        boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
+                    }else{
+                        if(yard&&(yard.occupied[terminal]||yard.next[terminal]!==t))return;
+                        if(t.terminalBoardingDeferred)boardPassengers(t,line,line.stationDistances[t.currentStationIndex].id);
                     }
                     t.terminalBoardingDeferred=false;
                     recordDeparture(t,line,terminal,completedSlot);
@@ -1262,7 +1295,7 @@ function updateTrains() {
         if(limit){
             const freeSpeed=t.speed;
             t.speed=protectedSpeed(freeSpeed,limit.available,TICK_SECONDS,TRAIN_ACCELERATION);
-            if(freeSpeed-t.speed>0.001)line.runningLimited=(line.runningLimited??0)+1;
+            if(freeSpeed-t.speed>0.001&&!yard)line.runningLimited=(line.runningLimited??0)+1;
         }
         const distanceMoved = t.speed * TICK_SECONDS;
         const before=t.distanceAlongLine;

@@ -1097,11 +1097,11 @@ function fitCityCorridor(){
     const phone=matchMedia('(max-width:700px)').matches;
     map.fitBounds(b,{padding:phone?{top:95,bottom:155,left:42,right:42}:{top:110,bottom:150,left:panelOpen?(leftPanelContainer?.offsetWidth||285)+45:80,right:125},duration:0});
 }
-function fitServiceOnMap(stage:'activation'|'fit'='fit'){
-    if(!map?.getCanvas)return false;
+function fitServiceOnMap(stage:'activation'|'fit'|'owner-lost'='fit'){
+    if(!map?.getCanvas&&stage!=='owner-lost')return false;
     const status=routeDetailsPanel.querySelector<HTMLElement>('[data-fit-service-status]');
     // A starting Street map cannot retain Fit over the pending renderer handoff.
-    if(!(map instanceof SchematicMap)&&uiContainer.dataset.mapReady!=='true'){
+    if(stage==='owner-lost'||(!(map instanceof SchematicMap)&&uiContainer.dataset.mapReady!=='true')){
         if(status){
             delete status.dataset.fitTracksHidden;
             status.textContent='Fit didn’t run during the map switch. Try again when the map is ready.';
@@ -3588,27 +3588,35 @@ function resetArlCorridorFromHome(scene:SchematicMap,canvas:HTMLCanvasElement,so
     const route=lines.features[0];
     if(!route||lines.features.length!==1||stations.features.length!==8)return;
     const inspector=panelOpen?leftPanelContainer.getBoundingClientRect():undefined;
+    let fitted:boolean;
     if(matchMedia('(max-width:700px)').matches){
-        fitArlCorridor(route,stations.features,points=>fitCompactBangkokOpening(scene,points,15,true,inspector));
+        fitted=fitArlCorridor(route,stations.features,points=>fitCompactBangkokOpening(scene,points,15,true,inspector));
     }else{
         const frame=canvas.getBoundingClientRect(),measured=inspector?serviceFitInsets(frame,inspector):null;
         if(inspector&&!measured)return;
         const padding={top:Math.max(95,measured?.top??0),bottom:Math.max(110,measured?.bottom??0),
             left:Math.max(inspector?355:28,measured?.left??0),right:Math.max(72,measured?.right??0)};
-        fitArlCorridor(route,stations.features,points=>
+        fitted=fitArlCorridor(route,stations.features,points=>
             scene.fitRoutePath(points,padding,15,(points[0][1]+points[points.length-1][1])/2,null,true));
+    }
+    if(!fitted||map!==scene||scene.getCanvas()!==canvas||scene.getSource('lines')!==source||scene.getPitch()!==0)return;
+    // Replay has no ordinary Bangkok camera observer; update the actual control only after this fit.
+    const tilt=document.getElementById('atlas-camera-mode');
+    if(tilt){
+        if(tilt.textContent!=='3D')tilt.textContent='3D';
+        if(tilt.getAttribute('aria-pressed')!=='false')tilt.setAttribute('aria-pressed','false');
     }
 }
 
 function fitArlCorridor(route:Feature<LineString>,stops:Feature<Point>[],fit:(points:number[][])=>boolean){
     const points=route.geometry.coordinates;
-    if(fit(points))return;
+    if(fit(points))return true;
     // A narrow canvas cannot always hold the entire route at the current minimum zoom.
     // Frame the opening section through the fourth real stop, without implying the airport is in view.
     const first=stops[0]?.geometry.coordinates,fourth=stops[3]?.geometry.coordinates;
-    if(!first||!fourth||points[0]?.[0]!==first[0]||points[0]?.[1]!==first[1])return;
+    if(!first||!fourth||points[0]?.[0]!==first[0]||points[0]?.[1]!==first[1])return false;
     const end=points.findIndex(point=>point[0]===fourth[0]&&point[1]===fourth[1]);
-    if(end>0)fit(points.slice(0,end+1));
+    return end>0&&fit(points.slice(0,end+1));
 }
 
 function renderArl(){
@@ -4226,6 +4234,8 @@ function renderRouteDetailsPanel() {
         if(!panelOpen||leftPanelMode!=='route-details'||!fit.isConnected)return;
         // Judge availability when pressed, before a style load or fallback can win the frame.
         if(!fitServiceOnMap('activation'))return;
+        const renderer=map,source=renderer?.getSource('lines'),generation=mapGeneration;
+        if(!renderer||!source){fitServiceOnMap('owner-lost');return;}
         const route=selectedLineId,revision=simulationRevision,context=stationService;
         requestAnimationFrame(()=>{
             // A queued click owns this visible Service control, not whatever
@@ -4233,6 +4243,12 @@ function renderRouteDetailsPanel() {
             if(!panelOpen||leftPanelMode!=='route-details'||route!==selectedLineId||
                 revision!==simulationRevision||context!==stationService||!fit.isConnected||
                 container.querySelector('[data-fit-city]')!==fit)return;
+            // A failed Street constructor can advance its attempt generation without
+            // replacing the still-ready Canvas or its source.
+            const retainedCanvas=renderer instanceof SchematicMap&&uiContainer.dataset.mapReady==='true';
+            if(map!==renderer||renderer.getSource('lines')!==source||generation!==mapGeneration&&!retainedCanvas){
+                fitServiceOnMap('owner-lost');return;
+            }
             fitServiceOnMap();
         });
     };
