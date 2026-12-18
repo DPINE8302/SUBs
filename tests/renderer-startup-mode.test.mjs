@@ -13,7 +13,7 @@ const source=ts.transpile([
     'let map,preferredBasemapLoaded=false,selectedStationId=null,selectedLineId=null,panelOpen=false,leftPanelMode="construction";',
     'let lastSavedTimestamp=0,savedMinute=0,draftWriteGuard,simulationProgress={simTime:0,budget:5e9};',
     'let lines={features:[]},stations={features:[]};',
-    part('async function handleSaveApiConfig()', 'function showApiConfigPanel('),
+    part('async function handleSaveApiConfig(', 'function showApiConfigPanel('),
     part('function readMapSetting(', 'function initSimulationWorker()'),
     part('async function main() {', '\nmain();'),
     'globalThis.p={main,switchMapRenderer,handleSaveApiConfig,get map(){return map;},get network(){return {lines:lines.features,stations:stations.features};},get clock(){return simulationProgress;}};',
@@ -47,7 +47,8 @@ function fixture(query='',custom=''){
     class SchematicMap extends Renderer{}
     class Street extends Renderer{constructor(options){super(options.container);this.options=options;instances.push(this);}}
     const ctx={URL,URLSearchParams,AbortSignal,location,localStorage,createDraftWriteGuard,captureMapView,SchematicMap,maplibregl:{Map:Street},
-      CITY:{center:[100.5,13.75]},NYC_MODE:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,uiContainer,mapModeButton:modeBtn,
+      CITY:{center:[100.5,13.75]},NYC_MODE:false,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,ordinaryResetComplete:false,isPlaying:false,
+      uiContainer,mapModeButton:modeBtn,
       document:{querySelector:q=>q==='#map'?root:q==='#save-now-btn'?saveBtn:null,
         getElementById:k=>k==='map'?root:k==='style-url-input'?copy:k==='access-token-input'?token:null,createElement:()=>new Node()},
       window:{addEventListener:noop},draftStatus,practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',

@@ -553,7 +553,7 @@ self.onmessage = (e) => {
             break;
         case 'RETRY_BANGKOK_DEMAND': {
             const request=payload?.request;
-            if(nycEnabled||careerClock||rushEnabled||arlEnabled||typeof self.fetch!=='function'||
+            if(nycEnabled||rushEnabled||arlEnabled||typeof self.fetch!=='function'||
                 placesState!=='unavailable'||activePlacesRetry!==undefined||!Number.isSafeInteger(request)||request<=lastPlacesRetry)break;
             // Initial load and ordinary renderer GETs remain single-shot. Only a player retry may reopen a failed load.
             lastPlacesRetry=request;activePlacesRetry=request;placesLoad=undefined;void loadPlaces(request);
