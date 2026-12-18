@@ -12,6 +12,7 @@ import {servedStops} from '../shared-service.ts';
 import {NYC_Q_HEADER,buildQProposal} from '../nyc-q-corridor.ts';
 import {normalizeLayout,saveDraft,loadDraft} from '../scenario-storage.ts';
 import {stationQueueHeadline,stationLive} from '../atlas-inspector-views.ts';
+import {stationServiceContext} from '../station-service-context.ts';
 
 const read=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
 const app=read('index.tsx'),layers=read('layers-focus.ts');
@@ -39,7 +40,7 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
     const six=ny&&!savedLayout?nycSixLayout(l.stations.length+1,2):{lines:[],stations:[]};
     const stations={features:[...l.stations,...six.stations]},lines={features:[...l.lines,...six.lines]};
     for(const line of lines.features)if(reverse.includes(line.id))line.geometry.coordinates.reverse();
-    const watched=[],highlights=[],focus=[],scene=[],root={hidden:false};let active=null,writes=0,distances=0;
+    const watched=[],highlights=[],focus=[],scene=[],navigation=[],root={hidden:false};let active=null,writes=0,distances=0;
     class Node{
         constructor(name,options={}){this.name=name;this.visibility=options.visibility??'visible';this.hidden=!!options.hidden;
             this.isConnected=true;this.dataset={};this.disabled=false;this.textContent=name;}
@@ -51,17 +52,17 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
     class Button extends Node{}
     const body=new Node('BODY'),outside=new Button('Map layers');
     const document={body,get activeElement(){return active;}};active=body;
-    let heading,rows,plan,observed,count,caption,html='';
-    const containsOld=el=>!!rows&&[heading,plan,observed,count,caption,...rows].includes(el);
+    let heading,rows,services,plan,observed,count,caption,html='';
+    const containsOld=el=>!!rows&&[heading,plan,observed,count,caption,...rows,...services].includes(el);
     const panel={scrollTop:120,querySelector(q){return {'[data-station-heading]':heading,'.sf-plan':plan,'[data-observed-station]':observed,
         '[data-station-queue]':count,'[data-station-queue-label]':caption}[q]??null;},
-        querySelectorAll(q){return q==='[data-nearby-station]'?rows:[];},
+        querySelectorAll(q){return q==='[data-nearby-station]'?rows:q==='[data-station-service]'?services:[];},
         get innerHTML(){return html;},
         set innerHTML(value){
             html=value;const rebuilding=writes++>0;
             if(rows&&!holdActivation){
                 const missing=containsOld(active);
-                for(const n of [heading,plan,observed,count,caption,...rows])n.isConnected=false;
+                for(const n of [heading,plan,observed,count,caption,...rows,...services])n.isConnected=false;
                 if(missing)active=nullBlur?null:body;
             }
             if(rebuilding&&externalDuringPaint)active=outside;
@@ -73,6 +74,9 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
                 const btn=new Button(name,{visibility:!rebuilding&&sourceInvisible?'hidden':'visible',hidden:!rebuilding&&sourceHidden});
                 btn.caption=sub;btn.dataset.nearbyStation=i;return btn;
             });
+            services=[...html.matchAll(/data-station-service="(\d+)" aria-label="([^"]+)"><b>([^<]+)<\/b>([^<]+)/g)].map(([,id,name,badge,label])=>{
+                const btn=new Button(name);btn.dataset.stationService=id;btn.badge=badge;btn.label=label;return btn;
+            });
             plan=new Button('Plan a trip from here');observed=new Node('live');observed.ownerDocument=document;
             count=new Node('');caption=new Node('Count pending');
         }};
@@ -83,9 +87,12 @@ function fixture({ny=false,reverse=[],nullBlur=false,sourceInvisible=false,resul
         simulationProgress:{simTime:25200},simulationWorker:{postMessage:m=>watched.push([m.type,{...m.payload}])},
         map:{getSource:id=>id==='stations'?{}:null,setFeatureState:(id,change)=>highlights.push([id.id,change.selected]),
             fitBounds:()=>scene.push('fit bounds'),setCenter:()=>scene.push('set center'),resize:()=>scene.push('resize')},
-        showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){}};
+        showPanel:v=>{ctx.panelOpen=v;},renderRouteDetailsPanel(){},
+        stationServiceContext,stationService:null,uiContainer:{dataset:{}},
+        setLeftPanelMode:(...args)=>navigation.push(['pane',...args]),setSelectedLine:(...args)=>navigation.push(['line',...args]),
+        focusStationServiceReturn:()=>navigation.push(['return'])};
     vm.runInNewContext(code,ctx);ctx.p.renderStationDetails();
-    return {ctx,panel,watched,highlights,scene,focus,outside,body,get chainageDistances(){return distances;},
+    return {ctx,panel,watched,highlights,scene,focus,outside,body,navigation,get services(){return services;},get chainageDistances(){return distances;},
         get transferTitle(){return html.match(/<div><h3[^>]*>[^<]+<\/h3><small>([^<]+)/)?.[1];},get active(){return active;},get rows(){return rows;},get title(){return heading;},
         key(btn,{detail=0,trust=true,target=btn,owner=btn}={}){
             active=owner;btn.onclick({isTrusted:trust,detail,currentTarget:target});
@@ -142,6 +149,52 @@ test('mapped Union Square transfers keep their timed link when custom route name
         assert.equal(f.transferTitle,title);
         assert.equal(f.rows.find(n=>n.name==='14 St-Union Sq (6)').caption,'MTA platform link · 3 min');
     }
+});
+
+
+test('actual Union Square platform links remain actionable when nearer unserved stops fill the Nearby row cap',()=>{
+    const stock=realNYC(),platforms=[3,11,18];
+    const crowd=(selected,firstId=501)=>{
+        const stop=stock.stations.find(stop=>stop.id===selected),[x,y]=stop.geometry.coordinates;
+        return [[.00012,0],[-.00017,0],[0,-.00019],[0,.00023]].map(([dx,dy],i)=>{
+            const id=firstId+i;
+            return {...stop,id,properties:{id,name:'Station '+id,cost:25_000_000},
+                geometry:{type:'Point',coordinates:[x+dx,y+dy]}};
+        });
+    };
+    for(const selected of platforms){
+        const distractors=crowd(selected);
+        const base=fixture({ny:true,savedLayout:restored(stock),selected});
+        const links=base.rows.filter(row=>row.caption==='MTA platform link · 3 min').map(row=>row.name);
+        assert.equal(links.length,2);
+        const crowded={...stock,stations:[...stock.stations,...distractors]};
+        const after=fixture({ny:true,savedLayout:restored(crowded),selected});
+        assert.equal(after.rows.length,4);
+        assert.deepEqual(after.rows.map(row=>[row.name,row.caption]),[
+            ...links.map(name=>[name,'MTA platform link · 3 min']),
+            ['Station 501','10 m straight-line'],['Station 502','14 m straight-line'],
+        ]);
+        const first=after.rows[0];
+        after.key(first);
+        assert.equal(after.title.name,links[0]);
+        assert.equal(after.active,after.title);
+        assert.deepEqual(after.scene,[]);
+        const noLine=fixture({ny:true,savedLayout:restored({...crowded,lines:[]}),selected});
+        assert.deepEqual(noLine.rows.map(row=>row.name),distractors.map(stop=>stop.properties.name));
+        assert.ok(noLine.rows.every(row=>row.caption.endsWith(' m straight-line')));
+    }
+    const distractors=crowd(3,701);
+    const six=stock.lines[1],anchor=six.geometry.coordinates.findIndex(point=>samePlatformPoint(point,NYC_PLATFORM['635']));
+    const stub={...six,geometry:{...six.geometry,coordinates:six.geometry.coordinates.slice(anchor-2,anchor+3)}};
+    const mapWithoutCallingSix=restored({lines:[stock.lines[0],stub,stock.lines[2]],stations:[...stock.stations,...distractors]});
+    const remaining=fixture({ny:true,savedLayout:mapWithoutCallingSix,selected:3});
+    assert.deepEqual(remaining.rows.map(row=>[row.name,row.caption]),[
+        ['14 St-Union Sq (Q)','MTA platform link · 3 min'],['Station 701','10 m straight-line'],
+        ['Station 702','14 m straight-line'],['Station 703','21 m straight-line'],
+    ]);
+    const bangkok=blueCorridorLayout(),selected=3;
+    const home=fixture({savedLayout:restored(bangkok),selected});
+    assert.deepEqual(home.rows.map(row=>[row.name,row.caption]),[['BL31 Sanam Chai','873 m straight-line']]);
 });
 
 
@@ -207,4 +260,53 @@ test('co-located and near-precision aliases retain the actual ownership and no f
     const actual=fixture({ny:true,savedLayout,selected:union.id});
     assert.equal(actual.chainageDistances,358);
     assert.match(actual.transferTitle,/L ↔ 6 ↔ Q · MTA minimum 3 min/);
+});
+
+test('authored Station track chips distinguish non-dispatchable stubs from real services without hiding their edit link',()=>{
+    for(const ny of [false,true]){
+        const stock=ny?realNYC():blueCorridorLayout(),selected=ny?11:3;
+        const parent=stock.lines.find(line=>line.id===(ny?2:1));
+        const stop=stock.stations.find(stop=>stop.id===selected),geometry=parent.geometry.coordinates;
+        const index=geometry.findIndex(p=>p.every((v,i)=>v===stop.geometry.coordinates[i]));
+        assert.ok(index>3);
+        const track=(id,coordinates,props={})=>({...parent,id,geometry:{...parent.geometry,coordinates},
+            properties:{...parent.properties,id,...props}});
+        const before=track(55,geometry.slice(index-2,index+1)),after=track(56,geometry.slice(index,index+3));
+        const other=stock.lines.filter(line=>line!==parent);
+        const blank=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:other})});
+        assert.match(blank.panel.innerHTML,/No service yet/);
+        const one=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:[...other,before]})});
+        assert.deepEqual(one.services.map(button=>[button.dataset.stationService,button.label,button.name]),
+            [['55','Track only','Line 55 · Track only, no trains']]);
+        assert.equal(one.transferTitle,'Station');
+        one.services[0].onclick();
+        assert.deepEqual(one.navigation,[['pane','route-details',true],['line',55,true],['return']]);
+        assert.equal(one.ctx.stationService.stationId,selected);
+        const two=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:[...other,before,after]})});
+        assert.equal(two.transferTitle,'Station');
+        assert.deepEqual(two.services.map(button=>button.label),['Track only','Track only']);
+        assert.deepEqual(two.rows.map(button=>[button.name,button.caption]),one.rows.map(button=>[button.name,button.caption]));
+        assert.ok(two.rows.length<=4);
+        const shortExpress=track(57,before.geometry.coordinates,{sharedWith:55});
+        const sharedStub=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:[...other,before,shortExpress]})});
+        assert.equal(sharedStub.transferTitle,'Station');
+        assert.deepEqual(sharedStub.services.map(button=>[button.badge,button.label]),[['L55','Track only'],['E55','Track only']]);
+        const mixed=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:[parent,before]})});
+        assert.equal(mixed.transferTitle,'Station','one viable pattern plus one stub is not an interchange');
+        assert.deepEqual(mixed.services.map(button=>button.label),['Local','Track only']);
+
+        const connected=fixture({ny,selected,savedLayout:restored(stock)});
+        assert.equal(connected.services[0].label,'Local');
+        if(ny){
+            assert.match(connected.transferTitle,/MTA minimum 3 min/);
+            assert.equal(connected.rows.find(row=>row.name==='14 St-Union Sq').caption,'MTA platform link · 3 min');
+        }
+        const first=stock.stations.find(stop=>stop.geometry.coordinates.every((v,i)=>v===geometry[0][i]));
+        const express=track(57,geometry,{sharedWith:parent.id});
+        const shared=fixture({ny,selected:first.id,savedLayout:restored({stations:stock.stations,lines:[parent,express]})});
+        assert.deepEqual(shared.services.map(button=>button.label),['Local','Express']);
+        assert.equal(shared.transferTitle,'Interchange');
+        const skipped=fixture({ny,selected,savedLayout:restored({stations:stock.stations,lines:[parent,express]})});
+        assert.deepEqual(skipped.services.map(button=>button.label),['Local']);
+    }
 });

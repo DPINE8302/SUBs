@@ -1527,8 +1527,10 @@ function renderStationDetails(){
     const sig=JSON.stringify([simulationRevision,station.id,station.properties.name]);
     if(sig!==stationSignature){
         const stopIndex=serviceStopIndex();
-        const routes=lines.features.filter(line=>
-            serviceStopPattern(line,stopIndex).stationsOnLine.some(stop=>stop.id===station.id));
+        const routes=lines.features.flatMap(line=>{
+            const {stationsOnLine}=serviceStopPattern(line,stopIndex);
+            return stationsOnLine.some(stop=>stop.id===station.id)?[{line,dispatchable:stationsOnLine.length>1}]:[];
+        });
         // Only a mapped platform can have these published transfer links.
         const graph=NYC_MODE&&station.id!==undefined&&
             Object.values(NYC_PLATFORM).some(anchor=>samePlatformPoint(station.geometry.coordinates,anchor))?nycLayoutInterchanges():null;
@@ -1538,20 +1540,25 @@ function renderStationDetails(){
         const labels=[...new Set(badgesByPlatform.flat())].sort((a,b)=>['L','6','Q'].indexOf(a)-['L','6','Q'].indexOf(b));
         const transferTitle=labels.length>1&&badgesByPlatform.every(badges=>badges.length)?labels.join(' ↔ '):'Mapped platform link';
         const linked=walking.length?transferTitle+' · MTA minimum '+Math.min(...walking.map(t=>t.seconds))/60+' min':null;
+        const transferByStation=walking.length?new Map(walking.map(link=>[link.to,link.seconds] as const)):undefined;
+        // Keep genuine platform links discoverable before filling the nearby slots by distance.
         const nearby=stations.features.filter(x=>x.id!==station.id).map(x=>({
-            x,m:turfDistance(station.geometry.coordinates,x.geometry.coordinates)
-        })).filter(x=>x.m<=900).sort((a,b)=>a.m-b.m).slice(0,4);
+            x,m:turfDistance(station.geometry.coordinates,x.geometry.coordinates),
+            transfer:x.id===undefined?undefined:transferByStation?.get(x.id),
+        })).filter(x=>x.m<=900).sort((a,b)=>Number(b.transfer!==undefined)-Number(a.transfer!==undefined)||a.m-b.m).slice(0,4);
         stationSignature=sig;
         stationDetailsPanel.innerHTML=`<div class="station-summary">
-          <div><h3 tabindex="-1" data-station-heading>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.length>1?'Interchange':'Station'}</small></div>
+          <div><h3 tabindex="-1" data-station-heading>${escapeHtml(station.properties.name)}</h3><small>${linked?escapeHtml(linked):routes.filter(route=>route.dispatchable).length>1?'Interchange':'Station'}</small></div>
           <p><strong data-station-queue hidden></strong> <small data-station-queue-label>Count pending</small></p></div>
-          <div class="station-services">${routes.map(line=>{
+          <div class="station-services">${routes.map(({line,dispatchable})=>{
             const color=/^#[a-f0-9]{6}$/i.test(line.properties.color??'')?line.properties.color:'#007B6B';
             const isExpress=!!line.properties.sharedWith;
-            return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(serviceName(line))}"><b>${isExpress?'E'+Number(line.properties.sharedWith):(mappedRouteBadge(line)??'L'+Number(line.id))}</b>${isExpress?'Express':'Local'}</button>`;
+            const name=dispatchable?serviceName(line):`Line ${line.id} · Track only, no trains`;
+            const label=dispatchable?(isExpress?'Express':'Local'):'Track only';
+            return `<button type="button" style="--service-color:${color}" data-station-service="${Number(line.id)}" aria-label="${escapeHtml(name)}"><b>${isExpress?'E'+Number(line.properties.sharedWith):(mappedRouteBadge(line)??'L'+Number(line.id))}</b>${label}</button>`;
           }).join('')||'<p class="mode-hint">No service yet</p>'}</div>
           <div data-observed-station class="ai-observed"></div><section class="ai-nearby"><h4>Nearby stations</h4>
-          ${nearby.length?nearby.map(({x,m},i)=>`<button type="button" data-nearby-station="${i}"><span>${escapeHtml(x.properties.name)}<small>${walking.some(t=>t.to===x.id)?'MTA platform link · '+Math.round(walking.find(t=>t.to===x.id)!.seconds/60)+' min':Math.round(m)+' m straight-line'}</small></span><span aria-hidden="true">›</span></button>`).join(''):'<p class="mode-hint">No other station within 900 m.</p>'}</section>
+          ${nearby.length?nearby.map(({x,m,transfer},i)=>`<button type="button" data-nearby-station="${i}"><span>${escapeHtml(x.properties.name)}<small>${transfer!==undefined?'MTA platform link · '+Math.round(transfer/60)+' min':Math.round(m)+' m straight-line'}</small></span><span aria-hidden="true">›</span></button>`).join(''):'<p class="mode-hint">No other station within 900 m.</p>'}</section>
           <button type="button" class="sf-plan">Plan a trip from here</button>`;
         stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-nearby-station]').forEach(btn=>btn.onclick=event=>{
             const near=nearby[Number(btn.dataset.nearbyStation)]?.x;
@@ -4273,7 +4280,7 @@ function renderJourneyPlannerPanel() {
         const {route}=journeyResult;
         const timing=timingExplanation(journeyResult.timingSource);
         const planned=journeyResult.plannedAt;
-        const walking=(journeyResult.walkToStationTime??0)+(journeyResult.walkFromStationTime??0)+route.transferTime;
+        const walking=(journeyResult.walkToStationTime??0)+(journeyResult.walkFromStationTime??0);
         const changes=Math.max(0,route.legs.length-1);
         const walks=journeyResult.walkAccess??[];
         const mapped=walks.some(w=>w.state==='routed'&&w.meters>0);
@@ -4281,9 +4288,9 @@ function renderJourneyPlannerPanel() {
         const stationName=(id:string|number)=>escapeHtml(stations.features.find(f=>f.id===id)?.properties.name??'Station '+id);
         resultHtml=`
           <div class="journey-result" data-transfers="${changes}">
-            <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+(route.homeWait??0)+walking)}</strong>
+            <div class="journey-summary"><strong>${formatJourneyTime(route.rideTime+route.waitTime+(route.homeWait??0)+(walking+route.transferTime))}</strong>
                 <span>${changes===0?'Direct':`${changes} transfer${changes>1?'s':''}`}</span></div>
-            <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Platform ${formatJourneyTime(route.waitTime)}</span>${route.homeWait?`<span>Leave later ${formatJourneyTime(route.homeWait)}</span>`:''}<span>Walk ${formatJourneyTime(walking)}</span></div>
+            <div class="journey-breakdown"><span>Ride ${formatJourneyTime(route.rideTime)}</span><span>Platform ${formatJourneyTime(route.waitTime)}</span>${route.homeWait?`<span>Leave later ${formatJourneyTime(route.homeWait)}</span>`:''}<span>Walk ${formatJourneyTime(walking)}</span>${route.transferTime>0?`<span>Transfer time ${formatJourneyTime(route.transferTime)}</span>`:''}</div>
             <p class="mode-hint" data-journey-age role="status"></p>
             ${timing?`<p class="mode-hint" data-journey-timing="${escapeHtml(journeyResult.timingSource)}">${timing}${typeof planned==='number'&&Number.isFinite(planned)?` Checked at ${formatBoardingClock(planned)} game time.`:''}</p>`:''}
             ${mapped||estimated?`<p class="mode-hint" data-walk-status>${mapped?'Dotted lines: mapped walks on <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. ':''}${estimated?'Some walking distances are straight-line estimates outside mapped coverage.':''}</p>`:''}

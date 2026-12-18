@@ -6,7 +6,8 @@ import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import ts from 'typescript';
 import maplibre from 'maplibre-gl';
-import {nycCorridorLayout} from '../nyc-corridor.ts';
+import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
+import {buildQProposal} from '../nyc-q-corridor.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {STARTER_LOCAL_TRAINS} from '../operating-lab.ts';
@@ -28,7 +29,8 @@ for(const {fileName} of ts.preProcessFile(raw).importedFiles){
 const worker=ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(workerUrl.href)),
     {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS});
 function engine(city,layout={lines:[],stations:[]},fetchGraph){
-    const pending=new Map(),self={postMessage(m){
+    let tick;
+    const pending=new Map(),self={setInterval(run){tick=run;return 1;},clearInterval(){tick=undefined;},postMessage(m){
         const key=m.type+':'+m.payload?.request, resolve=pending.get(key);
         if(resolve){pending.delete(key);resolve(m.payload);}
     },async fetch(url){
@@ -39,7 +41,7 @@ function engine(city,layout={lines:[],stations:[]},fetchGraph){
     vm.runInNewContext(worker,{self,URL,TextDecoder,Response,Blob,DecompressionStream,exports:{},require:n=>deps[n]});
     const send=(type,payload)=>self.onmessage({data:{type,payload}});
     send('SET_CITY',{city});send('UPDATE_NETWORK',{revision:1,...layout,persist:false});
-    return Object.assign((type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);}),{send});
+    return Object.assign((type,result,payload)=>new Promise(resolve=>{pending.set(result+':'+payload.request,resolve);send(type,payload);}),{send,tick(count){while(count-->0)tick();}});
 }
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const clearMarkup=app.match(/<button id="clear-journey-btn">Clear<\/button>/)?.[0];
@@ -1483,6 +1485,64 @@ function mountRefresh(city,network,result,{origin,destination,demoCoordinates=[]
         start(){const control=refresh();assert.ok(control);control.focus();control.onclick({currentTarget:control,isTrusted:true,detail:0});},
         receive:payload=>f.p.receiveRefresh('JOURNEY_PLAN_RESULT',payload)};
 }
+
+test('actual rail itineraries keep access walking distinct from modeled station transfer time',{timeout:18000},async()=>{
+    const blue=blueCorridorLayout(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
+    const pack=JSON.parse(gunzipSync(readFileSync(new URL('../assets/cities/NYC/nyc-brooklyn-broadway-brooklyn.json.gz',import.meta.url))));
+    const q=buildQProposal(pack,17,3).layout;
+    const blueLine=blue.lines[0],coordinates=blueLine.geometry.coordinates;
+    const partOfBlue=(id,points)=>({...blueLine,id,properties:{...blueLine.properties,id},geometry:{...blueLine.geometry,coordinates:points}});
+    const split=normalizeLayout({stations:blue.stations,lines:[partOfBlue(1,coordinates.slice(0,20)),partOfBlue(2,coordinates.slice(19))]});
+    const ny=normalizeLayout({stations:[...l.stations,...six.stations,...q.stations],lines:[...l.lines,...six.lines,...q.lines]});
+    const format=seconds=>{const n=Math.round(seconds);return n<60?n+'s':Math.floor(n/60)+'m '+String(n%60).padStart(2,'0')+'s';};
+    for(const [city,layout,cases] of [
+        ['bangkok',split,[[1,2,0,[],0],[1,6,0,[45],0],[6,1,0,[45],0],[1,6,-.00035,[45],116]]],
+        ['new-york',ny,[[1,6,0,[],0],[6,7,0,[180],0],[7,6,0,[180],0],[6,17,0,[45,180],0],[6,7,-.00035,[180],180]]],
+    ]){
+        for(const graph of ['mapped','unavailable']){
+            const ask=engine(city,layout,(url,packaged)=>graph==='unavailable'&&url.pathname.includes('walk')?new Response('',{status:503}):packaged());
+            ask.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+            ask.send('START');ask.tick(20);
+            for(const [from,to,offset,transfers,expectedWalk] of cases){
+                if(graph==='unavailable'&&!offset)continue;
+                const at=id=>layout.stations.find(stop=>stop.id===id).geometry.coordinates;
+                const [lng,lat]=at(from),origin=[lng+offset,lat],destination=at(to);
+                const request=(id)=>ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{origin,destination,request:id,dispatchRevision:1});
+                const accepted=await request(21),superseded=await request(20);
+                const {route}=accepted,caseName=JSON.stringify({city,graph,from,to,offset});
+                assert.ok(route,caseName);
+                assert.deepEqual(Array.from(route.legs.slice(1),leg=>leg.transferTime),transfers,caseName);
+                const walk=accepted.walkToStationTime+accepted.walkFromStationTime;
+                if(graph==='mapped'){
+                    assert.equal(Math.round(walk),expectedWalk,caseName);
+                    assert.ok(accepted.walkAccess.every(access=>access.state==='routed'));
+                }else{
+                    assert.ok(walk>0&&walk<expectedWalk,caseName);
+                    assert.equal(accepted.walkAccess[0].state,'uncovered');
+                }
+                if(transfers.length===2)assert.deepEqual(Array.from(route.legs,leg=>leg.lineId),[1,1,3],'real same-line L reboard before Q');
+                const f=mountRefresh(city,layout,null,{origin,destination});f.receive(accepted);
+                const html=f.scope.markup;
+                const breakdown=html.split('<div class="journey-breakdown">')[1]?.split('</div>')[0];
+                assert.ok(breakdown,caseName);
+                assert.match(breakdown,new RegExp('<span>Walk '+format(walk)+'</span>'));
+                if(transfers.length)assert.match(breakdown,new RegExp('<span>Transfer time '+format(route.transferTime)+'</span>'));
+                else assert.doesNotMatch(breakdown,/Transfer time/);
+                assert.equal(html.match(/<div class="journey-summary"><strong>([^<]+)/)?.[1],
+                    format(route.rideTime+route.waitTime+(route.homeWait??0)+(walk+route.transferTime)),caseName);
+                assert.equal(f.layers.get('journey-walk').features.length,graph==='mapped'&&offset?1:0);
+                assert.equal(f.layers.get('journey-route').features.length,route.legs.length);
+                if(graph==='unavailable')assert.match(html,/straight-line estimates outside mapped coverage/);
+                f.receive(superseded);
+                assert.equal(f.scope.markup,html);
+                assert.equal(f.f.journeyResult,accepted);
+                assert.deepEqual(f.posts,[]);
+            }
+            ask.send('PAUSE');
+        }
+    }
+});
+
 for(const city of ['bangkok','new-york'])test(city+' targeted Refresh restore depends on actual owned waiting node after a genuine mapped Worker reply',{timeout:18000},async()=>{
     const network=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
     const origin=network.stations[1].geometry.coordinates,destination=network.stations.at(-2).geometry.coordinates;
