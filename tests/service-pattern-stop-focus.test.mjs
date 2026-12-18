@@ -413,3 +413,33 @@ test('the Service stop fit still runs on no change, an equal net pose, or an unr
   assert.equal(f.ctx.selectedStationId,f.target.id,reason);assert.strictEqual(f.document.activeElement,focus,reason);
  }
 });
+
+
+test('a current Station chip keeps Service Back and its exact route while the replacement source is unready',()=>{
+ for(const [city,layout] of [['BKK',blueCorridorLayout()],['NYC',nycCorridorLayout()]])for(const foreign of [false,true]){
+   const f=setup(layout,city,1120,{initialStation:3}),c=f.ctx,map=c.map;
+   const live=f.chips().find(chip=>chip.dataset.stationService==='1');
+   const outside=c.leftPanelContainer.querySelector('foreign-control');
+   if(foreign){
+      const watch=c.watchInspector;
+      c.watchInspector=()=>{watch();if(c.selectedLineId===1)outside.focus();};
+   }
+   assert.ok(live.visible);
+   c.document.querySelector=()=>null;
+   map.getLayer=()=>undefined;map.getSource=()=>undefined;c.uiContainer.dataset.mapReady='false';
+   live.focus();live.onclick({currentTarget:live,isTrusted:true,detail:0});
+   const back=f.service.querySelector('[data-station-return]');
+   assert.equal(c.selectedLineId,1);
+   assert.equal(c.selectedStationId,3);
+   assert.equal(c.leftPanelMode,'route-details');
+   assert.equal(f.document.activeElement,foreign?outside:back);
+   assert.match(f.service.markup,/ASSIGNED TRAINS/);
+   map.getLayer=()=>true;map.getSource=()=>true;c.uiContainer.dataset.mapReady='true';
+   c.open();back.onclick();
+   assert.equal(c.selectedStationId,3);
+   assert.equal(c.selectedLineId,null);
+   assert.equal(c.leftPanelMode,'station-details');
+   assert.equal(f.document.activeElement,f.chips().find(chip=>chip.dataset.stationService==='1'));
+   assert.deepEqual(f.calls,[]);
+ }
+});

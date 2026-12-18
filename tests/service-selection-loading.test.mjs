@@ -4,6 +4,8 @@ import test from 'node:test';
 import vm from 'node:vm';import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';import {arlCorridorLayout} from '../arl-corridor.ts';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';import {normalizeLayout} from '../scenario-storage.ts';
+import {indexTrackStops} from '../rail-stop-index.ts';
+import {activeStationService,stationServiceContext} from '../station-service-context.ts';
 import {captureMapView,currentFittedTerminals,sameHandoffCamera,rememberFittedService} from '../map-handoff.ts';
 const read=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8'),app=read('index.tsx'),renderer=read('schematic-map.ts'),consoleSource=read('atlas-console.ts');
 const part=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return s.slice(i,j);};
@@ -15,6 +17,7 @@ const openTrip=app.match(/openTrip:\(\)=>setLeftPanelMode\('journey-planner'\)/)
 assert.ok(openBuild&&openTrip);
 const chooser=part(app,"        const picker = container.querySelector<HTMLSelectElement>('select[aria-label=\"Choose a line\"]');","        const expressAction=container.querySelector<HTMLButtonElement>('button[data-express-action]');");
 const options=app.match(/        const options = lines\.features\.map\([^\n]+/)[0];
+const stationBindings=part(app,"        stationDetailsPanel.querySelectorAll<HTMLButtonElement>('[data-station-service]').forEach", '    }\n    watchInspector();renderLiveInspector();');
 const compile=code=>new vm.Script(ts.transpile(code,{target:ts.ScriptTarget.ES2022}));
 const state=part(renderer,'    setFeatureState(target:','    private features(l:Layer)');
 const model=compile('globalThis.MapState=class{states=new Map();normalRailRevision=0;routeFitTerminals=null;draw(){}'+state+'}');
@@ -26,16 +29,19 @@ const appProgram=compile([
   part(app,'function watchInspector(){','function renderLiveInspector('),
   part(app,'function showPanel(','function focusStationServiceReturn('),
   part(app,'function setLeftPanelMode(','function setMode('),
-  idSelect,
+  idSelect,read('layers-focus.ts').slice(read('layers-focus.ts').indexOf('function visibleLayerControl')),
+  part(app,'function focusStationServiceReturn(', 'function dismissInspector('),
+  part(app,'function serviceStopIndex(){','function publishServiceRidership('),
+  'function openExactStation(id){selectStationForInspection(id);setLeftPanelMode("station-details");const station=stations.features.find(s=>s.id===id);'+stationBindings+'}',
   "function makeDock(){const icon=()=>''; const dockItem=(button,label,path,click)=>{button.textContent=label;if(click)button.onclick=click;dock.append(button);};"+tabs+
     "const parent=uiContainer,c={"+openBuild+','+openTrip+"};"+realDock+"return {serviceBtn,plannerBtn};}",
   'function renderRouteDetailsPanel(){const container=routeDetailsPanel;'+options+'container.options=options;'+chooser+'}',
   "function setupMapLayers(){map.addSource('lines',lines);map.addSource('stations',stations);map.addLayer('lines-main');map.addLayer('stations-points');}",
   part(app,'function readMapSetting(', 'function initSimulationWorker('),
-  'globalThis.p={startSchematic,switchMapRenderer,setSelectedLine,makeDock,renderRouteDetailsPanel,get map(){return map;}, get selected(){return selectedLineId;},get view(){return leftPanelMode;}, get pending(){return !!pendingFittedService;},get sceneClock(){return simulationProgress.simTime;},get budget(){return simulationProgress.budget;}};',
+  'globalThis.p={startSchematic,switchMapRenderer,setSelectedLine,makeDock,renderRouteDetailsPanel,openExactStation,close:()=>showPanel(false),get station(){return selectedStationId;},get returnStop(){return stationServiceStop()?.id??null;},get map(){return map;}, get selected(){return selectedLineId;},get view(){return leftPanelMode;}, get pending(){return !!pendingFittedService;},get sceneClock(){return simulationProgress.simTime;},get budget(){return simulationProgress.budget;}};',
  ].join('\n'));
 const holder={};model.runInNewContext(holder);
-function makeMap(city,{zero=false}={}){
+function makeMap(city,{zero=false,width=390}={}){
  const BKK=city==='bangkok',blue=blueCorridorLayout(),arl=arlCorridorLayout(),l=nycCorridorLayout(),six=nycSixLayout(7,2);
  const newSecond=BKK?{lines:arl.lines.map(f=>({...f,id:2,properties:{...f.properties,id:2}})),stations:arl.stations.map(f=>({...f,id:f.id+20,properties:{...f.properties,id:f.id+20}}))}:six;
  const base=BKK?blue:l;if(zero)base.lines[0].id=base.lines[0].properties.id=0;
@@ -43,7 +49,7 @@ function makeMap(city,{zero=false}={}){
  const profileCenter=layout.stations[1].geometry.coordinates;
  const location=new URL('https://metro.fixture.invalid/SUBs/?city='+city+'&map=simple');
  const writes=[],workers=[],instances=[],timers=[],snapshots=[],no=()=>{};
- let activeElement=null;
+ let activeElement=null,modal=null;
  class El{
    classList={toggle:no,contains:()=>false};attrs={};style={};dataset={};children=[];inert=false;hidden=false;isConnected=true;tabIndex=0;
    append(e){this.children.push(e);e.parent=this;}
@@ -52,12 +58,14 @@ function makeMap(city,{zero=false}={}){
    remove(){this.isConnected=false;if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
    setAttribute(k,v){this.attrs[k]=String(v);}removeAttribute(k){delete this.attrs[k];}
    querySelector(k){if(k.startsWith('#'))return this.children.find(x=>x.id===k.slice(1))??null;return null;}
-   addEventListener(){}focus(){activeElement=this;}closest(){return null;}
+   addEventListener(){}focus(){activeElement=this;}closest(){return this.hidden||this.parent?.inert?this:null;}
+   contains(n){return this.children.includes(n);}
+   getClientRects(){return this.isConnected&&!this.hidden?[{}]:[];}
  }
  const root=new El(),body=new El(),ui=new El(),dock=new El(),mapModeButton=new El();
  ui.append(dock);const uiQuery=ui.querySelector.bind(ui);
  ui.querySelector=q=>q==='.transit-dock'?dock:uiQuery(q)??dock.querySelector(q);
- const modal=null,document={
+ const document={
   body,documentElement:new El(),visibilityState:'visible',hasFocus:()=>true,
   querySelector:q=>q==='#map'?root:modal,getElementById:k=>k==='map'?root:null,
   createElement:()=>new El(),addEventListener:no,removeEventListener:no,get activeElement(){return activeElement;}
@@ -76,20 +84,22 @@ function makeMap(city,{zero=false}={}){
   constructor(options){super(options.container);instances.push(this);}
   setStyle(){this.sources.clear();this.layers.clear();this.states.clear();}
  }
- let picker=new El();const routeDetailsPanel=new El();
+ let picker=new El(),stationChip=new El();const routeDetailsPanel=new El(),stationDetailsPanel=new El();
+ stationDetailsPanel.append(stationChip);stationChip.dataset.stationService='1';
+ stationDetailsPanel.querySelectorAll=q=>q==='[data-station-service]'?[stationChip]:[];
  routeDetailsPanel.querySelector=q=>q.includes('select')?picker:null;
- const ctx={URL,URLSearchParams,AbortSignal,location,layout,CITY:{center:profileCenter},ACTIVE_CITY:city,NYC_MODE:!BKK,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
+ const ctx={URL,URLSearchParams,AbortSignal,location,layout,indexTrackStops,HTMLButtonElement:El,getComputedStyle:node=>({visibility:node.hidden?'hidden':'visible'}),CITY:{center:profileCenter},ACTIVE_CITY:city,NYC_MODE:!BKK,ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:false,
   captureMapView,currentFittedTerminals,sameHandoffCamera,rememberFittedService,SchematicMap,maplibregl:{Map:Street},
   uiContainer:ui,document,mapModeButton,dock,layersTrigger:new El(),inspectorTabs:new El(),routeDetailsPanel,
-  constructionPanel:new El(),journeyPlannerPanel:new El(),demandDetailsPanel:new El(),stationDetailsPanel:new El(),leftPanelContainer:new El(),
+  constructionPanel:new El(),journeyPlannerPanel:new El(),demandDetailsPanel:new El(),stationDetailsPanel,leftPanelContainer:new El(),
   practiceButton:{},demoButton:{},expressDemoButton:{},blueCorridorButton:{},nycDemandState:'ready',
   localStorage:{getItem:()=>null,setItem:(...a)=>writes.push(a)},window:{addEventListener:no,removeEventListener:no},
-  setTimeout(fn,ms){timers.push({fn,ms});return timers.length;},matchMedia:q=>({matches:q.includes('max-width')}),requestAnimationFrame:no,
+  setTimeout(fn,ms){timers.push({fn,ms});return timers.length;},matchMedia:q=>({matches:width<=700&&q.includes('max-width')}),requestAnimationFrame:no,
   OPENFREEMAP_STYLE:'https://fixture.invalid/public-style',fetch:async()=>({ok:true,json:async()=>({version:8,sources:{openmaptiles:{}},layers:[]})}),
   showBanner:no,showErrorBanner:no,updateApiBanner:no,removePracticeSites:no,refreshSix:no,handleLayerToggle:no,paintStationQueueHalos:no,currentStationQueues:()=>null,
   watchNycBuildingViewport:no,updateDrawingUIState:no,renderFirstService:no,syncJourneyFitCapability:no,mapCurrentJourneyPaths:no,mapJourneyPoints:no,
-  onMapClick:no,onMapMouseMove:no,renderStationDetails:no,eraseCohortOverlay:no,updateDraftOptionsToggle:no,closeMapLayers:no,updateRidershipVisibility:no,fitCityCorridor:no,
-  setMode:no,hideTripMap:no,resumeTripView:no,activeStationService:()=>null,serviceName:f=>f.id===1?'Current physical line':'Second physical line',escapeHtml:String,
+  onMapClick:no,onMapMouseMove:no,renderStationDetails:no,renderLiveInspector:no,eraseCohortOverlay:no,updateDraftOptionsToggle:no,closeMapLayers:no,updateRidershipVisibility:no,fitCityCorridor:no,
+  setMode:no,hideTripMap:no,resumeTripView:no,activeStationService,stationServiceContext,serviceName:f=>f.id===1?'Current physical line':'Second physical line',escapeHtml:String,
   simulationWorker:{postMessage:m=>workers.push(JSON.parse(JSON.stringify(m)))},
  };
  appProgram.runInNewContext(ctx);const p=ctx.p;
@@ -98,7 +108,11 @@ function makeMap(city,{zero=false}={}){
  const trip=()=>{const btn=dock.querySelector('#ac-journey');btn.focus();btn.onclick({detail:0});return btn;};
  const service=()=>{buttons.serviceBtn.focus();buttons.serviceBtn.onclick({detail:0});};
  const highlight=()=>[...p.map.states.entries()].filter(([,v])=>v.selected===true).map(([k])=>k).sort();
- return {p,ui,choose,trip,service,highlight,workers,writes,instances,location,layout,routeDetailsPanel,replaceChooser(){const old=picker;picker=new El();p.renderRouteDetailsPanel();return old;},get focus(){return activeElement;}};
+ const station=(id=3)=>{p.openExactStation(id);return stationChip;};
+ const retireChip=()=>{const old=stationChip;old.remove();stationChip=new El();stationDetailsPanel.append(stationChip);return old;};
+ return {p,ui,choose,trip,service,highlight,workers,writes,instances,location,layout,routeDetailsPanel,station,retireChip,
+     showModal(){modal=new El();},
+     replaceChooser(){const old=picker;picker=new El();p.renderRouteDetailsPanel();return old;},get focus(){return activeElement;}};
 }
 
 for(const city of ['bangkok','new-york'])for(const which of ['depart','choose','all','retain','glyph retry','retired callback','source only','hidden chooser','Line 0']){
@@ -144,3 +158,50 @@ for(const city of ['bangkok','new-york'])for(const which of ['depart','choose','
    assert.deepEqual(f.writes,[]);assert.equal(f.p.sceneClock,25920);assert.equal(f.p.budget,4.8e9);
  });
 }
+
+
+for(const city of ['bangkok','new-york'])test(city+' current Station service chooses the canonical line during actual renderer handoff',async()=>{
+ const press=(button,extras={})=>{button.focus();button.onclick({isTrusted:true,detail:0,currentTarget:button,...extras});};
+ for(const change of ['ready','loading','glyph','fallback','delayed cancelled owner','retired','retired after ready','changed station','hidden','closed','modal','wrong target','synthetic','changed calling pattern']){
+    const f=makeMap(city,{width:1120}),chip=f.station(),initialView=captureMapView(f.p.map);
+    assert.equal(f.p.view,'station-details');assert.equal(f.ui.dataset.panel,'open');
+    assert.deepEqual(f.workers.at(-1),{type:'WATCH_INSPECTOR',payload:{stationId:3}});
+    let street;
+    if(change!=='ready'){
+       await f.p.switchMapRenderer();street=f.instances.at(-1);
+       if(change==='glyph'){street.fire('style.load');street.fire('error',{error:{message:'fixture glyph trouble'}});}
+       assert.equal(street.getSource('lines'),undefined);
+    }
+    if(change==='retired'||change==='retired after ready')f.retireChip();
+    if(change==='retired after ready')street.fire('style.load');
+    if(change==='changed station'){f.retireChip();f.station(4);}
+    if(change==='hidden')chip.hidden=true;
+    if(change==='closed')f.p.close();
+    if(change==='modal')f.showModal();
+    if(change==='changed calling pattern'){
+       const line=f.layout.lines.find(l=>l.id===1), stop=f.layout.stations.find(s=>s.id===3);
+       line.geometry.coordinates=line.geometry.coordinates.filter(p=>p.some((v,i)=>v!==stop.geometry.coordinates[i]));
+    }
+    press(chip,change==='wrong target'?{currentTarget:null}:change==='synthetic'?{isTrusted:false}:{});
+    const admitted=['ready','loading','glyph','fallback','delayed cancelled owner'].includes(change);
+    assert.equal(f.p.view,admitted?'route-details':'station-details',change);
+    assert.equal(f.p.selected,admitted?1:null,change);
+    assert.equal(f.p.returnStop,admitted?3:null,change);
+    if(admitted)assert.deepEqual(f.workers.at(-1),{type:'WATCH_INSPECTOR',payload:{lineId:1}});
+    if(change==='fallback'||change==='delayed cancelled owner')street.fire('webglcontextlost');
+    if(change==='delayed cancelled owner')f.trip();
+    if(street)street.fire('style.load');
+    assert.equal(f.p.selected,admitted&&change!=='delayed cancelled owner'?1:null,change);
+    assert.equal(f.highlight().includes('lines:1'),admitted&&change!=='delayed cancelled owner',change);
+    if(admitted&&change!=='delayed cancelled owner'){
+       f.service();assert.equal(f.ui.dataset.panel,'map');
+       f.service();assert.equal(f.ui.dataset.panel,'open');assert.equal(f.p.selected,1);
+       assert.equal(f.p.returnStop,3);
+       assert.deepEqual(f.workers.at(-1),{type:'WATCH_INSPECTOR',payload:{lineId:1}});
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(captureMapView(f.p.map))),JSON.parse(JSON.stringify(initialView)),change);
+    assert.equal(f.p.sceneClock,25920);
+    assert.equal(f.p.budget,4.8e9);
+    assert.deepEqual(f.writes,[]);
+ }
+});

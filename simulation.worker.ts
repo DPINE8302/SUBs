@@ -300,6 +300,8 @@ let lastFleetRequest=0;
 let lastCareerStopRequest=0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
+let hasProcessedTick=false;
+const initialFormations=new WeakSet<SimLine>();
 const inspector=new InspectorTelemetry();
 let inspectorWatch:InspectorWatch={};
 const simLines: { [id: number | string]: SimLine } = {};
@@ -499,6 +501,7 @@ self.onmessage = (e) => {
                 lastFleetRequest=payload.request;
             }
             removalStamp=null;
+            if(count!==line.targetFleet)initialFormations.delete(line);
             line.targetFleet=count;
             fareComparison=emptyFareComparison();
             clearJourneyCache();
@@ -545,6 +548,7 @@ self.onmessage = (e) => {
             if(requested&&(payload.revision!==revision||!Number.isSafeInteger(payload.request)||payload.request<1||interval!==payload.interval))break;
             if(interval!==line.interval){
                 removalStamp=null;
+                if(requested)matchUnrunFormation(line,interval);
                 line.interval=interval;
                 fareComparison=emptyFareComparison();
                 line.service=newService();
@@ -887,6 +891,37 @@ function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Fea
     }else publishServiceState();
 }
 
+function trainPlacement(line:SimLine,index:number,fresh:boolean,timed:boolean,staged:boolean){
+    const distance=fresh?(line.length/line.targetFleet)*index:line.stationDistances[0].distance;
+    const at=timed&&index%2!==0?line.stationDistances.length-1:0;
+    const direction:Train['direction']=at!==0?-1:1;
+    const state:Train['state']=staged?'dwelling':'moving';
+    return {distanceAlongLine:staged?line.stationDistances[at].distance:distance,
+        direction,state,currentStationIndex:staged?at:-1,terminalBoardingDeferred:staged};
+}
+
+function matchUnrunFormation(line:SimLine,interval:number){
+    const timed=line.interval>0,next=interval>0;
+    // Only a pristine independent Sandbox fleet can still use its cold layout.
+    // Opening, pausing or editing a live train never repositions it.
+    if(timed===next||careerClock||rushEnabled||arlEnabled||hasProcessedTick||simulationInterval!==null||
+        !initialFormations.has(line)||line.sharedWith!==undefined||
+        Object.values(simLines).some(other=>other.sharedWith===line.id)||
+        line.stationDistances.length<2||!Number.isFinite(line.length)||line.length<=0)return;
+    const fleet=trains.filter(t=>t.lineId===line.id);
+    if(fleet.length!==line.targetFleet||!fleet.every((t,i)=>{
+        const place=trainPlacement(line,i,true,timed,timed);
+        return t.speed===0&&t.dwellTimeRemaining===0&&!t.passengers.length&&!t.retiring&&!t.retired&&
+            t.visitBoarded===undefined&&t.visitDenied===undefined&&t.capacity===TRAIN_CAPACITY&&
+            t.distanceAlongLine===place.distanceAlongLine&&t.direction===place.direction&&
+            t.state===place.state&&t.currentStationIndex===place.currentStationIndex&&
+            t.terminalBoardingDeferred===place.terminalBoardingDeferred;
+    }))return;
+    // Update the same train objects. IDs, queues, money and dispatch clocks are
+    // not recreated; subsequent service reports follow the existing edit path.
+    fleet.forEach((t,i)=>Object.assign(t,trainPlacement(line,i,true,next,next)));
+}
+
 function arrangeFleet(line: SimLine,stageAutoAdditions=false) {
     if (line.stationDistances.length < 2 || line.length <= 0) return;
     const current = trains.filter(t => t.lineId === line.id && !t.retired);
@@ -896,14 +931,10 @@ function arrangeFleet(line: SimLine,stageAutoAdditions=false) {
     // to an existing fleet starts at the first terminal, so it must visit the
     // platform before heading out, including if the interval is edited again.
     const staged=timed||(stageAutoAdditions&&current.length>0);
+    if(!hasProcessedTick&&!stageAutoAdditions&&!current.length)initialFormations.add(line);
     for (let i = current.length; i < line.targetFleet; i++) {
-        const distance = current.length === 0 ? (line.length / line.targetFleet) * i
-            : line.stationDistances[0].distance;
-        const at=timed&&i%2!==0?line.stationDistances.length-1:0;
-        trains.push({ id:nextTrainId++,lineId:line.id,distanceAlongLine:staged?line.stationDistances[at].distance:distance,
-            speed:0,direction:at!==0?-1:1,state:staged?'dwelling':'moving',dwellTimeRemaining:0,
-            currentStationIndex:staged?at:-1,terminalBoardingDeferred:staged,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false });
-
+        trains.push({id:nextTrainId++,lineId:line.id,...trainPlacement(line,i,!current.length,timed,staged),
+            speed:0,dwellTimeRemaining:0,passengers:[],capacity:arlEnabled?ARL_CAPACITY:TRAIN_CAPACITY,retiring:false});
     }
 }
 
@@ -950,6 +981,7 @@ function createDemandGrid() {
 // --- CORE SIMULATION ---
 
 function simulationTick() {
+    hasProcessedTick=true;
     simTime += TICK_SECONDS;inspector.setTime(simTime);
 
     // Daily/hourly updates

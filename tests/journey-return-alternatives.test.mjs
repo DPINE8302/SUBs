@@ -8,6 +8,7 @@ import ts from 'typescript';
 import maplibre from 'maplibre-gl';
 import {nycCorridorLayout,nycSixLayout} from '../nyc-corridor.ts';
 import {buildQProposal} from '../nyc-q-corridor.ts';
+import {renderCohortInspector} from '../atlas-inspector-views.ts';
 import {blueCorridorLayout} from '../blue-corridor.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
 import {STARTER_LOCAL_TRAINS} from '../operating-lab.ts';
@@ -31,6 +32,7 @@ const worker=ts.transpile(raw.replaceAll('import.meta.url',JSON.stringify(worker
 function engine(city,layout={lines:[],stations:[]},fetchGraph){
     let tick;
     const pending=new Map(),self={setInterval(run){tick=run;return 1;},clearInterval(){tick=undefined;},postMessage(m){
+        if(m.type==='NYC_DATA_STATE'&&m.payload?.state!=='ready')return;
         const key=m.type+':'+m.payload?.request, resolve=pending.get(key);
         if(resolve){pending.delete(key);resolve(m.payload);}
     },async fetch(url){
@@ -1411,6 +1413,8 @@ test('the early road action requires both current owned pins and preserves the A
 
 const refreshCode=ts.transpile([
     part('function groundComparisonPair(', 'function hideTripMap('),
+    part('function setLeftPanelMode(', 'function setMode('),
+    part('let cohortRequest=0;', 'function renderDemandDetailsPanel('),
     part('function hideTripMap(', 'function updateJourneyAge('),
     part('function updateJourneyAge(', 'type JourneyFocusMap'),
     part('type JourneyFocusMap', 'function fitJourney()'),
@@ -1419,7 +1423,7 @@ const refreshCode=ts.transpile([
     part('function formatJourneyTime(', 'function renderUI()'),
     'function receiveRefresh(type,payload){if(false){',
     part("        } else if (type === 'JOURNEY_PLAN_RESULT') {","        } else if(type==='FULL_WALK_RESULT'){"),
-    '}}globalThis.p={renderJourneyPlannerPanel,planJourney,receiveRefresh,clearJourney};',
+    '}}globalThis.p={renderJourneyPlannerPanel,planJourney,receiveRefresh,clearJourney,requestCohort,receiveNycCohort};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 
 function mountRefresh(city,network,result,{origin,destination,demoCoordinates=[]}){
@@ -1809,4 +1813,133 @@ test('the existing automatic stale retry carries the same Example owner through 
     assert.equal(f.btn('#example-trip-btn').hidden,true);
     assert.equal(f.active,f.f.document.body);
     assert.equal(f.posts.length,3);
+});
+
+
+function mountCohortJourney(network,data,{reverse=false,variation='',width=390}={}){
+    const f=mountRefresh('new-york',network,null,{}),ctx=f.f;
+    const noop=()=>{},nodes=new Map();
+    const make=key=>{const control=ctx.document.createElement('button');control.key=key;nodes.set(key,control);return control;};
+    const demand={
+        classList:{toggle(_key,active){
+            const source=nodes.get('[data-cohort-journey]');
+            if(!active&&source){
+                source.hidden=true;
+                if(f.active===source)f.focusBody();
+                if(variation==='newer foreign')f.run.focus();
+            }
+        }},
+        querySelector(key){if(key.startsWith('[data-cohort-mode='))return {click:noop};return nodes.get(key)??make(key);},
+        querySelectorAll:()=>[],
+    };
+    const buttons=()=>({classList:{toggle:noop},setAttribute:noop});
+    const blank=()=>({classList:{toggle:noop}});
+    f.scope.classList={toggle:noop};
+    ctx.document.querySelector=()=>variation==='modal'?{}:null;
+    const setPanel=value=>{ctx.panelOpen=value;};
+    Object.assign(ctx,{renderCohortInspector,drawCohortOverlay:noop,eraseCohortOverlay:noop,clearStationService:noop,
+        selectStationForInspection:noop,demandDetailsPanel:demand,leftPanelMode:'demand-details',constructionPanel:blank(),
+        routeDetailsPanel:blank(),stationDetailsPanel:blank(),showPanel:setPanel,
+        leftPanelContainer:{querySelector:()=>({scrollTo:noop})},constructionBtn:buttons(),plannerBtn:buttons(),analyticsBtn:buttons(),
+        setSelectedLine:noop,simulationRevision:1,CAREER_MODE:variation==='Career',
+        matchMedia:q=>({matches:q==='(max-width:700px)'&&width<=700})});
+    ctx.p.requestCohort(data.cohort.home.coords,data.cohort.home.id,data.cohort.work.id,reverse);
+    ctx.p.receiveNycCohort({...data,request:1});
+    const source=nodes.get('[data-cohort-journey]');
+    assert.ok(source&&demand.innerHTML.includes('Show trip options on the map'));
+    if(variation==='hidden destination')f.hide('#set-origin-btn');
+    if(variation==='already foreign')f.run.focus();else source.focus();
+    if(variation==='hidden opener')source.hidden=true;
+    if(variation==='newer render')f.duringRender(f.run);
+    if(variation==='newer pair'){
+        const original=ctx.renderJourneyPlannerPanel;
+        let renders=0;
+        ctx.renderJourneyPlannerPanel=()=>{original();if(++renders===2)ctx.journeyDestination={type:'Point',coordinates:network.stations[3].geometry.coordinates};};
+    }
+    source.onclick({
+        target:source,currentTarget:variation==='wrong target'?f.run:source,
+        isTrusted:variation!=='untrusted',detail:variation==='pointer'?1:0,
+    });
+    return {f,source};
+}
+
+test('a focused visible NYC Census trip button hands off only its own live ordered Journey, including its real rail reply',{timeout:16000},async()=>{
+    const network=nycCorridorLayout(),ask=engine('new-york',network),home=[-73.9433572,40.7123628];
+    ask.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:120});
+    const ready=await ask('GET_DEMAND_GRID','NYC_DATA_STATE',{});
+    assert.equal(ready.jobs,124492);
+    for(const [i,reverse] of [false,true].entries()){
+        const data=await ask('GET_NYC_COHORT','NYC_COHORT_RESULT',{coords:home,request:30+i,reverse});
+        assert.deepEqual([data.cohort.home.id,data.cohort.work.id,data.cohort.jobs],['36047049500','36061010100',31]);
+        const request={origin:data.cohort.origin,destination:data.cohort.destination,request:23,dispatchRevision:1};
+        const stale=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',{...request,request:22});
+        const matched=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',request);
+        assert.equal(matched.route.legs.length,1);
+        for(const [width,variation] of [[390,''],[1120,'Career'],[390,'pointer'],[390,'untrusted'],[1120,'wrong target'],
+            [390,'already foreign'],[390,'newer foreign'],[390,'newer render'],[390,'new endpoint'],[390,'newer pair'],[390,'hidden destination'],[390,'hidden opener'],[390,'modal']]){
+            const {f,source}=mountCohortJourney(network,data,{reverse,variation,width});
+            assert.deepEqual(f.posts.map(m=>m.type),['GET_NYC_COHORT','PLAN_JOURNEY']);
+            assert.deepEqual(f.posts[1].payload,request);
+            assert.ok(f.spinner(),variation);assert.equal(source.hidden,true);
+            const expected=['','Career','new endpoint'].includes(variation)?'#set-origin-btn':
+                ['already foreign','newer foreign','newer render'].includes(variation)?'#play-btn':'body';
+            assert.equal(f.active.key,expected,variation);
+            const pending=f.spinner(),focused=f.active;
+            f.receive(stale);assert.equal(f.spinner(),pending);assert.equal(f.active,focused);
+            if(variation==='newer pair')continue; // A newer pair is not entitled to the old action’s focus.
+            if(variation==='new endpoint')f.btn('#set-dest-btn').focus();
+            const settled=variation==='new endpoint'?'#set-dest-btn':expected;
+            f.receive(matched);
+            assert.equal(f.active.key,settled,variation);
+            if(expected==='#set-origin-btn'){
+                assert.notEqual(f.active,focused);
+                assert.equal(f.active,f.btn(settled));
+                assert.deepEqual({...f.reports.at(-1).options},{preventScroll:true});
+            }else assert.equal(f.active,focused,variation);
+            assert.equal(f.posts.length,2);
+        }
+    }
+});
+
+for(const city of ['bangkok','new-york'])test(city+' existing Journey pins keep visible text and distinguish endpoint names in the actual planner',{timeout:12000},async()=>{
+    const network=city==='bangkok'?blueCorridorLayout():nycCorridorLayout();
+    const [from,to]=[network.stations[1],network.stations.at(-2)];
+    const fresh=['Pick origin on map','Pick destination on map'];
+    const clear=mountRefresh(city,network,null,{});
+    const match=(f,originText,destText,originLabel,destLabel)=>{
+        const clean=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+        assert.ok(f.scope.markup.includes('<button id="set-origin-btn" aria-label="'+clean(originLabel)+'">'+clean(originText)+'</button>'));
+        assert.ok(f.scope.markup.includes('<button id="set-dest-btn" aria-label="'+clean(destLabel)+'">'+clean(destText)+'</button>'));
+        assert.ok(f.scope.markup.includes('aria-label="Search origin stations"'));
+        assert.ok(f.scope.markup.includes('aria-label="Search destination stations"'));
+    };
+    match(clear,...fresh,...fresh);
+    const named=[from.properties.name,to.properties.name];
+    const pins=[from.geometry.coordinates,to.geometry.coordinates];
+    const mapped=pins.map(([lng,lat])=>[lng+.00003,lat-.00002]);
+    const ask=engine(city,network);
+    ask.send('RESTORE_PROGRESS',{simTime:25200,budget:5e9,fareCents:city==='bangkok'?60:120});
+    for(const [origin,destination,labels] of [
+        [...pins,named],
+        [...mapped,['Selected on map','Selected on map']],
+    ]){
+        const f=mountRefresh(city,network,null,{origin,destination});
+        const endpointLabels=['Origin: '+labels[0],'Destination: '+labels[1]];
+        match(f,...labels,...endpointLabels);
+        f.f.p.planJourney();f.render();
+        assert.ok(f.spinner());
+        match(f,...labels,...endpointLabels);
+        f.btn('#set-origin-btn').focus();
+        const result=await ask('PLAN_JOURNEY','JOURNEY_PLAN_RESULT',f.posts[0].payload);
+        assert.ok(result.route?.legs.length);
+        f.receive(result);
+        match(f,...labels,...endpointLabels);
+        assert.equal(f.active,f.btn('#set-origin-btn'));
+        f.f.p.clearJourney();
+        match(f,...fresh,...fresh);
+        assert.deepEqual(f.posts.map(x=>x.type),['PLAN_JOURNEY']);
+    }
+    const mixed=mountRefresh(city,network,null,{origin:mapped[0]});
+    match(mixed,'Selected on map',fresh[1],'Origin: Selected on map',fresh[1]);
+    assert.deepEqual(mixed.posts,[]);
 });
