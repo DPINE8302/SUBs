@@ -48,7 +48,7 @@ function replay({playing=false,connected=true,invoke='hud',focus='source',auxVis
     // visibleLayerControl was built in the host realm; expose its DOM constructor for this replay.
     const prior=globalThis.HTMLButtonElement;
     globalThis.HTMLButtonElement=Button;
-    const context={document:doc,playBtn:btnRun,pauseBtn:btnPause,showPanel(){},RUSH_MODE:challenge==='rush',ARL_MODE:challenge==='arl',
+    const context={document:doc,playBtn:btnRun,pauseBtn:btnPause,showPanel(){},RUSH_MODE:challenge==='rush',ARL_MODE:challenge==='arl',pendingArlOpeningCamera:null,
         rushState:{done:false},arlState:{done:false},rushStarted:true,lines:{features:game.lines},stations:{features:game.stations},
         connectedTrackCount,setLeftPanelMode(){},modeHint:null,constructionPanel:{scrollTop:0},visibleLayerControl,
         getComputedStyle:n=>({visibility:n===target?auxVisibility:'visible',display:n.style.display}),matchMedia:()=>({matches:false}),

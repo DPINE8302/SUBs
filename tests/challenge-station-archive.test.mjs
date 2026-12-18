@@ -52,7 +52,7 @@ function fixture(mode,opening=25200){
     const queue={textContent:''},status={textContent:''};
     const labels={station:id=>board.stations.find(s=>s.id===id)?.properties.name??String(id),
         route:()=>({name:historical?'Airport Rail Link':'Line 1 · Local',badge:'1',color:'#2255BB'})};
-    const ctx={...rush,ARL_MODE:historical,RUSH_MODE:challenge,arlState:emptyArlScore(),rushState:rush.emptyRush(),
+    const ctx={...rush,ARL_MODE:historical,RUSH_MODE:challenge,pendingArlOpeningCamera:null,arlState:emptyArlScore(),rushState:rush.emptyRush(),
         rushStarted:false,rushBaseline:null,rushPlan:undefined,arlHudPauseHandoff:false,rushCard:null,
         ARL_START,ARL_BASE_BUDGET,emptyArlScore,arlCorridorLayout,rushStarterLayout,previewRushSetup,fleetSize,departureInterval,connectedTrackCount,
         simulationRevision:0,simulationProgress:{simTime:opening},inspectorWatch:'',inspectorTelemetry:null,

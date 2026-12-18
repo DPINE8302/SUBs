@@ -8,6 +8,11 @@ import {ARL_BASE_BUDGET,arlCorridorLayout} from '../arl-corridor.ts';
 import {connectedTrackCount} from '../first-service.ts';
 import {departureInterval,fleetSize} from '../service-fleet.ts';
 import {visibleLayerControl} from '../layers-focus.ts';
+import maplibregl from 'maplibre-gl';
+import {CityCamera,fitGroundBox,fitGroundPoints} from '../city-camera.ts';
+import {CITY_PROFILES} from '../city-profile.ts';
+import {captureMapView,sameHandoffCamera,schematicScaleForZoom,streetZoomForScale} from '../map-handoff.ts';
+import {corridorMetrics,trackPath,speedPath} from '../city-track-render.ts';
 
 const workerUrl=new URL('../simulation.worker.ts',import.meta.url),source=readFileSync(workerUrl,'utf8'),deps=new Map();
 for(const {fileName} of ts.preProcessFile(source).importedFiles){
@@ -20,7 +25,24 @@ const workerCode=ts.transpile(source.replaceAll('import.meta.url',JSON.stringify
 });
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true);
-const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel','setLeftPanelMode'];
+const fns=['createArlPanel','renderArl','prepareArl','setPlaying','setPlayingFromHud','showPanel','setLeftPanelMode',
+ 'fitCompactBangkokOpening','fitArlOpeningMap','revealArlOpeningAfterRun'];
+const renderer=readFileSync(new URL('../schematic-map.ts',import.meta.url),'utf8');
+const part=(source,a,b)=>{
+ const start=source.indexOf(a),end=source.indexOf(b,start+a.length);assert.ok(start>=0&&end>start,a);
+ return source.slice(start,end);
+};
+const cameraCode=ts.transpile([
+ 'const HOME=CITY.center,clamp=(v,a,b)=>Math.min(Math.max(v,a),b);',
+ part(renderer,'function segment(','export class SchematicMap'),
+ 'class SchematicMap {camera=new CityCamera();center=[...HOME];scale=CITY.scale;scaleMin=1700;scaleMax=370000;pitch=0;bearing=0;',
+ 'states=new Map();speedParents=new Map();host=rendererHost;canvas=fixtureCanvas;source={};draws=0;draw(){this.draws++;}',
+ 'getCanvas(){return this.canvas;}getSource(){return this.source;}getLayer(id){return ["stations-points","lines-main"].includes(id)?{id}:null;}',
+ 'features(l){return l.id==="stations-points"?stations.features:lines.features;}',
+ part(renderer,'    private syncCamera(){','    setCityBuildings('),
+ part(renderer,'    hasPaddedFitViewport(','    addMarker('),
+ '} globalThis.testSimpleScene=()=>new SchematicMap();',
+].join('\n'),{target:ts.ScriptTarget.ES2022});
 const tickGuard=app.match(/} else if \(type === 'TICK'\) \{\s*(if \(payload\.revision !== simulationRevision\) return;)/)?.[1];
 assert.ok(tickGuard);
 const finishCode=ts.transpile('(function(payload){'+tickGuard+app.slice(app.indexOf('            if(ARL_MODE&&payload.arl){'),
@@ -30,7 +52,7 @@ const runCode=ts.transpile(ast.statements.filter(s=>ts.isFunctionDeclaration(s)&
  .map(s=>s.getText()).join('\n')+'\n'+app.match(/    (?:(?:play|pause)Btn\.onclick = event => setPlayingFromHud|playBtn\.onblur =)[^\n]+/g).join('\n')+'\ncreateArlPanel();renderArl();',{target:ts.ScriptTarget.ES2022});
 
 function exercise({width=320,initial='paused',detail=0,focused=true,connected=true,
-    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause,fromHud=false,hudResume,complete}={}){
+    blur='body',transferOutside=false,targetDisabled=false,targetVisible=true,correctSource=true,trusted=true,hudPause,fromHud=false,hudResume,complete,geometry}={}){
  const board=arlCorridorLayout(6,300),received=[],commands=[],focusCalls=[];
  let timer,seed=429,last,restarting=false,finishing=false,completion;
  const math=Object.create(Math);
@@ -50,8 +72,23 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
     assert.equal(step.simTime,initial==='finished'?31500:27000);
     send('PAUSE');
  }
- let activeElement=null;
- const document={body:{id:'body'},get activeElement(){return activeElement;},set activeElement(next){
+ const height=geometry?.height??740,safeSide=geometry?.safeSide??0,safeBottom=geometry?.safeBottom??0;
+ let activeElement=null,cameraEvidence;
+ const screenBox=(left,top,right,bottom)=>({left,top,right,bottom,width:right-left,height:bottom-top});
+ const cameraBox=geometry?.covered?screenBox(0,0,width,height):screenBox(width-7-safeSide-(height<=500?92:44),57,width-7-safeSide,57+(height<=500?92:188));
+ const insetBox=selector=>({
+    '.transit-dock':screenBox(safeSide,height-102-safeBottom,width-safeSide,height-48-safeBottom),
+    '.subway-masthead':screenBox(Math.max(7,safeSide),7,148,51),
+    '.ap-utilities':screenBox(width-180,7,width-Math.max(7,safeSide),51),
+ })[selector];
+ const short=width>=540&&width<=700&&height<=500;
+ const frame=()=>short&&!sheet.hidden?screenBox(Math.min(306,Math.max(246,width*.44))+15,0,width,height-102-safeBottom):
+    screenBox(0,0,width,height);
+ const fixtureCanvas={get clientWidth(){return frame().width;},get clientHeight(){return frame().height;},getBoundingClientRect:frame};
+ const rendererHost={ownerDocument:{defaultView:{matchMedia:()=>({matches:width<=700}),getComputedStyle:()=>({visibility:'visible'})},
+    getElementById:()=>({querySelector:()=>({getBoundingClientRect:()=>cameraBox})})}};
+
+ const document={body:{id:'body'},querySelector:()=>geometry?.mask?{}:null,get activeElement(){return activeElement;},set activeElement(next){
     const old=activeElement;activeElement=next;if(old!==next)old?.onblur?.();
  }};
  const external={id:'external'};
@@ -99,24 +136,71 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  const cx={document,arlCard:null,arlState:last?.arl??emptyArlScore(),isPlaying:false,
     lines:{features:lines},stations:{features:stations},panelOpen:true,leftPanelMode:'construction',leftPanelContainer:sheet,
     constructionPanel:workspace,journeyPlannerPanel:workspace,routeDetailsPanel:workspace,demandDetailsPanel:workspace,
-    stationDetailsPanel:workspace,constructionBtn:workspace,analyticsBtn:workspace,plannerBtn:workspace,uiContainer:{dataset:{},querySelector:()=>null},
+    stationDetailsPanel:workspace,constructionBtn:workspace,analyticsBtn:workspace,plannerBtn:workspace,
+    uiContainer:{dataset:{mapReady:'true'},querySelector:selector=>geometry&&insetBox(selector)?{getBoundingClientRect:()=>insetBox(selector)}:null},
+    CityCamera,fitGroundBox,fitGroundPoints,CITY:CITY_PROFILES.bangkok,maplibregl,streetZoomForScale,schematicScaleForZoom,
+    corridorMetrics,trackPath,speedPath,fixtureCanvas,rendererHost,captureMapView,sameHandoffCamera,arlMapOpened:false,pendingArlOpeningCamera:null,
+    pendingMapView:null,selectedStationId:null,selectedLineId:null,
     playBtn:hudRun,pauseBtn:pause,RUSH_MODE:false,ARL_MODE:true,simulationRevision:1,arlHudPauseHandoff:false,connectedTrackCount,formatNumber:x=>x.toLocaleString('en-US'),
-    ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,simulationProgress:{},
+    ARL_START,ARL_BASE_BUDGET,arlCorridorLayout,emptyArlScore,fleetSize,departureInterval,completedSessionTrips:0,
+    simulationProgress:{simTime:last?.simTime??ARL_START,budget:last?.budget??ARL_BASE_BUDGET},
     matchMedia:q=>({matches:q==='(min-width:701px)'?width>=701:q==='(max-width:700px)'?width<=700:q==='(min-width:1100px)'?width>=1100:false}),
     getComputedStyle:target=>({visibility:target===pause&&(!targetVisible||restarting&&hudResume?.targetHidden)||target===hudRun&&hudPause?.targetHidden||target===run&&finishing&&complete?.targetHidden?'hidden':'visible'}),visibleLayerControl,
     clearStationService:noop,selectStationForInspection:noop,setSelectedLine:noop,mode:'none',watchInspector:noop,closeMapLayers:noop,updateDraftOptionsToggle:noop,updateRidershipVisibility:noop,
     renderFirstService(){if(transferOutside||hudPause?.transferOutside&&commands.includes('START')||restarting&&hudResume?.transferOutside||finishing&&complete?.transferOutside)document.activeElement=external;},renderRush:noop,renderRouteDetailsPanel:noop,
     setMode:noop,modeHint:null,updateProgressDisplay:noop,storeLayout:noop,cashflowDisplay:null,
-    loadScenario(layout){send('UPDATE_NETWORK',{...layout,revision:++cx.simulationRevision,persist:false});},
+    loadScenario(layout){
+        if(geometry){cx.lines.features=layout.lines;cx.stations.features=layout.stations;}
+        send('UPDATE_NETWORK',{...layout,revision:++cx.simulationRevision,persist:false});
+    },
     simulationWorker:{postMessage(m){commands.push(m.type);send(m.type,m.payload);}},
  };
  vm.createContext(cx);
  const original=globalThis.HTMLButtonElement;globalThis.HTMLButtonElement=Button;
  try{
+    if(geometry)vm.runInContext(cameraCode,cx);
     vm.runInContext(runCode,cx);
+    if(geometry){
+        const scene=cx.testSimpleScene();
+        cx.map=geometry.street?{fitBounds(bounds,opts){this.lastFit={bounds,opts};}}:scene;
+        if(geometry.restored){
+            scene.setSceneView({center:[100.54,13.72],bearing:27,pitch:21});
+            cx.pendingMapView=captureMapView(scene);
+        }
+        cx.fitArlOpeningMap(cx.map);
+        if(geometry.restored){scene.jumpTo(cx.pendingMapView);cx.pendingMapView=null;}
+        const initialArmed=!!cx.pendingArlOpeningCamera;
+        if(geometry.pan)scene.setSceneView({center:[100.548,13.72],bearing:33,pitch:28});
+        if(geometry.source)scene.source={};
+        if(geometry.canvas)scene.canvas={...fixtureCanvas};
+        if(geometry.revision)cx.simulationRevision++;
+        if(geometry.layout)cx.lines.features=structuredClone(cx.lines.features);
+        if(geometry.selection)cx.selectedStationId=1;
+        if(geometry.renderer)cx.map=cx.testSimpleScene();
+        if(geometry.suppress)cx.pendingArlOpeningCamera=null;
+        if(geometry.noSetup)cx.showPanel(false);
+        cameraEvidence={initialArmed,initialPose:captureMapView(cx.map),beforeRect:frame(),beforeDraws:cx.map.draws,street:!!cx.map.lastFit};
+        if(!geometry.street)cameraEvidence.drawView=()=>{
+            cx.map.syncCamera();
+            const visible=point=>{
+                const p=cx.map.project(point),margin=5,view=frame(),x=p.x+view.left,y=p.y+view.top;
+                return x>=Math.max(view.left,safeSide)+margin&&x<=view.right-safeSide-margin&&y>=64&&
+                  y<=Math.min(view.bottom,height-102-safeBottom)-margin&&
+                  (x+margin<cameraBox.left||x-margin>cameraBox.right||y+margin<cameraBox.top||y-margin>cameraBox.bottom);
+            };
+            return {stops:cx.stations.features.filter(s=>visible(s.geometry.coordinates)).map(s=>s.id),
+                vertices:cx.lines.features[0].geometry.coordinates.filter(visible).length};
+        };
+        if(cameraEvidence.drawView)cameraEvidence.before=cameraEvidence.drawView();
+    }
     const start=fromHud?hudRun:run;
     document.activeElement=focused?start:external;
     start.onclick({detail,isTrusted:trusted,currentTarget:correctSource?start:pause});
+    if(cameraEvidence){
+        cameraEvidence.runPose=captureMapView(cx.map);cameraEvidence.runRect=frame();
+        cameraEvidence.runDraws=cx.map.draws;cameraEvidence.stillPending=!!cx.pendingArlOpeningCamera;
+        if(cameraEvidence.drawView)cameraEvidence.during=cameraEvidence.drawView();
+    }
     if(complete){
         assert.equal(cx.isPlaying,true);
         const prev=tick((31488-(last?.simTime??ARL_START))/12);
@@ -152,7 +236,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
         vm.runInContext(finishCode,cx);
         finishing=false;
         completion={focusBefore,focus:document.activeElement?.id??null,calls:[...focusCalls],runDisabled:hudRun.disabled,
-           snapshot:reached.arl,stage:history.get('[data-arl-stage]').textContent,button:run.textContent,sheet:sheet.hidden};
+           snapshot:reached.arl,clock:reached.simTime,budget:reached.budget,stage:history.get('[data-arl-stage]').textContent,button:run.textContent,sheet:sheet.hidden};
         if(complete.manualReplay){
             document.activeElement=run;
             run.onclick({detail:0,isTrusted:true,currentTarget:run});
@@ -186,7 +270,7 @@ function exercise({width=320,initial='paused',detail=0,focused=true,connected=tr
  const result=cx.isPlaying?tick(1):last;
  const tip=cx.arlCard.innerHTML.match(/<p class="mode-hint">([^<]+)<\/p>/)?.[1];
  return {tip,playing:cx.isPlaying,focus:document.activeElement?.id??null,sheet:sheet.hidden,focusCalls,commands,arrived:result?.arl.arrived,
-    time:result?.simTime,button:run.textContent,pause:pause.style.display,hudRun:hudRun.style.display,hudRunDisabled:hudRun.disabled,completion};
+    time:result?.simTime,budget:result?.budget,camera:cameraEvidence&&{...cameraEvidence,finalPose:captureMapView(cx.map)},button:run.textContent,pause:pause.style.display,hudRun:hudRun.style.display,hudRunDisabled:hudRun.disabled,completion};
 }
 test('owned compact historical Resume starts actual playback and hands focus to the visible HUD Pause',()=>{
  for(const [width,blur] of [[320,'body'],[700,'keep'],[390,'null']]){
@@ -409,4 +493,49 @@ test('a queued final TICK does not reopen a compact sheet for foreign, pointer, 
  assert.equal(wide.completion.sheet,false);
  assert.deepEqual(wide.completion.calls,[]);
  assert.deepEqual(wide.commands,['START','PAUSE']);
+});
+
+test('a first owned historical Run reveals the actual compact route without changing playback or its terminal result',()=>{
+ for(const [width,height,insets,shown] of [
+   [320,440,{},[1,2,3,4]],[390,500,{},[1,2,3,4]],[390,520,{safeSide:35,safeBottom:34},[1,2,3,4]],
+   [390,740,{},[1,2,3,4]],[667,390,{},[1,2,3,4,5,6,7,8]],[667,390,{safeSide:35,safeBottom:34},[1,2,3,4,5,6,7,8]],
+ ]){
+    const state={width,initial:'fresh',complete:{manualReplay:true,redeliverAfterReplay:true}};
+    const geometry={height,...insets};
+    const old=exercise({...state,geometry:{...geometry,suppress:true}}),next=exercise({...state,geometry});
+    const tag=width+'×'+height+' '+JSON.stringify(insets);
+    assert.equal(next.camera.initialArmed,true,tag);
+    assert.equal(next.camera.stillPending,false,tag);
+    assert.equal(next.sheet,true,tag);assert.equal(next.focus,'Pause',tag);
+    assert.deepEqual(old.camera.during.stops,width<500?[]:[1,2],tag);
+    assert.deepEqual(next.camera.during.stops,shown,tag);
+    if(shown.length===8)assert.equal(next.camera.during.vertices,129,tag);
+    assert.notDeepEqual(next.camera.initialPose,next.camera.runPose,tag);
+    assert.deepEqual(next.camera.runPose,next.camera.finalPose,tag+' no replay recenter');
+    assert.equal(next.camera.runDraws,next.camera.beforeDraws+1,tag+' one viewport change');
+    for(const key of ['commands','focusCalls','time','budget','completion'])assert.deepEqual(next[key],old[key],tag+' '+key);
+    assert.equal(next.time,25212,tag);assert.equal(next.completion.clock,31500,tag);
+    assert.deepEqual(next.completion.snapshot,{released:5647,arrived:5647,waiting:0,onboard:0,unserved:0,done:true},tag);
+    assert.equal(next.completion.budget,100002161.45681815,tag);
+ }
+});
+
+test('historical opening does not move a healthy, restored, changed, covered, or no-longer-owned view',()=>{
+ for(const variant of ['pan','source','canvas','revision','layout','selection','renderer','restored','covered','mask','street','noSetup']){
+    const next=exercise({width:390,initial:'fresh',geometry:{height:740,[variant]:true}});
+    const cam=next.camera;
+    assert.equal(next.playing,true,variant);assert.equal(next.time,25212,variant);
+    assert.deepEqual(next.commands,['START'],variant);
+    assert.equal(cam.stillPending,false,variant);
+    assert.deepEqual(cam.runPose,cam.initialPose,variant);
+    assert.equal(cam.runDraws,cam.beforeDraws,variant);
+    if(variant==='street')assert.equal(cam.street,true,variant);
+ }
+ for(const [width,height] of [[700,900],[844,390],[1280,900]]){
+    const next=exercise({width,initial:'fresh',geometry:{height}});
+    const cam=next.camera;
+    assert.equal(cam.initialArmed,false);
+    assert.deepEqual(cam.runPose,cam.initialPose);
+    assert.equal(cam.runDraws,cam.beforeDraws);
+ }
 });

@@ -6,6 +6,8 @@ import {createBuildingSurvey} from '../building-survey.ts';
 import {quoteTrack,surveyCaption,SITE_RATES} from '../construction-quote.ts';
 import {surveyClient} from '../construction-survey-client.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
+import {createWaterSurvey} from '../water-survey.ts';
+import {prepareTrackAlignment} from '../track-blueprint.ts';
 
 const {meta,footprints,roads}=JSON.parse(gunzipSync(readFileSync(new URL('../assets/bangkok-real-places.json.gz',import.meta.url))));
 const geo=createBuildingSurvey(footprints,meta.bbox);
@@ -36,7 +38,7 @@ test('crossing survey boundary never removes a previously priced mitigation; out
     assert.match(surveyCaption(after),/Partial OSM coverage/);
     const outside=geo.survey([[100.7,13.7],[100.71,13.71]]);
     const q=quoteTrack(outside.routeLengthMeters,'viaduct',12,'single',outside);
-    assert.equal(q.civil,q.total);assert.match(surveyCaption(q),/impacts are unknown/);
+    assert.equal(q.civil,q.total);assert.equal(surveyCaption(q),'Outside the footprint map. Building impacts are unknown and not priced.');
     assert.ok(q.canFinish);
 });
 test('failed survey still permits a labeled base quote, pending does not permit spending',()=>{
@@ -47,6 +49,21 @@ test('failed survey still permits a labeled base quote, pending does not permit 
     assert.match(surveyCaption(q),/unavailable.*unknown/);
     assert.throws(()=>quoteTrack(NaN,'tbm',-12,'single','unavailable'));
 });
+test('missing footprints exclude building impacts without implying a known water charge was excluded',()=>{
+    const points=[[-74.009,40.705],[-73.948,40.704]],a=prepareTrackAlignment(points);
+    const water=createWaterSurvey(JSON.parse(readFileSync(new URL('../assets/cities/NYC/water.json',import.meta.url))));
+    const q=quoteTrack(a.meters,'viaduct',5,'quad','unavailable',water(a.coordinates));
+    assert.equal(q.mappedMitigation,0);
+    assert.equal(q.crossing.surcharge,58101260);
+    assert.equal(q.total,215611663);
+    assert.ok(q.canFinish);
+    assert.equal(surveyCaption(q),'Footprint data unavailable. Building impacts are unknown and not priced.');
+    const bore=quoteTrack(a.meters,'tbm',-24,'quad','unavailable',water(a.coordinates));
+    assert.ok(bore.crossing.surcharge>0);
+    assert.match(surveyCaption(bore),/Building impacts are unknown and not priced\. Shafts and portals excluded\./);
+    assert.equal(surveyCaption(quoteTrack(a.meters,'viaduct',5,'quad','pending',water(a.coordinates))),'Surveying the placed alignment…');
+});
+
 test('coalesces survey requests; stale, canceled, and failed results never charge a new blueprint',()=>{
     let updates=0;const posts=[],c=surveyClient(()=>updates++),a=[[1,1],[2,2]],b=[...a,[3,3]],d=[...b,[4,4]];
     c.bind(m=>posts.push(m));c.set(a);assert.equal(posts.length,0);c.ready();

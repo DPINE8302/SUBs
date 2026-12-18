@@ -13,6 +13,8 @@ import {QUOTE_FORMATTER,surveyCaption} from '../construction-quote.ts';
 import {trackGuidance} from '../track-guidance.ts';
 import {trackSpeedColor,formatDraftSpeed} from '../track-speed-style.ts';
 import {normalizeLayout} from '../scenario-storage.ts';
+import {connectedStopCount} from '../shared-service.ts';
+import {indexTrackStops} from '../rail-stop-index.ts';
 
 const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const app=read('index.tsx');
@@ -24,6 +26,7 @@ const code=ts.transpile([
     part('function handleFinishLineClick(', 'function handleCancelDrawClick('),
     part('function clearStationHover(){','// --- INITIALIZATION ---'),
     part('function draftOptionsOpen(){','function showPanel('),
+    part('function serviceStopIndex(){','function serviceStopPattern('),
     part('    handlePicker.onchange=()=>{','    handleControls.querySelector<HTMLButtonElement>'),
     'globalThis.behavior={updateCostDisplay,onMapMouseMove,onMapClick,handleUndoPointClick,handleRedoPointClick,handleFinishLineClick};',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
@@ -36,7 +39,7 @@ function fixture(city,layout){
     const name=city==='bangkok'?'BKK':'NYC',water=JSON.parse(read('assets/cities/'+name+'/water.json'));
     const sources=new Map([['drawing-guide',{data:fc([])}],['stations',{data:fc(layout.stations)}],['lines',{setData(){}}]]);
     const effects=[],paid=[],survey=[],canvas={style:{}},handlePicker=get('[data-draft-handle]');
-    const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
+    const ctx={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,indexTrackStops,connectedStopCount,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
         NYC_MODE:city==='new-york',RUSH_MODE:false,ARL_MODE:false,CAREER_MODE:false,nycWater:water,bkkWater:water,simulationRevision:8,simulationProgress:{budget:5e9},
         mode:'draw-track',mapGeneration:1,uiContainer:{dataset:{mapReady:'true'}},leftPanelMode:'construction',panelOpen:true,mapActions:null,drawingLinePoints:Array.from({length:499},(_,i)=>at(i)),moveDraftHandle:-1,
         draftUndo:[],draftRedo:[],buildMethod:'tbm',elevation:-12,trackCount:'parallel',hoveredStationId:null,
@@ -158,5 +161,127 @@ test('protected modes retain their existing hard layout guard and do not adopt o
         f.fx.handleFinishLineClick();assert.deepEqual(f.paid,[]);
         assert.equal(f.ctx.modeHint.textContent,'Layout limit reached. Remove something before building.');
         assert.match(f.status(),/Finish to build/);
+    }
+});
+
+const loopNote='Same stop at both ends. Trains turn back, not loop. Removing the last point may cost less.';
+function testLoopLayout(coords){
+    return {lines:[],stations:coords.map((coordinates,i)=>({type:'Feature',id:i+1,
+        geometry:{type:'Point',coordinates},properties:{id:i+1,name:'Audit '+ 'ABCD'[i],cost:25_000_000}}))};
+}
+function drawLoop(f,points){
+    f.ctx.drawingLinePoints=[];
+    for(const point of points)f.fx.onMapClick(f.e(point));
+    f.fx.updateCostDisplay();
+    assert.deepEqual(plain(f.ctx.drawingLinePoints),points);
+}
+for(const [city,box,closedQuote,openQuote] of [
+    ['bangkok',[[100.525,13.753],[100.531,13.753],[100.531,13.759],[100.525,13.759]],71967898,53714139],
+    ['new-york',[[-73.9949,40.7394],[-73.9909,40.7394],[-73.9909,40.7434],[-73.9949,40.7434]],42778608,30609436],
+])test(`${city} valid closed Track explains that service turns back without changing a quote or Finish`,()=>{
+    const loop=[...box,box[0]],f=fixture(city,testLoopLayout(box));
+    drawLoop(f,loop);
+    const current=Number(f.price());
+    assert.equal(current,closedQuote);
+    assert.equal(f.ready(),true);
+    assert.ok(f.status().endsWith(loopNote));
+    assert.equal(f.ctx.modeHint.textContent,f.status());
+    assert.deepEqual(f.paid,[]);
+    const editor=f.ctx.drawingLinePoints;
+    f.fx.updateCostDisplay();assert.strictEqual(f.ctx.drawingLinePoints,editor);assert.equal(Number(f.price()),current);
+    f.fx.handleUndoPointClick();
+    assert.equal(Number(f.price()),openQuote);assert.doesNotMatch(f.status(),/Same stop at both ends/);
+    f.fx.handleRedoPointClick();assert.equal(Number(f.price()),current);assert.ok(f.status().endsWith(loopNote));
+
+    const oldScene=f.ctx.map,source=oldScene.getSource;
+    f.ctx.map={...oldScene,getSource:id=>id==='stations'?undefined:source(id)};
+    f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Same stop at both ends/);
+    assert.equal(f.ready(),true);assert.equal(Number(f.price()),current);
+    f.ctx.map={...oldScene,getSource:id=>source(id)};f.fx.updateCostDisplay();assert.ok(f.status().endsWith(loopNote));
+
+    // Same physical anchor aliases cannot displace the Worker's first named ID.
+    const alias=structuredClone(f.ctx.stations.features[0]);alias.id=alias.properties.id=15;alias.properties.name='Later alias';
+    f.ctx.stations.features.unshift(alias);f.ctx.simulationRevision++;
+    f.fx.updateCostDisplay();assert.ok(f.status().endsWith(loopNote));
+    const owner=f.ctx.stations.features.find(s=>s.id===1);owner.properties.name='';
+    f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Same stop at both ends/);
+    owner.properties.name='Original anchor';
+    f.fx.updateCostDisplay();assert.ok(f.status().endsWith(loopNote));
+    for(const flag of ['CAREER_MODE','RUSH_MODE','ARL_MODE']){
+        f.ctx[flag]=true;f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Same stop at both ends/);
+        assert.equal(Number(f.price()),current);assert.equal(f.ready(),true);f.ctx[flag]=false;
+    }
+    f.fx.updateCostDisplay();assert.ok(f.status().endsWith(loopNote));
+    assert.equal(Number(f.price()),current);
+    f.fx.handleFinishLineClick();assert.deepEqual(f.paid,[current]);
+    assert.deepEqual(plain(f.ctx.lines.features[0].geometry.coordinates),loop);
+    assert.deepEqual(f.effects.filter(x=>x[0]==='network'),[['network',true,true]]);
+
+    for(const handles of [[...box,[box[0][0]+.0005,box[0][1]-.0005]],[...box.slice(0,3),box[0],box[3]]]){
+        const candidate=fixture(city,testLoopLayout(box));drawLoop(candidate,handles);
+        assert.equal(candidate.ready(),true);assert.doesNotMatch(candidate.status(),/Same stop at both ends/);
+    }
+});
+
+test('a closed shape without a current named start or without a distinct second stop gets no rail-service claim',()=>{
+    const points=[[100.525,13.753],[100.531,13.753],[100.531,13.759],[100.525,13.759]],loop=[...points,points[0]];
+    for(const gone of ['endpoint','other stops']){
+        const f=fixture('bangkok',testLoopLayout(points));drawLoop(f,loop);
+        // Keep the old Renderer source present; use only the current model, not its stale data.
+        f.ctx.stations.features=f.ctx.stations.features.filter(s=>gone==='endpoint'?s.id!==1:s.id===1);
+        f.ctx.simulationRevision++;
+        f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Same stop at both ends/);
+        assert.equal(f.ready(),true);
+    }
+});
+
+
+for(const [city,make] of [['bangkok',blueCorridorLayout],['new-york',nycCorridorLayout]])
+test(city+' paid Track gives exact ready zero/one-stop guidance without blocking Finish or changing its price',()=>{
+    const layout=make(),[a,b]=layout.stations.map(stop=>stop.geometry.coordinates);
+    const aNear=[a[0],a[1]-.0008],bNear=[b[0],b[1]-.0008];
+    for(const [count,points] of [[0,[aNear,bNear]],[1,[a,bNear]],[2,[a,b]],[2,[aNear,a,b]]]){
+        const f=fixture(city,make());
+        drawLoop(f,points);
+        const amount=Number(f.price()),note=f.status();
+        assert.ok(amount>0);assert.equal(f.ready(),true);assert.equal(f.ctx.finishLineBtn.disabled,false);
+        assert.match(note,/Finish to build/);
+        assert.equal(f.ctx.modeHint.textContent,note);
+        if(count<2)assert.match(note,count?/one stop.*Trains need two stops on this track/:/no stops.*Trains need two stops on this track/);
+        else assert.doesNotMatch(note,/Trains need two stops/);
+        if(count===1){
+            // An imported duplicate platform at the same exact vertex is still only one call.
+            const later=structuredClone(f.ctx.stations.features[0]);later.id=later.properties.id=100;
+            f.ctx.stations.features.push(later);f.ctx.simulationRevision++;
+            f.fx.updateCostDisplay();assert.equal(f.status(),note);
+            const prior=f.ctx.map;
+            f.ctx.map={...prior,getSource:id=>id==='stations'?undefined:prior.getSource(id)};
+            f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Trains need two stops/);
+            f.ctx.map=prior;
+            f.ctx.moveDraftHandle=1;f.fx.updateCostDisplay();assert.match(f.status(),/Tap the new position/);
+            assert.doesNotMatch(f.status(),/Trains need two stops/);
+            f.ctx.moveDraftHandle=-1;
+            const get=f.ctx.constructionSurvey.get;
+            f.ctx.constructionSurvey.get=()=> 'pending';
+            f.fx.updateCostDisplay();assert.equal(f.ready(),false);assert.doesNotMatch(f.status(),/Trains need two stops/);
+            f.ctx.constructionSurvey.get=get;
+            f.ctx.simulationProgress.budget=0;f.fx.updateCostDisplay();
+            assert.equal(f.ready(),false);assert.match(f.status(),/exceeds your balance/);
+            assert.doesNotMatch(f.status(),/Trains need two stops/);
+            f.ctx.simulationProgress.budget=5e9;
+            const currentStations=f.ctx.stations.features;
+            f.ctx.stations.features=atSavedCap(make(),1000).stations;f.ctx.simulationRevision++;
+            f.fx.updateCostDisplay();assert.equal(f.status(),layoutCapHint);assert.equal(f.ready(),false);
+            f.ctx.stations.features=currentStations;f.ctx.simulationRevision++;
+            for(const mode of ['CAREER_MODE','RUSH_MODE','ARL_MODE']){
+                f.ctx[mode]=true;f.fx.updateCostDisplay();assert.doesNotMatch(f.status(),/Trains need two stops/);f.ctx[mode]=false;
+            }
+            f.fx.updateCostDisplay();assert.equal(f.status(),note);
+        }
+        assert.equal(f.ready(),true);assert.equal(Number(f.price()),amount);
+        assert.deepEqual(f.paid,[]);
+        f.fx.handleFinishLineClick();
+        assert.deepEqual(f.paid,[amount]);assert.deepEqual(f.effects.filter(x=>x[0]==='network'),[['network',true,true]]);
+        assert.equal(connectedStopCount(f.ctx.stations.features,f.ctx.lines.features[0]),count);
     }
 });

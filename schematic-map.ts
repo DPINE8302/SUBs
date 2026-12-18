@@ -1,5 +1,5 @@
 import {CityCamera,DEG_M,clearGroundRect,fitGroundPoints,fitGroundBox,type GroundRect,type LonLat} from './city-camera';
-import {fittedTerminalBottom,mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationLabelTarget} from './schematic-label-layout';
+import {fittedTerminalBottom,mapLabels, stationLabelTarget, type MapLabel, type LabelBounds, type StationDotFootprint, type StationLabelTarget} from './schematic-label-layout';
 import './schematic-access.css';
 import {schematicScaleForZoom,streetZoomForScale,type MapView,type FittedTerminal} from './map-handoff';
 import {reprojectBackdrop} from './city-motion';
@@ -827,7 +827,7 @@ export class SchematicMap {
         this.drawCityVolumes(ctx,w,h,dpr,night);
         const journeyData=this.getSource('journey-points')?.data;
         const journeySelected=!!(journeyData&&('features' in journeyData?journeyData.features.length:1))||this.host.ownerDocument.querySelector('#ui-container[data-inspector="demand-details"][data-panel="open"]');
-        const annotationRects:number[][]=[];
+        const annotationRects:number[][]=[],stationDots:StationDotFootprint[]=[];
         const armedLayer=this.getLayer('blueprint-armed-handle');
         const armedPoint=armedLayer&&armedLayer.layout?.visibility!=='none'?this.features(armedLayer)[0]:undefined;
         const armedAt=armedPoint?.geometry.type==='Point'?this.project(armedPoint.geometry.coordinates):null;
@@ -1032,10 +1032,16 @@ export class SchematicMap {
                 }
                 ctx.beginPath();ctx.arc(p.x,p.y,radius,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
                 if(outline){ctx.lineWidth=2;ctx.strokeStyle=outline;ctx.stroke();}
+                if(l.id==='stations-points'&&this.scale<18000){
+                    // A deck already continued above. Keep just the visible dot and its existing 2px rim.
+                    const edge=radius+1;
+                    if(p.x+edge>0&&p.x-edge<w&&p.y+edge>0&&p.y-edge<h)
+                        stationDots.push({...p,radius:edge});
+                }
             }
         }
         for(const [el,geo] of this.markers){const p=this.project(geo);el.style.left=p.x+'px';el.style.top=p.y+'px';}
-        this.paintLabels(ctx,w,h,night,annotationRects);
+        this.paintLabels(ctx,w,h,night,annotationRects,stationDots);
         const expressFrame=this.paintedExpressFrame;
         if(!paintedExpress||!normalRailFeatures)this.paintedExpressFrame=undefined;
         else if(!expressFrame||expressFrame.revision!==this.normalRailRevision||expressFrame.view!==view||expressFrame.features!==normalRailFeatures)
@@ -1045,7 +1051,7 @@ export class SchematicMap {
         this.paintedTapView=view;this.paintedTapProjection=projection;
         this.keyboardChangedSincePaint=false;this.physicalChangedSincePaint=false;
     }
-    private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][]){
+    private paintLabels(ctx:CanvasRenderingContext2D,w:number,h:number,night:boolean,annotationRects:number[][],stationDots:readonly StationDotFootprint[]=[]){
         const viewport={left:9,top:MAP_LABEL_TOP,right:w-9,bottom:h-Math.min(120,Math.floor(h*.21))};
         const canvasBox=this.canvas.getBoundingClientRect();
         const ui=this.host.ownerDocument.getElementById('ui-container');
@@ -1117,7 +1123,7 @@ export class SchematicMap {
         for(const el of this.markers.keys()){
             const r=el.getBoundingClientRect();if(r.width&&r.height)obstacles.push(relativeRect(r));
         }
-        const placed=mapLabels(candidates,viewport,obstacles,this.labelOffsets);
+        const placed=mapLabels(candidates,viewport,obstacles,this.labelOffsets,stationDots);
         this.stationLabelTargets=placed.flatMap(p=>{
             if(!p.station)return [];
             const feature=p.stationFeature as Feature|undefined;

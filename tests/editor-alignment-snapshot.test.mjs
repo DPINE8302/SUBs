@@ -1,3 +1,4 @@
+import {connectedStopCount} from '../shared-service.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -5,6 +6,7 @@ import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import {arlCorridorLayout} from '../arl-corridor.ts';
 import {createBuildingSurvey} from '../building-survey.ts';
+import {decodeNycBuildings} from '../nyc-building-geometry.ts';
 import {createDraftWriteGuard,MAX_IMPORT_BYTES,normalizeLayout,saveDraft} from '../scenario-storage.ts';
 import ts from 'typescript';
 import {blueCorridorLayout} from '../blue-corridor.ts';
@@ -46,7 +48,7 @@ function fixture(city,copies,{handles,importFile=false,finishSave}={}){
     if(finishSave==='conflict')saveDraft(storage,{lines:[],stations:[]},{simTime:0,budget:4e9},1);
     writes.length=0;
     const scene={getSource:id=>id==='drawing-line'?drawingSource:activeLinesSource};
-    ctx={NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
+    ctx={connectedStopCount,NYC_MODE:ny,nycWater:ny?water:null,bkkWater:ny?null:water,createWaterSurvey,
         prepareTrackAlignment(...args){prepares++;return prepareTrackAlignment(...args);},
         reviewTrackBlueprint,trackGuidance,surveyCaption,QUOTE_FORMATTER,formatDraftSpeed,trackSpeedColor,
         JSON:{parse:JSON.parse,stringify(v){if(Array.isArray(v)&&v[0]===ctx.simulationRevision&&v[1]===ctx.drawingLinePoints)keys++;return JSON.stringify(v);}},
@@ -336,4 +338,62 @@ test('a failed or superseded file or a retired map source never changes the owne
         assert.equal(f.queries.length,queries);assert.deepEqual(f.paid,[]);
         assert.deepEqual(f.order.slice(orders).map(o=>o[0]),stop==='retired map'?['lines','stations']:[]);
     }
+});
+
+test('a current NYC viaduct quote reports positive crossed roof heights once, without changing its price or permission',()=>{
+ const f=fixture('new-york',1,{handles:[[-74.0123,40.70482],[-74.0116,40.70482]]});
+ const site=f.ctx.document.querySelector('[data-site-survey]');
+ const file=new URL('../assets/cities/NYC/nyc-building-financial-district.json.gz',import.meta.url);
+ const pack=JSON.parse(gunzipSync(readFileSync(file)));
+ const buildings=createBuildingSurvey(decodeNycBuildings(pack).features,[-74.017,40.699,-74.001,40.714]);
+ Object.assign(f.ctx,{buildMethod:'viaduct',elevation:12,trackCount:'quad'});
+ f.activateSurvey();
+ assert.match(site.textContent,/Surveying/);assert.doesNotMatch(site.textContent,/reported roof height/);
+ const draw=f.queries[0];
+ f.reply(draw.revision,buildings.survey(draw.points));
+ assert.match(site.textContent,/At 5 crossed footprints, planned rail is at or below the reported roof height\. Modeled comparison, not an engineering clearance check\./);
+ assert.equal((site.textContent.match(/reported roof height/g)||[]).length,1);
+ assert.doesNotMatch(f.ctx.mapPrice.title,/reported roof height/);
+ assert.doesNotMatch(f.ctx.mapHint.textContent,/reported roof height/);
+ assert.equal(f.readout.dataset.quoteTotal,'2673044');
+ assert.equal(f.ctx.quickFinish.disabled,false);
+ f.ctx.elevation=40;
+ f.ctx.actions.updateCostDisplay();
+ assert.match(site.textContent,/At 1 crossed footprint, planned rail/);
+ assert.equal(f.queries.length,1,'only the elevation changed, not the surveyed alignment');
+ f.ctx.buildMethod='tbm';f.ctx.elevation=-17;f.ctx.actions.updateCostDisplay();
+ assert.doesNotMatch(site.textContent,/reported roof height/);
+ f.ctx.buildMethod='viaduct';f.ctx.elevation=12;f.ctx.actions.updateCostDisplay();
+ f.ctx.actions.handleFinishLineClick();
+ assert.deepEqual(f.paid,[2673044]);assert.deepEqual(f.network,[[true,true]]);
+ assert.equal(f.ctx.lines.features[0].properties.elevation,12);
+});
+
+test('a discarded NYC footprint reply and real Bangkok footprints without heights do not imply a roof finding',()=>{
+ const f=fixture('new-york',1,{handles:[[-74.0123,40.70482],[-74.0116,40.70482]]});
+ const site=f.ctx.document.querySelector('[data-site-survey]');
+ const file=new URL('../assets/cities/NYC/nyc-building-financial-district.json.gz',import.meta.url);
+ const pack=JSON.parse(gunzipSync(readFileSync(file)));
+ const buildings=createBuildingSurvey(decodeNycBuildings(pack).features,[-74.017,40.699,-74.001,40.714]);
+ Object.assign(f.ctx,{buildMethod:'viaduct',elevation:12});
+ f.activateSurvey();
+ const old=f.queries[0];
+ f.ctx.drawingLinePoints=[[-73.969,40.758],[-73.967,40.759]];
+ f.ctx.actions.updateCostDisplay();
+ f.reply(old.revision,buildings.survey(old.points));
+ assert.match(site.textContent,/Surveying/);assert.doesNotMatch(site.textContent,/roof height|clearance/);
+ assert.equal(f.ctx.quickFinish.disabled,true);
+ const next=f.queries[1];
+ f.reply(next.revision,buildings.survey(next.points));
+ assert.match(site.textContent,/Outside the footprint map/);
+ assert.doesNotMatch(site.textContent,/roof height|clearance/);
+ assert.equal(f.paid.length,0);
+
+ const bkk=fixture('bangkok',1);
+ Object.assign(bkk.ctx,{buildMethod:'viaduct',elevation:12});
+ bkk.activateSurvey();bkk.replyBuilding(bkk.queries[0]);
+ const bangkokSite=bkk.ctx.document.querySelector('[data-site-survey]').textContent;
+ assert.match(bangkokSite,/mapped footprints/);
+ assert.doesNotMatch(bangkokSite,/roof height|clearance/);
+ assert.equal(bkk.paid.length,0);
 });

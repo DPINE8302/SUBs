@@ -1,6 +1,7 @@
 /** Bounds and anchors are in CSS pixels, regardless of the canvas backing-store ratio. */
 export type LabelBounds={left:number;top:number;right:number;bottom:number};
 export type LabelPoint={x:number;y:number};
+export type StationDotFootprint=LabelPoint&{radius:number};
 export type MapLabel={
     key:string;text:string;
     kind:'station-label'|'district-label'|'river-label'|'journey-label';
@@ -19,7 +20,7 @@ export function fittedTerminalBottom(canvas:LabelBounds,inspector:LabelBounds|un
 const areaOffsets=[{x:0,y:0}];
 // A stop may caption either side of its symbol, but must never look attached to its neighbour.
 const stopOffsets=[{x:0,y:-1},{x:0,y:1},{x:1,y:0},{x:-1,y:0}];
-export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,occupied:readonly LabelBounds[]=[],prior:ReadonlyMap<string,number>=new Map()):PlacedLabel[]{
+export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,occupied:readonly LabelBounds[]=[],prior:ReadonlyMap<string,number>=new Map(),dots:readonly StationDotFootprint[]=[]):PlacedLabel[]{
     const boxes=[...occupied],placed:PlacedLabel[]=[];
     const sorted=[...candidates].sort((a,b)=>b.priority-a.priority||(a.key<b.key?-1:a.key>b.key?1:0));
     for(const item of sorted){
@@ -34,6 +35,11 @@ export function mapLabels(candidates:readonly MapLabel[],viewport:LabelBounds,oc
             const o=offsets[i], x=p.x+o.x*(width/2+9), y=p.y+o.y*(height/2+9);
             const bounds={left:x-width/2,top:y-height/2,right:x+width/2,bottom:y+height/2};
             if(bounds.left<viewport.left||bounds.top<viewport.top||bounds.right>viewport.right||bounds.bottom>bottom)continue;
+            // Built names can try another side, but may not cover a painted stop dot.
+            if(item.station&&dots.some(dot=>{
+                const dx=Math.max(bounds.left-dot.x,dot.x-bounds.right,0),dy=Math.max(bounds.top-dot.y,dot.y-bounds.bottom,0);
+                return dx*dx+dy*dy<dot.radius*dot.radius;
+            }))continue;
             if(boxes.some(b=>bounds.left<b.right+4&&bounds.right>b.left-4&&bounds.top<b.bottom+3&&bounds.bottom>b.top-3))continue;
             placed.push({...item,at:{x,y},bounds,offsetIndex:i});boxes.push(bounds);break;
         }
