@@ -6,7 +6,7 @@ import {InspectorTelemetry,estimateDepartures,type HeldDeparture,type InspectorW
 import {nycGroundCosts,type GroundNetworkPack} from './nyc-ground-mode';
 import {buildNycDemand,nycTripIntake,inspectNycCohort,type NycJobPack} from './nyc-demand';
 import {indexNycSampleEndpoints,nycSampleAccessUpperBound,NYC_FIRST_SERVICE_MAX_LAYOUT} from './nyc-first-service-access';
-import {forecastRuns,indexTimetable,chooseTimetableJourney,hasForecastBoarding} from './timetable-profile';
+import {forecastRuns,indexTimetable,chooseTimetableJourney,hasForecastBoarding,forecastCallComponents} from './timetable-profile';
 import {DriveGraph,type DrivePack} from './drive-routing';
 import {makeArlReplay,emptyArlScore,ARL_START,ARL_DRAIN_END,ARL_CAPACITY} from './arl-cohort';
 import arlSource from './assets/arl-2018-02-01-0700.json' with {type:'json'};
@@ -352,7 +352,7 @@ const rushFallbackCache=new Map<string,ReturnType<typeof findAccessibleJourney>>
 const clockServices=new Map<string|number,ServiceLine>();
 let clockServicesTime=-1;
 let plannerEpoch=0; // Invalidates an in-flight walking-access load after a service/layout/clock edit.
-let timedProfile:{base:number;eligible:Set<string|number>;needsNominalFallback:boolean;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>}|null=null;
+let timedProfile:{base:number;eligible:Set<string|number>;needsNominalFallback:boolean;table:ReturnType<typeof indexTimetable>;cache:Map<string,Itinerary|null>;manualComponents?:ReturnType<typeof forecastCallComponents>}|null=null;
 function clearJourneyCache(){plannerEpoch++;timedProfile=null;journeyCache.clear();rushFallbackCache.clear();clockServices.clear();clockServicesTime=-1;}
 
 
@@ -1532,7 +1532,7 @@ function nearbyServedStops(coords:number[],limit=ACCESS_STOPS_PER_PIN):AccessSto
 // Snapshot immutable game-clock forecasts once per simulated minute, rather
 // than projecting thousands of ticks for every commuter. Topology, service and
 // restored-clock edits invalidate the snapshot immediately.
-function scheduledProfileJourney(a:number|string,b:number|string,ready:number,lastTick:number):Itinerary|null{
+function scheduledProfileJourney(a:number|string,b:number|string,ready:number,lastTick:number,manual=false):Itinerary|null{
     if(rushEnabled||arlEnabled)return findRoute(a,b,ready,lastTick);
     if(!timedProfile||lastTick<timedProfile.base||lastTick-timedProfile.base>=60){
         const lines=Object.values(simLines);
@@ -1553,7 +1553,15 @@ function scheduledProfileJourney(a:number|string,b:number|string,ready:number,la
     const key=JSON.stringify([a,b,ready]);
     if(!cache.has(key)){
         if(cache.size>=4096)cache.clear();
-        cache.set(key,possible?chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers):null);
+        // Build once, only for a current manual Journey with a physically
+        // possible pair that would otherwise enter the finite solver.
+        let finitePossible=possible;
+        if(finitePossible&&manual&&a!==b){
+            if(timedProfile.manualComponents===undefined)timedProfile.manualComponents=forecastCallComponents(table,stationTransfers);
+            const components=timedProfile.manualComponents;
+            if(components)finitePossible=components.has(a)&&components.get(a)===components.get(b);
+        }
+        cache.set(key,finitePossible?chooseTimetableJourney(a,b,ready,table,MAX_TRANSFERS,stationTransfers):null);
     }
     const timed=cache.get(key)??null;
     if(!needsNominalFallback||!possible)return timed;
@@ -1566,12 +1574,12 @@ function scheduledProfileJourney(a:number|string,b:number|string,ready:number,la
     return score(timed)<=score(fallback)?timed:fallback;
 }
 function accessibleRail(from:number[],to:number[],lastTick=simTime,access?:AccessStop[],egress?:AccessStop[],
-    search=findAccessibleJourney){
+    search=findAccessibleJourney,manual=false){
     const withClock=!rushEnabled&&Object.values(simLines).some(line=>line.interval>0);
     return search(access??nearbyServedStops(from),egress??nearbyServedStops(to),(a,b,walkIn)=>{
         if(!withClock)return findRoute(a,b);
         const ready=lastTick+Math.max(1,Math.ceil((simTime+walkIn-lastTick)/TICK_SECONDS))*TICK_SECONDS;
-        const route=scheduledProfileJourney(a,b,ready,lastTick);
+        const route=scheduledProfileJourney(a,b,ready,lastTick,manual);
         const alignment=ready-simTime-walkIn;
         if(!route||alignment<=0||!route.legs.length)return route;
         return {...route,totalTime:route.totalTime+alignment,waitTime:route.waitTime+alignment,
@@ -1750,12 +1758,13 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
         };
     };
     const access=gather(originCoords,false),egress=gather(destCoords,true);
-    let trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops);
+    const ordinaryManual=!!graph&&Number.isSafeInteger(request)&&request>0&&stamp.dispatchRevision!==undefined&&
+        !careerClock&&!rushEnabled&&!arlEnabled;
+    let trip=accessibleRail(originCoords,destCoords,simTime,access.stops,egress.stops,findAccessibleJourney,ordinaryManual);
     // A closer station with a valid walk can still serve an isolated line.
     // Widen only a failed ordinary manual Journey (cohort requests are negative),
     // reusing the same walk budget and never inferring new access off the graph.
-    const widened=!trip&&graph&&Number.isSafeInteger(request)&&request>0&&stamp.dispatchRevision!==undefined&&
-        !careerClock&&!rushEnabled&&!arlEnabled&&(access.hasExtra||egress.hasExtra)&&access.canUseMapped&&egress.canUseMapped;
+    const widened=!trip&&ordinaryManual&&(access.hasExtra||egress.hasExtra)&&access.canUseMapped&&egress.canUseMapped;
     let pairLimited=false;
     if(widened){
         const fromSeen=new Set(access.stops.map(stop=>stop.id)),toSeen=new Set(egress.stops.map(stop=>stop.id));
@@ -1763,7 +1772,7 @@ function handlePlanJourney(originCoords:number[],destCoords:number[],request:num
         const {selected,limited}=extraManualRailPairs(from,to,fromSeen,toSeen,withinTransferBudget);
         pairLimited=limited;
         if(selected.size)trip=accessibleRail(originCoords,destCoords,simTime,from,to,(from,to,routeFor)=>
-            findAccessibleJourney(from,to,(a,b,walkIn)=>selected.get(a)?.has(b)?routeFor(a,b,walkIn):null));
+            findAccessibleJourney(from,to,(a,b,walkIn)=>selected.get(a)?.has(b)?routeFor(a,b,walkIn):null),ordinaryManual);
     }
     if(!trip){
         const reason=pairLimited?

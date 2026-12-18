@@ -24,7 +24,7 @@ const appProgram=compile([
   'const simulationRevision=3,simulationProgress={simTime:25920,budget:4.8e9};let mode="none",mapRidership=false;',
   'const lines={features:layout.lines},stations={features:layout.stations},journeyResult=null,cohortOverlayActive=false;',
   part(app,'function watchInspector(){','function renderLiveInspector('),
-  part(app,'function showPanel(open:boolean){','function focusStationServiceReturn('),
+  part(app,'function showPanel(','function focusStationServiceReturn('),
   part(app,'function setLeftPanelMode(','function setMode('),
   idSelect,
   "function makeDock(){const icon=()=>''; const dockItem=(button,label,path,click)=>{button.textContent=label;if(click)button.onclick=click;dock.append(button);};"+tabs+

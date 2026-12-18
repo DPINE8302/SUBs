@@ -76,7 +76,7 @@ test('a mounted Census estimate shows the Worker clock that evaluated its unchan
     assert.equal(wire.length,1,'clock movement does not refresh the estimate');
     receiveNycCohort(old);
     assert.equal(renderedAt(),'07:00:00','a delayed current-request receipt keeps the actual evaluation clock');
-    assert.match(pane.innerHTML,/<span>Transit<\/span><strong>45 min/);
+    assert.match(pane.innerHTML,/<span>Transit estimate<\/span><strong>45 min/);
     assert.match(pane.innerHTML,/Projection for this estimate’s network and fares, not surveyed mode shares/);
     assert.doesNotMatch(pane.innerHTML,/Projection under the current network and fares/);
 
@@ -89,7 +89,7 @@ test('a mounted Census estimate shows the Worker clock that evaluated its unchan
         assert.deepEqual(fresh.cohort[field],old.cohort[field],field);
     receiveNycCohort(fresh);
     assert.equal(renderedAt(),'07:02:00');
-    assert.match(pane.innerHTML,/<span>Transit<\/span><strong>51 min/);
+    assert.match(pane.innerHTML,/<span>Transit estimate<\/span><strong>51 min/);
     const freshHtml=pane.innerHTML;
     move(3);
     assert.equal(pane.innerHTML,freshHtml);

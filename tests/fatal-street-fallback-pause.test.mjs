@@ -41,7 +41,7 @@ const code=ts.transpile([
     cut(app,'async function loadPublicBasemap(', 'function initSimulationWorker('),
     cut(app,'function setPlaying(play: boolean) {','function handleHudPlaybackKey('),
     ...app.match(/^    (?:play|pause)Btn\.onclick = .*;$/gm),
-    cut(app,'function showPanel(open:boolean){','function selectStationForInspection('),
+    cut(app,'function showPanel(','function selectStationForInspection('),
     cut(app,'function currentLayout(','function showStarterSaveReceipt('),
     cut(app,'function handleExportScenario(','let latestImportSelection'),
     cut(app,"    document.addEventListener('keydown', event => {",'\n}\n\nfunction setupMapLayers',app.indexOf('    renderJourneyPlannerPanel(); // Initial render')),

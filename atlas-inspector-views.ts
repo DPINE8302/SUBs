@@ -141,7 +141,7 @@ export function renderCohortInspector(el:HTMLElement,d:CohortInspector|null,acti
         ${model?`<p class="mode-hint">${asOf?'Projection for this estimate’s network and fares':'Projection under the current network and fares'}, not surveyed mode shares.</p>`:''}
         ${sample?`<details><summary>${n(sample.denominator)} mode choices sampled in this game</summary>${table(sample)}</details>`:''}</section>
         <section aria-label="Trip alternatives"><h4>Travel options</h4>
-        ${row('Transit',time(d.railSeconds)+(d.railLegs?' · '+d.railLegs+' trains':''))}
+        ${row('Transit estimate',time(d.railSeconds)+(d.railLegs?' · '+d.railLegs+' trains':''))}
         ${row('Mapped drive',dist(d.driveMeters)+' · '+time(d.driveSeconds))}
         ${row('Mapped walk',dist(d.walkMeters))}
         <div class="ai-cohort-modes" aria-label="Shown on map">${modes.map(([id,label])=>`<button type="button" data-cohort-mode="${id}" aria-pressed="false">${label}</button>`).join('')}</div>
