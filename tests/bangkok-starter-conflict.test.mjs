@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST} from '../career-stop-command.ts';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -23,7 +24,7 @@ const code=ts.transpile([
  part('function canStartBlueCorridor(', 'function dispatchAction('),
  part('function turfDistance(', 'function updateDataSource('),
  source.match(/const demoCoordinates=[^;]+;/)[0],
- source.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
+    `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
  part('function paintStationQueueHalos(', 'function renderBlueprintMemory('),
  part('function loadScenario(', '// --- UI RENDERING'),
  'globalThis.witness=variant=>{const result=variant==="blue"?startBlueCorridor():startDemo(variant==="express");return {result,lines:lines.features.length,stations:stations.features.length,progress:simulationProgress,status:draftStatus.textContent,notice:blueCorridorError.textContent};};',
@@ -96,7 +97,7 @@ const viewCode=ts.transpile([
     part('const BANGKOK_STARTER_SAVE_CONFLICT=', 'function startNewYork('),
     part('function turfDistance(', 'function updateDataSource('),
     source.match(/const demoCoordinates=[^;]+;/)[0],
-    source.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
+       `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
     "let demoButton,expressDemoButton;let NYC_MODE=mode==='nyc',CAREER_MODE=mode==='career',RUSH_MODE=mode==='rush',ARL_MODE=mode==='arl';",
     part('    demoButton = document.createElement', '    blueCorridorCard=document.createElement'),
     'function visibleDemos(){',

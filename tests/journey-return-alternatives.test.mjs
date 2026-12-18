@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST} from '../career-stop-command.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -1500,7 +1501,7 @@ for(const city of ['bangkok','new-york'])test(city+' explicit keyboard Recheck h
 
 const demoGeometry=ts.transpile([
     app.match(/const demoCoordinates=[^;]+;/)?.[0],
-    app.match(/const STATION_BUILD_COST\s*=[^;]+;/)?.[0],
+    `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
     part('function turfDistance(', 'function updateDataSource('),
     part('function bangkokDemoBuildCost(', 'function revealCompactBangkokDemo('),
     'function stockDemo(express){',
@@ -1508,7 +1509,7 @@ const demoGeometry=ts.transpile([
     'return layout;}globalThis.stockDemo=stockDemo;globalThis.points=demoCoordinates;',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 function demoRoute(variant){
-    const ctx={normalizeLayout,STARTER_LOCAL_TRAINS,setPlaying(){},payForConstruction(){},simulationProgress:{budget:5e9}};
+    const ctx={normalizeLayout,STARTER_LOCAL_TRAINS,CAREER_MODE:false,setPlaying(){},payForConstruction(){},simulationProgress:{budget:5e9}};
     vm.runInNewContext(demoGeometry,ctx);
     const network=structuredClone(ctx.stockDemo(variant==='express'));
     if(variant==='stops only')network.lines=[];

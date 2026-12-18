@@ -47,7 +47,7 @@ function fixture({views=['normal'],tracks=true,stationsOn=true,demand=false,mode
     const sources=new Map([['lines',{data:lines}],['stations',{data:stations}],
         ['lines-speed',{data:{features:[ribbon]}}],['blueprint-armed-handle',{data:{features:[sample]}}],
         ['demand-grid',{data:{features:[sample]}}]]);
-    const ctx={mode,camera,pointer,canvas,layerTable,sources,lines,stations,CITY:city,DEG_M,corridorMetrics,corridorHitRadius,
+    const ctx={CAREER_MODE:false,mode,camera,pointer,canvas,layerTable,sources,lines,stations,CITY:city,DEG_M,corridorMetrics,corridorHitRadius,
       trackPath,speedPath,speedParent,platformFootprint,STATION_DOT_CORE_RADIUS,
       matchMedia:()=>({matches:pointer==='touch'}),SNAP_THRESHOLD:15,NYC_MODE:false,panelOpen:false,leftPanelMode:'construction',selectedStationId:null,selectedLineId:null,pendingDemandTap:null,
       featureStates,states,inspectorWatch:'',inspectorTelemetry:null,renderLiveInspector:()=>{},

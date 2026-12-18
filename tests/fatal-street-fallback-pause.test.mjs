@@ -47,7 +47,7 @@ const code=ts.transpile([
     'const useSimple=owner=>startSchematic(owner);',
     app.split('\n').find(line=>line.includes("instance.on('webglcontextlost',")),
     'function checkpoint(type,payload){',
-    cut(app,"        if (type === 'CHECKPOINT') {","        } else if(type==='INSPECTOR_TELEMETRY'){"),
+    cut(app,"if (type === 'CHECKPOINT') {","        } else if(type==='INSPECTOR_TELEMETRY'){"),
     '}}',
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
 

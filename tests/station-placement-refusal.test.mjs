@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST as price} from '../career-stop-command.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -9,7 +10,7 @@ import {nycCorridorLayout} from '../nyc-corridor.ts';
 const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const names=['setMode','practicePinsAreDecorative','onMapClick','showPanel','updateDrawingUIState','stationPlacementHint',
-    'turfDistance','clearResolvedStationBudgetHint','formatCurrency','formatLedger','refreshStopLayerHint','handleLayerToggle','updateProgressDisplay'];
+    'turfDistance','requestCareerStop','receiveCareerStop','clearResolvedStationBudgetHint','formatCurrency','formatLedger','refreshStopLayerHint','handleLayerToggle','updateProgressDisplay'];
 const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&names.includes(s.name?.text)).map(s=>s.getText());
 assert.equal(fns.length,names.length);
 assert.match(app,/<div class="map-hint" data-map-hint role="status">/);
@@ -25,19 +26,18 @@ assert.ok(current&&settle);
 const source=ts.transpile([notice.getText(ast),...fns,stationCheckbox,
     'function acceptBudgetTick(payload){'+current+'const {simTime,budget}=payload;'+settle+'}'
 ].join('\n'),{target:ts.ScriptTarget.ES2022});
-const price=Number(app.match(/const STATION_BUILD_COST\s*=\s*([\d_]+);/)[1].replaceAll('_',''));
 const duplicate='There is already a station here.';
 const [huaLamphong,watMangkon]=blueCorridorLayout().stations.map(s=>s.geometry.coordinates);
 const near=[huaLamphong[0]+.00001,huaLamphong[1]];
 function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=true,network=null}={}){
-    const calls=[],announced=[],layers=new Map(),noop=()=>{};
+    const calls=[],announced=[],layers=new Map(),receipts=[],noop=()=>{};
     const control=()=>({style:{},classList:{toggle(){}},setAttribute(){}});
     const canvas={...control(),focus:()=>assert.fail('station refusals must not move focus')};
     const leftPanelContainer={hidden:false,inert:false,querySelector:()=>null};
     const status=name=>{let text='';return {dataset:{},isConnected:true,get textContent(){return text;},
         set textContent(value){text=value;announced.push([name,value]);}};};
     const layout=network?structuredClone(network):{lines:[],stations:[]};
-    const ctx={practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
+    const ctx={ordinaryResetComplete:false,careerStopRequest:0,pendingCareerStop:undefined,CAREER_STOP_PENDING:'Checking construction funds for this station…',updateProgressDisplay:noop,practiceMarkers:[],ARL_MODE:false,RUSH_MODE:false,CAREER_MODE:career,NYC_MODE:nyc,panelOpen:true,leftPanelMode:'construction',mode:'none',
         document:{activeElement:canvas,querySelector:()=>null,querySelectorAll:()=>[],getElementById:control},uiContainer:{dataset:{panel:'open'},querySelector:()=>null,querySelectorAll:()=>[]},
         lines:{features:layout.lines},stations:{features:layout.stations},
         map:{getLayer:()=>true,getCanvas:()=>canvas,setLayoutProperty:(id,key,value)=>layers.set(id,{[key]:value})},leftPanelContainer,
@@ -51,7 +51,17 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
         closeMapLayers:noop,clearStationHover:noop,updateDataSource:noop,renderBlueprintMemory:noop,
         drawingLinePoints:[],draftUndo:[],draftRedo:[],moveDraftHandle:-1,STATION_BUILD_COST:price,simulationProgress:{budget,simTime:25200},simulationRevision:1,normalizeProgress:progress=>progress,
         timeDisplay:{},budgetDisplay:{},formatBudget:String,gameMinutesPerRealSecond:()=>.2,playbackPace:1,updateFundingDisplay:noop,fareCents:()=>60,nextStationId:1+Math.max(0,...layout.stations.map(s=>s.id)),
-        payForConstruction(value){calls.push(['debit',value]);ctx.simulationProgress.budget-=value;},updateSimulationNetwork:()=>calls.push(['update'])};
+        simulationWorker:{postMessage({type,payload}){
+            assert.equal(type,'BUILD_CAREER_STOP');
+            const {request,baseRevision,station}=payload,availableCents=Math.round(ctx.simulationProgress.budget*100);
+            const identity={request,baseRevision,stationId:station.id};
+            if(availableCents<price*100)receipts.push({...identity,result:'funds',availableCents});
+            else{
+                calls.push(['debit',price]);
+                receipts.push({...identity,result:'accepted',revision:baseRevision+1,progress:{...ctx.simulationProgress,budget:availableCents/100-price}});
+            }
+        }},
+        payForConstruction(value){calls.push(['debit',value]);ctx.simulationProgress.budget-=value;},updateSimulationNetwork:()=>{calls.push(['update']);ctx.simulationRevision++;}};
     vm.createContext(ctx);vm.runInContext(source,ctx);
     for(let i=0;i<earlierStops;i++){
         const id=100+i;
@@ -59,7 +69,10 @@ function placement({nyc=false,career=false,budget=5e9,earlierStops=0,placeFirst=
             properties:{id,name:'Earlier stop',cost:price}});
     }
     ctx.setMode('place-station');
-    const click=([lng,lat])=>ctx.onMapClick({point:{x:80,y:100},lngLat:{lng,lat}});
+    const click=([lng,lat])=>{
+        ctx.onMapClick({point:{x:80,y:100},lngLat:{lng,lat}});
+        for(const receipt of receipts.splice(0))ctx.receiveCareerStop(ctx.simulationWorker,receipt);
+    };
     if(placeFirst)click(huaLamphong);
     return {ctx,click,calls,announced,canvas,layers,stationsOn(checked){
         ctx.stationsToggle.checked=checked;ctx.stationsToggle.onchange();

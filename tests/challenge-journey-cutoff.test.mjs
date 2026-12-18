@@ -18,7 +18,7 @@ const ast=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.Scr
 const exactAge=['updateJourneyAge','formatBoardingClock','setPlaying'].map(n=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(ast));
 const begin=app.indexOf("        } else if (type === 'JOURNEY_PLAN_RESULT') {"),end=app.indexOf("        } else if(type==='FULL_WALK_RESULT'){",begin);
 assert.ok(begin>0&&end>begin);
-const checkStart=app.indexOf("        if (type === 'CHECKPOINT') {"),checkEnd=app.indexOf("        } else if(type==='INSPECTOR_TELEMETRY'){",checkStart);
+const checkStart=app.indexOf("if (type === 'CHECKPOINT') {"),checkEnd=app.indexOf("        } else if(type==='INSPECTOR_TELEMETRY'){",checkStart);
 assert.ok(checkStart>0&&checkEnd>checkStart);
 const viewCode=new vm.Script(ts.transpile(exactAge.join('\n')+'\nfunction receive(type,payload){if(false){'+app.slice(begin,end)+'}}'+
     '\nfunction checkpoint(type,payload){'+app.slice(checkStart,checkEnd)+'}}',{target:ts.ScriptTarget.ES2022}));

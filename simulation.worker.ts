@@ -19,6 +19,7 @@ import { districtAt, sandboxPopulationGrid } from './bangkok-population';
 import { playbackSpeed, playbackInterval, SIMULATION_STEP_SECONDS as TICK_SECONDS, type PlaybackSpeed } from './simulation-clock';
 import {CAREER_RULES,careerFareCents,postCareerCash,openCareerClock,restoreCareerClock,settleCareer,type CareerClock} from './career-finance';
 import { normalizeFunding, fundArrival } from './city-funding';
+import {STATION_BUILD_COST,STATION_BUILD_COST_CENTS,type CareerStopReceipt} from './career-stop-command';
 import {DISTRICT_LINKS,sandboxMode,type ModeCounts} from './sandbox-demand';
 import {chooseMode,emptyRush,rushPass,RUSH_COHORT,RUSH_DEMAND_END,RUSH_END,RUSH_START,tripFor} from './rush-hour';
 import { runningAuthorities,protectedSpeed,type RunningTrain } from './running-signals';
@@ -150,6 +151,13 @@ async function readNycPack<T>(url:URL):Promise<T>{
         ?await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
         :JSON.parse(new TextDecoder().decode(b))) as T;
 }
+// The Career Stop command joins balance and layout before exposing any observation
+// produced by its synchronous topology rebuild. Normal publishers still post immediately.
+let careerStopObservations:unknown[]|undefined;
+function publishNetworkObservation(packet:unknown){
+    if(careerStopObservations)careerStopObservations.push(packet);
+    else self.postMessage(packet);
+}
 function applyNycDataset(){
     const active=nycExpansionWanted&&nycExtended?nycExtended:nycBase;
     if(!active){
@@ -157,12 +165,12 @@ function applyNycDataset(){
         if(nycDemand){
             // A cached expansion is not the active city sample without the published interchange.
             nycDemand=undefined;nycGround=undefined;nycAccessCache.clear();DEMAND_GRID=null;
-            self.postMessage({type:'DEMAND_GRID_DATA',payload:{type:'FeatureCollection',features:[]}});
+            publishNetworkObservation({type:'DEMAND_GRID_DATA',payload:{type:'FeatureCollection',features:[]}});
         }
         const state=nycBaseFailed&&!(nycExpansionWanted&&nycExtendedLoad)?'unavailable':'loading';
         if(state!==nycDemandState){
             nycDemandState=state;
-            self.postMessage({type:'NYC_DATA_STATE',payload:{state}});
+            publishNetworkObservation({type:'NYC_DATA_STATE',payload:{state}});
         }
         return;
     }
@@ -173,8 +181,8 @@ function applyNycDataset(){
     DEMAND_GRID={type:'FeatureCollection',features:nycDemand.homes.map(([x,y,jobs])=>({
         type:'Feature',geometry:{type:'Point',coordinates:[x,y]},properties:{demand:jobs}
     }))};
-    self.postMessage({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
-    self.postMessage({type:'NYC_DATA_STATE',payload:{state:'ready',jobs:nycDemand.total,extended:active===nycExtended}});
+    publishNetworkObservation({type:'DEMAND_GRID_DATA',payload:DEMAND_GRID});
+    publishNetworkObservation({type:'NYC_DATA_STATE',payload:{state:'ready',jobs:nycDemand.total,extended:active===nycExtended}});
 }
 function loadNycData(){
     return nycLoad??=Promise.all([readNycPack<NycJobPack>(NY_DEMAND_URL),
@@ -289,6 +297,7 @@ let pace:PlaybackSpeed=1;
 let simTime = 0; // seconds
 let revision = 0;
 let lastFleetRequest=0;
+let lastCareerStopRequest=0;
 const trains: Train[] = [];
 const terminalDispatcher=new SharedTerminalDispatcher();
 const inspector=new InspectorTelemetry();
@@ -458,6 +467,8 @@ self.onmessage = (e) => {
                 sendCheckpoint('fare');
             }
             break;
+        case 'BUILD_CAREER_STOP':
+            buildCareerStop(payload);break;
         case 'UPDATE_NETWORK': {
             if(preserveAfterUnusedStationRemoval(payload)){
                 revision=payload.revision;
@@ -732,6 +743,67 @@ function dailyLineEnvelopes(){
     }
     return prior;
 }
+type CareerStopCommand={request:number;baseRevision:number;station:Feature<Point>;
+    lines:Feature<LineString>[];stations:Feature<Point>[]};
+const sameStopCoordinate=(a:unknown,b:number[])=>Array.isArray(a)&&a.length===2&&a[0]===b[0]&&a[1]===b[1];
+function sameCareerStopBase(lines:CareerStopCommand['lines'],stations:CareerStopCommand['stations']){
+    // Validate the actual live routing base, not just the foreground's version token.
+    // A successful command adds one station; it cannot sneak in a schedule or line change.
+    if(!Array.isArray(lines)||!Array.isArray(stations)||lines.length+stations.length>=1000||
+        lines.length!==Object.keys(simLines).length||stations.length!==Object.keys(simStations).length)return false;
+    const seenStations=new Set<number>(),seenLines=new Set<number>();
+    for(const f of stations){
+        const id=f?.properties?.id,prior=simStations[id];
+        if(!Number.isSafeInteger(id)||f.id!==id||f.type!=='Feature'||f.geometry?.type!=='Point'||
+            !prior||seenStations.has(id)||f.properties.name!==prior.name||!sameStopCoordinate(f.geometry.coordinates,prior.coords))return false;
+        seenStations.add(id);
+    }
+    for(const f of lines){
+        const id=f?.properties?.id,prior=simLines[id],points=f?.geometry?.coordinates;
+        if(!Number.isSafeInteger(id)||f.id!==id||f.type!=='Feature'||f.geometry?.type!=='LineString'||!prior||seenLines.has(id)||
+            f.properties.sharedWith!==prior.sharedWith||fleetSize(f.properties.fleet)!==prior.targetFleet||
+            departureInterval(f.properties.interval)!==prior.interval||!Array.isArray(points)||points.length!==prior.coords.length||
+            !prior.coords.every((point,i)=>sameStopCoordinate(points[i],point)))return false;
+        if(prior.sharedWith===undefined&&JSON.stringify(makeSpeedSpans(normalizeSpeedZones(f.properties.speedZones,points.length),prior.chainage))!==
+            JSON.stringify(prior.speedSpans))return false;
+        seenLines.add(id);
+    }
+    return true;
+}
+function buildCareerStop(command:CareerStopCommand|undefined){
+    if(!careerClock||rushEnabled||arlEnabled||!command||!Number.isSafeInteger(command.request)||command.request<=lastCareerStopRequest)return;
+    const {request,baseRevision,station,lines,stations}=command;
+    lastCareerStopRequest=request;
+    const stationId=station?.properties?.id;
+    const receipt=(result:CareerStopReceipt)=>self.postMessage({type:'CAREER_STOP_RESULT',payload:result});
+    const identity={request,baseRevision,stationId};
+    const coords=station?.geometry?.coordinates,availableCents=Math.round(budget*100);
+    if(baseRevision!==revision||!Number.isSafeInteger(baseRevision+1)||!Number.isSafeInteger(availableCents)||
+        !Number.isSafeInteger(stationId)||stationId<1||stationId>10_000_000||!!simStations[stationId]||
+        station?.id!==stationId||station.type!=='Feature'||station.geometry?.type!=='Point'||
+        station.properties.cost!==STATION_BUILD_COST||station.properties.name!==`Station ${stationId}`||
+        !Array.isArray(coords)||coords.length!==2||!Number.isFinite(coords[0])||!Number.isFinite(coords[1])||
+        Math.abs(coords[0])>180||Math.abs(coords[1])>85.1||
+        Object.values(simStations).some(prior=>turfDistance(prior.coords,coords)<4)||!sameCareerStopBase(lines,stations)){
+        receipt({...identity,result:'unavailable'});
+        return;
+    }
+    if(availableCents<STATION_BUILD_COST_CENTS){
+        receipt({...identity,result:'funds',availableCents});
+        return;
+    }
+    const observations:unknown[]=[];
+    careerStopObservations=observations;
+    try{
+        fareComparison=emptyFareComparison();
+        revision=baseRevision+1;
+        budget=postCareerCash(budget,-STATION_BUILD_COST_CENTS);
+        updateNetwork(lines,[...stations,station],true);
+    }finally{careerStopObservations=undefined;}
+    receipt({...identity,result:'accepted',revision,progress:{simTime,budget,careerClock}});
+    for(const packet of observations)self.postMessage(packet);
+}
+
 function updateNetwork(lineFeatures: Feature<LineString>[], stationFeatures: Feature<Point>[], additive=false,
     previousImportEnvelopes?:Map<string,ImportRailEnvelope>) {
     clearJourneyCache();
@@ -859,7 +931,7 @@ function publishServiceState(scheduleAck?:{id:number|string;request:number;inter
     fleetAck?:{id:number|string;request:number;count:number},
     retainedFareComparison?:{stationId:number;comparison:ReturnType<typeof emptyFareComparison>},
     importedLineRidership?:Record<string,number>) {
-    self.postMessage({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
+    publishNetworkObservation({type:'SERVICE_STATE',revision,payload:serviceSnapshot(),...(scheduleAck?{scheduleAck}:{}),...(fleetAck?{fleetAck}:{}),
         ...(retainedFareComparison?{retainedFareComparison}:{}),...(importedLineRidership?{importedLineRidership}:{})});
     publishInspector();
 }
@@ -999,7 +1071,7 @@ function publishInspector(force=false){
         line:l?{id:l.id,byStation:inspector.byStation(l.id),trains:trains.filter(t=>t.lineId===l.id&&!t.retired).map(t=>({
             id:t.id,toward:toward(l,t.direction),speedKmh:Math.round(t.speed*3.6),state:t.state,load:t.passengers.length,capacity:t.capacity
         }))}:null};
-    self.postMessage({type:'INSPECTOR_TELEMETRY',payload:packet});
+    publishNetworkObservation({type:'INSPECTOR_TELEMETRY',payload:packet});
 }
 function terminalIndex(train:Train,line:SimLine){
     return train.currentStationIndex===0?0:train.currentStationIndex===line.stationDistances.length-1?1:-1;

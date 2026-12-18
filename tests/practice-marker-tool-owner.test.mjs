@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST} from '../career-stop-command.ts';
 /** Actual app event handlers and geometry, disposable DOM/store/simulation-message adapter only. */
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -31,9 +32,10 @@ const keyEnd=app.indexOf('\n    });',keyStart);
 assert.ok(keyStart>0&&keyEnd>keyStart);
 const appKeyboard=app.slice(keyStart,keyEnd+'\n    });'.length);
 const src=ts.transpile([
-    'let ordinaryResetComplete=false;',
+    'let ordinaryResetComplete=false,careerStopRequest=0,pendingCareerStop;',
+    `const CAREER_STOP_PENDING='Checking construction funds for this station…';`,
     part(app,'const PRACTICE_SITES =','let demoButton:'),
-    app.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
+    `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
     part(app,'function storeLayout(', 'let pendingSandboxFare'),
     part(app,'function payForConstruction(', 'const BANGKOK_STARTER_SAVE_CONFLICT='),
     part(app,'function updateSimulationNetwork(', 'function renderBlueprintMemory('),
@@ -123,7 +125,7 @@ function replay(action,career,width,height,keyboard,scenario={}){
         localStorage:store,suppressSave:false,lastProgressSave:0,lastSavedTimestamp:0,savedMinute:-1,
         practiceButton:element('practice'),constructionBtn:mk(),plannerBtn:mk(),analyticsBtn:mk(),buildTrackBtn:mk(),buildStationBtn:mk(),deleteBtn:mk(),
         constructionPanel:mk(),journeyPlannerPanel:mk(),routeDetailsPanel:mk(),demandDetailsPanel:mk(),stationDetailsPanel:mk(),leftPanelContainer,
-        blueCorridorError:mk(),mapHint:mk(),modeHint:mk(),mode:scenario.armed?'draw-track':'none',ARL_MODE:!!scenario.arl,RUSH_MODE:!!scenario.rush,CAREER_MODE:career,NYC_MODE:!!scenario.nyc,
+        blueCorridorError:mk(),mapHint:Object.assign(mk(),{dataset:{}}),modeHint:mk(),mode:scenario.armed?'draw-track':'none',ARL_MODE:!!scenario.arl,RUSH_MODE:!!scenario.rush,CAREER_MODE:career,NYC_MODE:!!scenario.nyc,
         updateDraftOptionsToggle:noop,updateDrawingUIState:noop,clearStationService:()=>false,clearStationHover(){
             if(scenario.retired)ctx.retire();
             if(scenario.canvasChanged)ownerRef.canvas=makeCanvas();
@@ -203,6 +205,13 @@ function replay(action,career,width,height,keyboard,scenario={}){
     const mockedClick={currentTarget:pin.el,detail:keyboard?0:1,isTrusted:true,stopPropagation(){calls.push('stop');},preventDefault(){calls.push('prevent');}};
     // Call even when native inert would suppress the event. This covers a stale delivered callback.
     pin.el.click(mockedClick);
+    if(career&&action==='stop'){
+        assert.equal(ctx.read().stations,0);
+        const {request,baseRevision,station}=worker.at(-1).payload;
+        debits.push(STATION_BUILD_COST);
+        ctx.receiveCareerStop(ctx.simulationWorker,{request,baseRevision,stationId:station.id,revision:baseRevision+1,
+            result:'accepted',progress:{...before.progress,budget:before.progress.budget-STATION_BUILD_COST}});
+    }
     const after=ctx.read();
     if(careful){
         assert.deepEqual(calls,[]);
@@ -251,7 +260,7 @@ function replay(action,career,width,height,keyboard,scenario={}){
         assert.equal(after.stations,1);
         assert.equal(after.progress.budget,before.progress.budget-25_000_000);
         assert.deepEqual(debits,[25_000_000]);
-        assert.deepEqual(worker.map(m=>m.type),['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
+        assert.deepEqual(worker.map(m=>m.type),career?['BUILD_CAREER_STOP']:['BUILD_INFRASTRUCTURE','UPDATE_NETWORK']);
         assert.deepEqual(writes,[saves.DRAFT_KEY]);
         // A renderer switch is not authority to replay a construction marker.
         ctx.retire();

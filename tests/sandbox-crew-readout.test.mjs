@@ -519,7 +519,7 @@ test('ordinary Add Express describes the existing feature cap at 1,000; 999 stil
         }
         const actions=[];
         const context={lines:{features:normalized.lines},stations:{features:normalized.stations},connectedStopCount,isPersistableExpressParentId,
-            RUSH_MODE:false,isPlaying:false,nextLineId:2,simulationProgress:{budget:tick.budget},
+            CAREER_MODE:false,RUSH_MODE:false,isPlaying:false,nextLineId:2,simulationProgress:{budget:tick.budget},
             updateDataSource(){actions.push('map');},updateSimulationNetwork(){actions.push('update');},
             setSelectedLine(){actions.push('select');},showErrorBanner(){actions.push('notice');},payForConstruction(){actions.push('debit');}};
         vm.runInNewContext(create,context);

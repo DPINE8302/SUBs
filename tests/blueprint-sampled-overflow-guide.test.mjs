@@ -41,7 +41,7 @@ function fixture(city,layout,n,limit){
     const nodes=new Map(),get=k=>{if(!nodes.has(k))nodes.set(k,{dataset:{},textContent:''});return nodes.get(k);};
     const paid=[],surveys=[],out=new Map(),network=[];
     const env={prepareTrackAlignment,reviewTrackBlueprint,editTrackDraft,createWaterSurvey,QUOTE_FORMATTER,surveyCaption,trackGuidance,trackSpeedColor,formatDraftSpeed,
-       NYC_MODE:city==='new-york',bkkWater:water,nycWater:water,simulationRevision:6,mode:'draw-track',
+       CAREER_MODE:false,NYC_MODE:city==='new-york',bkkWater:water,nycWater:water,simulationRevision:6,mode:'draw-track',
        stations:fc(layout.stations),lines:fc([]),drawingLinePoints:raw.slice(0,limit),moveDraftHandle:-1,draftUndo:[],draftRedo:[],
        simulationProgress:{budget:5e9},buildMethod:'tbm',trackCount:'parallel',elevation:-12,constructionSurvey:{get:()=> 'unavailable',set:p=>surveys.push(p)},
        map:{getLayer:id=>id==='lines-main'?{}:null,project:p=>cam.project(p),invalidateCapturedTap:noop},SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),

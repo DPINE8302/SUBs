@@ -11,7 +11,7 @@ globalThis.window={location:{search},localStorage:{getItem:()=>null,setItem(){}}
 const load=n=>import(pathToFileURL(root+'/'+n+'.ts').href);
 const saves=await load('scenario-storage'),city=await load('city-profile'),nyc=await load('nyc-corridor'),
     blue=await load('blue-corridor'),finance=await load('career-finance'),progress=await load('first-service'),
-    manual=await load('save-shortcut'),layer=await load('layers-focus'),fare=await load('fare-policy');
+    manual=await load('save-shortcut'),layer=await load('layers-focus'),fare=await load('fare-policy'),construction=await load('career-stop-command');
 if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
 if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;
 const ts=createRequire(root+'/package.json')('typescript');
@@ -32,7 +32,7 @@ const blueprint=withBlueprint?await load('blueprint-memory'):null;
 const draftEditor=withBlueprint?await load('track-blueprint'):null;
 const intro=read('first-dispatch.ts').replace(/^import .*$/gm,'').replace('export function installFirstDispatch','function installFirstDispatch');
 const raw=ts.transpile([
-    ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT','demoCoordinates','STATION_BUILD_COST'].map(decl),
+    ...['RUSH_MODE','ARL_MODE','NYC_MODE','simulationProgress','BANGKOK_STARTER_SAVE_CONFLICT','demoCoordinates'].map(decl),
     ...['main','storeLayout','runManualSave','showStarterSaveReceipt','showBanner','initSimulationWorker','startNewYork','startBlueCorridor','startDemo','bangkokDemoBuildCost','turfDistance','formatLedger','canStartBlueCorridor','setPlaying','payForConstruction',
         'loadScenario','paintStationQueueHalos','replaceStationQueueObservation','currentStationQueues','updateSimulationNetwork','renderFirstService',
         'showPanel','draftOptionsOpen','updateDraftOptionsToggle'].map(get),
@@ -110,7 +110,7 @@ async function run(mode){
     const noop=()=>{};
     doc={createElement:tag=>new El(tag),querySelector:key=>key==='.right-panel'?inspector:null,
         getElementById:id=>rootUI.findId(id)??(withBlueprint&&id==='construction-options'?new El(id):null),get activeElement(){return active;}};
-    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,CAREER_RULES:finance.CAREER_RULES,
+    const ctx={...saves,...nyc,...blue,...progress,...manual,...layer,...fare,...construction,pendingCareerStop:undefined,CAREER_RULES:finance.CAREER_RULES,
         ACTIVE_CITY:city.ACTIVE_CITY,Worker,URL,URLSearchParams,window:{addEventListener:(event,fn)=>storageEvents.set(event,fn)},DRAFT_KEY:saves.DRAFT_KEY,
         localStorage:store,location:{search},uiContainer:rootUI,leftPanelContainer:inspector,draftStatus:footer,
         map:{getSource:()=>true,setFeatureState:noop,fitBounds:noop},maplibregl:{LngLatBounds:class {extend(){}}},

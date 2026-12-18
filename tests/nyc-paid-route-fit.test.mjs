@@ -73,7 +73,7 @@ function fixture(which,frame,{compact=true,renderer='simple',onSelect,onUpdate,r
     const document={getElementById:()=>uiContainer,defaultView:{matchMedia:()=>({matches:compact}),getComputedStyle:()=>({visibility:'visible'})}};
     const ctx={
         CityCamera,fitGroundPoints,fitGroundBox,schematicScaleForZoom,trackPath,speedPath,corridorMetrics,CITY:CITY_PROFILES['new-york'],
-        NYC_MODE:true,NYC_PLATFORM,NYC_Q_HEADER,nycSixLayout,NYC_SIX_COST,buildQProposal,serviceFitGeometry,serviceFitInsets,
+        CAREER_MODE:false,NYC_MODE:true,NYC_PLATFORM,NYC_Q_HEADER,nycSixLayout,NYC_SIX_COST,buildQProposal,serviceFitGeometry,serviceFitInsets,
         nycInterchanges,nycInterchangeServedIds,samePlatformPoint,indexTrackStops,walkTrackChainage,servedStops,
         maplibregl:{LngLatBounds:Bounds},matchMedia:()=>({matches:compact}),uiContainer,leftPanelContainer,
         mode:'none',leftPanelMode:'construction',panelOpen:true,simulationRevision:1,selectedLineId:1,isPlaying:false,

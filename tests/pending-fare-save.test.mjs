@@ -11,7 +11,7 @@ const app=readFileSync(new URL('../index.tsx',import.meta.url),'utf8');
 const tree=ts.createSourceFile('index.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const fn=n=>tree.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text===n).getText(tree);
 const from=app.indexOf(`        const farePicker=container.querySelector<HTMLSelectElement>('[data-fare-policy]');`),fareEnd=app.indexOf('        const picker =',from);
-const checkpoint=app.indexOf("        if (type === 'CHECKPOINT') {");
+const checkpoint=app.indexOf("if (type === 'CHECKPOINT') {");
 const checkpointEnd=app.indexOf("        } else if(type==='INSPECTOR_TELEMETRY')",checkpoint);
 const decl=tree.statements.find(s=>ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>d.name.getText(tree)==='pendingSandboxFare'));
 assert.ok(from>=0&&fareEnd>from&&checkpoint>=0&&checkpointEnd>checkpoint&&decl);

@@ -39,7 +39,7 @@ function fixture(reverse=false){
     const layout=normalizeLayout({stations:[...stock.stations.filter(s=>s.id!==3),...six.stations,...same],lines:[...stock.lines,...six.lines]});
     const w=390,h=740,city=CITY_PROFILES['new-york'],cam=new CityCamera(),frame=rect(0,0,w,h),credit=rect(7,57,74.8,73.4);
     const ui={dataset:{tool:'none',panel:'map',inspector:'construction'},querySelector:k=>k.includes('camera')?{getBoundingClientRect:()=>rect(339,57,383,245)}:null};
-    const context={map:null,ACTIVE_CITY:'new-york',mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
+    const context={map:null,CAREER_MODE:false,ACTIVE_CITY:'new-york',mode:'none',SNAP_THRESHOLD:15,matchMedia:()=>({matches:true}),
         planJourney(){calls.push('plan');},renderJourneyPlannerPanel:noop,showPanel:o=>{context.panelOpen=o;},
         setMode:m=>{context.mode=m;ui.dataset.tool=m;},
         stations:{features:layout.stations},lines:{features:layout.lines},selectedLineId:null,selectedStationId:null,pendingDemandTap:null,

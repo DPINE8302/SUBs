@@ -1,3 +1,4 @@
+import {STATION_BUILD_COST} from '../career-stop-command.ts';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
@@ -36,7 +37,7 @@ const program=new vm.Script(ts.transpile([
     part(atlas,'    private features(', '    private displayedStationHeading('),'}',
     'globalThis.Simple=SchematicMap;',
     app.match(/const demoCoordinates=[^;]+;/)[0],
-    app.match(/const STATION_BUILD_COST\s*=[^;]+;/)[0],
+    `const STATION_BUILD_COST=${STATION_BUILD_COST};`,
     part(app,'function turfDistance(', 'function updateDataSource('),
     part(app,'function storeLayout(', 'function runManualSave('),
     part(app,'function payForConstruction(', 'function removePracticeSites('),
@@ -91,7 +92,7 @@ function fixture({width,height,safe=0,turn=0,pitch=0,renderer='simple',experienc
     const ctx={CityCamera,fitGroundBox,fitGroundPoints,schematicScaleForZoom,corridorMetrics,speedPath,trackPath,
         CITY:CITY_PROFILES.bangkok,STARTER_LOCAL_TRAINS,maplibregl:maplibre,document,uiContainer,matchMedia,
         HTMLButtonElement:Button,getComputedStyle:document.defaultView.getComputedStyle,demoButton:null,expressDemoButton:null,
-        NYC_MODE:false,CAREER_MODE:experience==='career',RUSH_MODE:experience==='rush',ARL_MODE:experience==='arl',
+        pendingCareerStop:undefined,NYC_MODE:false,CAREER_MODE:experience==='career',RUSH_MODE:experience==='rush',ARL_MODE:experience==='arl',
         rushState:{done:false},arlState:{done:false},rushStarted:experience==='rush',rushCapitalBudget:5e9,
         rushCapitalAfterBuild:(money,cost)=>money-cost,rushOpeningProgress:money=>({...startProgress,budget:money}),prepareRush:noop,
         panelOpen:true,leftPanelMode:'construction',mode:'none',isPlaying:false,simulationRevision:1,

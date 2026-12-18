@@ -39,6 +39,7 @@ import { BANGKOK_MODE_LINK } from './launch-selection';
 import { captureGameReset, createDraftWriteGuard, isPersistableExpressParentId, resetGameProgress, ResetConfirmationChanged, RUSH_BASELINE_KEY, RUSH_DRAFT_KEY, DRAFT_KEY, MAX_IMPORT_BYTES, readSecondEdition, SECOND_EDITION_KEY, MIGRATION_KEY, loadDraft, normalizeLayout, normalizeProgress, INITIAL_PROGRESS, type Layout, type Progress } from './scenario-storage';
 
 import {CAREER_RULES} from './career-finance';
+import {STATION_BUILD_COST,type CareerStopReceipt} from './career-stop-command';
 import {CAREER_MODE} from './scenario-storage';
 import {TOGGLE_LAYERS,DISMISS_LAYERS,pickLayerFocus,visibleLayerControl} from './layers-focus';
 import { serviceObjective, connectedTrackCount, firstDispatchStep } from './first-service';
@@ -92,7 +93,6 @@ import './station-finder.css';
 
 const SNAP_THRESHOLD = 15; // pixels
 const ROUTE_COLORS = ['#007B6B', '#C44E25', '#2F66AF', '#82619F', '#747F2C', '#9F4268'];
-const STATION_BUILD_COST = 25_000_000;
 const WALK_SPEED_MPS = 1.4; // Average walking speed
 
 
@@ -194,6 +194,9 @@ let rushPreparedReplay:PreparedRushReplay|undefined;
 let rushCard:HTMLElement|undefined;
 let suppressSave=false;
 let ordinaryResetComplete=false;
+let careerStopRequest=0;
+let pendingCareerStop:{owner:Worker;request:number;baseRevision:number;station:Feature<Point>}|undefined;
+const CAREER_STOP_PENDING='Checking construction funds for this station…';
 let journeyRequest=0;
 let transfersDelivered=0;
 let fareReceipts=0;
@@ -731,6 +734,7 @@ function revealCompactBangkokDemo(scene:SchematicMap,points:number[][],maxZoom:n
     scene.fitRoutePath(points,padding,maxZoom,(points[0][1]+points[points.length-1][1])/2);
 }
 function startDemo(express=false) {
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(NYC_MODE){startNewYork();return;}
     if (!map?.getSource('lines') || lines.features.length || stations.features.length) return;
     if(!RUSH_MODE&&!ARL_MODE&&draftWriteGuard?.revisionStatus()==='conflict'){
@@ -789,6 +793,7 @@ function startDemo(express=false) {
 
 function startNewYork():StarterResult{
     const fail=(message:string):StarterResult=>{if(modeHint)modeHint.textContent=message;return {built:false,message};};
+    if(CAREER_MODE&&pendingCareerStop)return fail(CAREER_STOP_PENDING);
     if(!NYC_MODE||!map?.getSource('lines'))return fail('The map is not ready yet.');
     if(lines.features.length||stations.features.length)return fail('This starter needs an empty New York layout. Your existing layout was kept.');
     if(draftWriteGuard?.revisionStatus()==='conflict')
@@ -917,6 +922,7 @@ function showNYCExtensionReceipt(message:string,saved:SaveOutcome,timeout:number
         'info-banner',note?'error-banner':'info-banner',timeout);
 }
 async function addNewYorkQ(){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(!NYC_MODE)return;
     const scene=map,source=scene?.getSource('lines');
     if(!scene||!source||!usesUnion(unionL)||!usesUnion(unionSix)||lines.features.some(matchesQ)||qLoading)return;
@@ -963,6 +969,7 @@ async function addNewYorkQ(){
     refreshDraft?.();
 }
 function addNewYorkSix(){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(!NYC_MODE)return;
     const scene=map,source=scene?.getSource('lines');
     if(!scene||!source||!usesUnion(unionL)||usesUnion(unionSix))return;
@@ -1084,6 +1091,7 @@ function canStartBlueCorridor() {
 
 function startBlueCorridor():StarterResult {
     const fail=(message:string):StarterResult=>{blueCorridorError.textContent=message;return {built:false,message};};
+    if(CAREER_MODE&&pendingCareerStop)return fail(CAREER_STOP_PENDING);
     if (!map?.getSource('lines')) return fail('The map is not ready yet.');
     if (!canStartBlueCorridor()) return fail('This starter needs an empty Bangkok layout. Your existing layout was kept.');
     if(draftWriteGuard?.revisionStatus()==='conflict')return fail(BANGKOK_STARTER_SAVE_CONFLICT);
@@ -1226,7 +1234,7 @@ function currentStationQueues(){
     return stationQueueObservation?.revision===simulationRevision?stationQueueObservation.counts:null;
 }
 
-function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false):SaveOutcome {
+function updateSimulationNetwork(persist = true, additive = false, removedStation?:number, fileImport=false, careerStopAccepted=false):SaveOutcome {
     if(RUSH_MODE&&rushStarted&&!rushState.done&&persist){
         if(isPlaying)setPlaying(false);
         prepareRush(true);
@@ -1245,8 +1253,9 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         lineRidership=null;
     }
     pendingRetainedFare=removedStation===undefined?undefined:{revision:simulationRevision,stationId:removedStation};
+    const joinedSave=careerStopAccepted?storeLayout():undefined;
     replaceStationQueueObservation(null);
-    simulationWorker.postMessage({
+    if(!careerStopAccepted)simulationWorker.postMessage({
         type: 'UPDATE_NETWORK',
         payload: {
             lines: lines.features,
@@ -1258,7 +1267,7 @@ function updateSimulationNetwork(persist = true, additive = false, removedStatio
         }
     });
     invalidateTrip();
-    const saved=persist?storeLayout():'skipped';
+    const saved=joinedSave??(persist?storeLayout():'skipped');
     if(RUSH_MODE)renderRush();
     refreshTrackSpeeds();
     refreshSix();
@@ -1755,6 +1764,7 @@ function setBuildToolFromInspector(source:HTMLButtonElement,target:'draw-track'|
 }
 
 function handleFinishLineClick(event?:MouseEvent) {
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if (drawingLinePoints.length < 2) return;
     if(trackLayoutAtLimit()){
         if(RUSH_MODE||ARL_MODE||mode!=='draw-track'){
@@ -2595,6 +2605,7 @@ function onMapClick(e: any) {
             refreshDraftEditor(snappedStation,next[move<0?next.length-1:move]);
         }catch{modeHint.textContent='That point could not be placed on the blueprint.';}
     } else if (mode === 'place-station') {
+        if(CAREER_MODE&&pendingCareerStop)return;
         if(lines.features.length+stations.features.length>=1000){
             const message='Layout limit reached. Remove something before placing a station.';
             if(RUSH_MODE||ARL_MODE||modeHint.textContent!==message)modeHint.textContent=message;
@@ -2613,7 +2624,7 @@ function onMapClick(e: any) {
             }
             return;
         }
-        if (STATION_BUILD_COST > simulationProgress.budget) {
+        if (!CAREER_MODE&&STATION_BUILD_COST > simulationProgress.budget) {
             const gap=STATION_BUILD_COST-simulationProgress.budget;
             const short=gap<.005?'Less than $0.01 short.':`${formatLedger(gap)} short.`;
             const message=`Station costs ${formatCurrency(STATION_BUILD_COST)}. ${short}`;
@@ -2624,20 +2635,21 @@ function onMapClick(e: any) {
             }
             return;
         }
-        payForConstruction(STATION_BUILD_COST);
-
         const newStation: Feature<Point> = {
             type: 'Feature',
             geometry: { type: 'Point', coordinates: clickedPoint },
             properties: { id: nextStationId, name: `Station ${nextStationId}`, cost: STATION_BUILD_COST },
             id: nextStationId,
         };
+        if(CAREER_MODE){requestCareerStop(newStation);return;}
+        payForConstruction(STATION_BUILD_COST);
         stations.features.push(newStation);
         updateDataSource('stations', stations);
         nextStationId++;
         updateSimulationNetwork(true,true);
         updateDrawingUIState();
     } else if (mode === 'delete') {
+        if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
         const hit=removableMapHit(e.point);
         if(!hit)return;
         const {source:sourceName,id:featureId}=hit;
@@ -2655,6 +2667,51 @@ function onMapClick(e: any) {
         }
         updateSimulationNetwork();
     }
+}
+
+function requestCareerStop(station:Feature<Point>){
+    if(ordinaryResetComplete||pendingCareerStop||!simulationWorker)return;
+    const owner=simulationWorker,request=++careerStopRequest,baseRevision=simulationRevision;
+    pendingCareerStop={owner,request,baseRevision,station};
+    try{
+        owner.postMessage({type:'BUILD_CAREER_STOP',payload:{request,baseRevision,station,
+            lines:lines.features,stations:stations.features}});
+    }catch{
+        pendingCareerStop=undefined;
+        showErrorBanner('Could not check construction funds. No station was placed.');
+        return;
+    }
+    if(modeHint)modeHint.textContent=CAREER_STOP_PENDING;
+    if(mapHint){delete mapHint.dataset.stationBudgetRefusal;mapHint.textContent=CAREER_STOP_PENDING;}
+}
+
+function receiveCareerStop(owner:Worker,reply:CareerStopReceipt){
+    const pending=pendingCareerStop;
+    if(!CAREER_MODE||ordinaryResetComplete||!pending||owner!==simulationWorker||pending.owner!==owner||
+        reply?.request!==pending.request||reply.baseRevision!==pending.baseRevision||reply.stationId!==pending.station.id||
+        simulationRevision!==pending.baseRevision||reply.result==='accepted'&&reply.revision!==pending.baseRevision+1)return;
+    pendingCareerStop=undefined;
+    if(reply.result!=='accepted'){
+        const message=reply.result==='funds'?
+            `Station costs ${formatCurrency(STATION_BUILD_COST)}. ${formatLedger(STATION_BUILD_COST-reply.availableCents/100)} short.`:
+            'Could not place this station on the current layout. Nothing was charged.';
+        if(mode==='place-station'&&modeHint&&mapHint){
+            modeHint.textContent=message;mapHint.textContent=message;
+            if(reply.result==='funds')mapHint.dataset.stationBudgetRefusal=message;
+        }else showErrorBanner(message);
+        return;
+    }
+    // The worker applied the station and debit together. Adopt and save that same pair
+    // before drawing it or accepting any Service/Demand output of the new revision.
+    simulationProgress=normalizeProgress(reply.progress);
+    stations.features.push(pending.station);
+    nextStationId++;
+    const saved=updateSimulationNetwork(true,true,undefined,false,true);
+    updateDataSource('stations',stations);
+    updateProgressDisplay();
+    if(mode==='place-station')updateDrawingUIState();
+    if(saved==='updated-elsewhere')showErrorBanner('Station built in this tab, but another tab changed this save.');
+    else if(saved==='unavailable')showErrorBanner('Station built in this tab, but could not be saved.');
 }
 
 // --- INITIALIZATION ---
@@ -2895,6 +2952,7 @@ function handleImportScenario() {
 }
 
 function loadScenario(scenario: Layout, restoring = false, origin?:'file-import'):SaveOutcome {
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return 'skipped';}
     const fileImport=origin==='file-import'&&!restoring&&!RUSH_MODE;
     const priorDraft=fileImport&&mode==='draw-track'&&costDisplay&&drawingLinePoints.length>=2?
         {handles:drawingLinePoints,alignment:JSON.stringify(seekAlignment())}:null;
@@ -2955,6 +3013,7 @@ function escapeHtml(text: unknown): string {
 }
 
 function changeFleet(line:Feature<LineString>,delta:number){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Fleet changes take effect in your next Rush Hour setup.');return;}
     const current=fleetSize(line.properties.fleet),count=current+delta;
     if(!Number.isSafeInteger(count)||count===current||count<1||count>MAX_FLEET||rushState.done)return;
@@ -3490,6 +3549,7 @@ function serviceName(line:Feature<LineString>){
     return line.properties.sharedWith? `Express · Line ${line.properties.sharedWith}` : `${badge??'Line '+line.id} · Local`;
 }
 function createExpress(line:Feature<LineString>){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(!isPersistableExpressParentId(line.id))return;
     if(line.properties.sharedWith||lines.features.some(f=>f.properties.sharedWith===line.id)||
         connectedStopCount(stations.features,line)<3||lines.features.length+stations.features.length>=1000)return;
@@ -3505,6 +3565,7 @@ function createExpress(line:Feature<LineString>){
     updateSimulationNetwork();setSelectedLine(id);
 }
 function removeExpress(line:Feature<LineString>){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(!line.properties.sharedWith)return;
     if(isPlaying)setPlaying(false);
     lines.features=lines.features.filter(l=>l.id!==line.id);
@@ -3512,6 +3573,7 @@ function removeExpress(line:Feature<LineString>){
     updateSimulationNetwork();setSelectedLine(line.properties.sharedWith);
 }
 function changeInterval(line:Feature<LineString>,value:number){
+    if(CAREER_MODE&&pendingCareerStop){showErrorBanner(CAREER_STOP_PENDING);return;}
     if(RUSH_MODE&&rushStarted){showErrorBanner('Departure settings can change in your next Rush Hour setup.');return;}
     const interval=departureInterval(value);
     const changed=departureInterval(line.properties.interval)!==interval;
@@ -5735,12 +5797,15 @@ function initSimulationWorker() {
         stationService===p.context&&routeDetailsPanel===p.panel&&p.panel.isConnected&&map===p.scene&&
         p.scene.getSource('lines')===p.source;
     let pairedServiceTick:{at:number;render:number;target:HTMLElement;scope:ServiceRenderScope}|undefined;
+    const owner=simulationWorker;
     simulationWorker.onmessage = (e) => {
         const { type, payload } = e.data;
         // Only the next message can own this already-rendered Service frame.
         const previousServiceTick=pairedServiceTick;
         pairedServiceTick=undefined;
-        if (type === 'CHECKPOINT') {
+        if(type==='CAREER_STOP_RESULT'){
+            receiveCareerStop(owner,payload);
+        } else if (type === 'CHECKPOINT') {
             if (payload.revision !== simulationRevision) return;
             if(payload.reason==='pause'&&!isPlaying&&(RUSH_MODE||ARL_MODE)&&payload.progress?.simTime===simulationProgress.simTime)
                 updateJourneyAge();
